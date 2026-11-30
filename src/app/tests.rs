@@ -3664,3 +3664,41 @@ fn vim_mode_numbers_the_prompt_lines() {
     assert!(screen.contains("INSERT"), "{screen}");
     assert!(screen.contains("Esc, Enter to send"), "{screen}");
 }
+
+#[tokio::test]
+async fn mcp_reports_the_claude_code_logins_servers() {
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let mut settings = test_settings("test-model");
+    settings.backend.mcp.claude = vec!["slack".into()];
+    let (mut app, _rx) = App::new_with_channel(client, settings, Workspace::current().unwrap());
+    app.command("/mcp");
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t))
+            if t.contains("Only the claude-code backend") && t.contains("lists slack")));
+
+    let dir = std::env::temp_dir().join(format!("tamale-mcp-cmd-{}", session::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(".claude.json"), r#"{"mcpServers": {"slack": {}}}"#).unwrap();
+    let cc = backend::ClaudeCode::signed_out("/nonexistent/claude".into(), Some(dir.clone()))
+        .with_mcp(&["slack".into()]);
+    let (mut app, mut rx) = App::new_with_channel(
+        Backend::ClaudeCode(cc),
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.command("/mcp");
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.starts_with("Checking")));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    app.on_app_event(event);
+    let Some(Entry::Info(report)) = app.entries.last() else {
+        panic!("no report");
+    };
+    assert!(report.contains("slack (user): status unknown"), "{report}");
+    assert!(
+        report.contains("couldn't run `claude mcp list`"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -111,6 +111,7 @@
   `/learn [what]` teaches it from the ground up as a lesson with questions in each part
 - `/remote [off]` makes the session reachable through a tamale-hub (see [Remote access](remote-access.md))
 - `/permissions [mode]` shows the mode and rules, or sets `read-only`, `ask`, `accept-edits` or `auto`
+- `/mcp` shows the Claude Code login's MCP servers: which tamale's runs use (`backend.mcp.claude`), listed ones the login lacks, its others, and whether each connects (from `claude mcp list`)
 - `/clear` resets the conversation, `/quit` (or `/exit`) quits. In the web UI, `/quit` and the
   ⏻ button in the top bar close the session, after asking
 

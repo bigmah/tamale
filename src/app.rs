@@ -59,6 +59,8 @@ pub enum AppEvent {
     SessionSaved(String, Result<(), String>),
     /// A backend requested with `/backend` is ready (or couldn't be set up).
     Backend(Result<Backend, String>),
+    /// `/mcp`'s report on the Claude Code login's MCP servers.
+    Mcp(String),
     /// CLI logins found for the backend picker, and CLIs that couldn't be listed.
     Logins(Vec<Backend>, Vec<String>),
     /// An added CLI account was removed (its label), or why it couldn't be.
@@ -746,6 +748,7 @@ impl App {
             AppEvent::Models(result) => self.on_models(result),
             AppEvent::Backend(result) => self.on_backend(result),
             AppEvent::Logins(logins, errors) => self.on_logins(logins, errors),
+            AppEvent::Mcp(report) => self.entries.push(Entry::Info(report)),
             AppEvent::LoginRemoved(result) => self.on_login_removed(result),
             AppEvent::Diff(generation, result) => self.on_diff(generation, result),
             AppEvent::SessionSaved(id, result) => self.on_session_saved(&id, result),

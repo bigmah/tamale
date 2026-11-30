@@ -54,6 +54,12 @@ pub const COMMANDS: &[Command] = &[
         local: false,
     },
     Command {
+        name: "/mcp",
+        args: "",
+        desc: "The login's MCP servers and whether they connect",
+        local: false,
+    },
+    Command {
         name: "/compact",
         args: "[focus]",
         desc: "Summarize the conversation to free up context",

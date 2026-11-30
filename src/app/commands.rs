@@ -447,6 +447,30 @@ impl App {
         }
     }
 
+    /// Shows the Claude Code login's MCP servers: which tamale's runs use, and whether they
+    /// connect. Checking connects to each server, so the report comes when that's done.
+    fn mcp_command(&mut self) {
+        let crate::backend::Backend::ClaudeCode(cc) = &self.backend else {
+            let listed = &self.settings.backend.mcp.claude;
+            let note = match listed.is_empty() {
+                true => String::new(),
+                false => format!(" (backend.mcp.claude lists {})", listed.join(", ")),
+            };
+            self.entries.push(Entry::Info(format!(
+                "Only the claude-code backend uses MCP servers, and this is {}{note}. \
+/backend switches.",
+                self.backend.label()
+            )));
+            return;
+        };
+        self.entries
+            .push(Entry::Info("Checking the MCP servers…".into()));
+        let (cc, cwd, tx) = (cc.clone(), self.workspace.cwd.clone(), self.tx.clone());
+        tokio::spawn(async move {
+            let _ = tx.send(AppEvent::Mcp(cc.mcp_report(&cwd).await));
+        });
+    }
+
     pub(super) fn apply_permission_mode(&mut self, mode: permissions::Mode) {
         self.permissions.lock().unwrap().mode = mode;
         self.entries.push(Entry::Info(format!(
@@ -532,6 +556,7 @@ impl App {
             "/rewind" => self.open_rewind_picker(),
             "/diff" => self.open_diff(cmd["/diff".len()..].trim()),
             "/permissions" => self.set_permission_mode(cmd.split_whitespace().nth(1)),
+            "/mcp" => self.mcp_command(),
             "/browser" => match cmd.split_whitespace().nth(1) {
                 None | Some("on") => self.browser_request = Some(BrowserRequest::Open),
                 Some("off") => self.browser_request = Some(BrowserRequest::Close),

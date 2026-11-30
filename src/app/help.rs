@@ -80,6 +80,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "Show the permission mode and rules, or set read-only, ask, accept-edits or auto",
     ),
     (
+        "/mcp",
+        "Show the Claude Code login's MCP servers: which tamale uses (backend.mcp.claude) and whether each connects",
+    ),
+    (
         "/backend [kind]",
         "Pick where inference comes from, incl. providers with a key and each Claude Code, Codex or Antigravity login (or /backend api|claude-code|codex|antigravity|deepseek|…)",
     ),

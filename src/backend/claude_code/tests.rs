@@ -488,6 +488,78 @@ async fn listed_servers_join_the_run_and_ask_tamale_first() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn mcp_list_lines_become_names_and_statuses() {
+    let output = "Checking MCP server health…\n\n\
+slack: https://mcp.slack.com/mcp (HTTP) - ✔ Connected\n\
+gmail: npx -y gmail-mcp - ! Needs authentication\n\
+claude.ai Notion: https://mcp.notion.com/mcp - ✔ Connected\n\
+repo: python3 server.py - ⏸ Pending approval (run `claude` to approve)\n";
+    assert_eq!(
+        parse_mcp_list(output),
+        [
+            ("slack", "✔ Connected"),
+            ("gmail", "! Needs authentication"),
+            ("claude.ai Notion", "✔ Connected"),
+            ("repo", "⏸ Pending approval (run `claude` to approve)"),
+        ]
+        .map(|(n, s)| (n.to_string(), s.to_string()))
+    );
+    assert!(
+        parse_mcp_list("No MCP servers configured. Use `claude mcp add` to add a server.")
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_mcp_report_says_what_tamale_uses_and_what_it_never_loads() {
+    let dir = temp_dir("cc-report");
+    let canonical = std::fs::canonicalize(&dir).unwrap();
+    let state = json!({
+        "mcpServers": {"slack": {}, "notes": {}},
+        "projects": {canonical.to_string_lossy(): {"mcpServers": {"slack": {}, "jira": {}}}},
+    });
+    let servers = login_servers(&state, &dir);
+    assert_eq!(
+        servers,
+        [
+            ("jira".to_string(), "local"),
+            ("notes".into(), "user"),
+            ("slack".into(), "local")
+        ]
+    );
+    let listed: Vec<String> = ["slack", "gmail"].map(String::from).into();
+    let health = Ok([
+        ("slack", "✔ Connected"),
+        ("jira", "✗ Failed to connect"),
+        ("claude.ai Notion", "✔ Connected"),
+    ]
+    .map(|(n, s)| (n.to_string(), s.to_string()))
+    .into());
+    let report = mcp_report("Claude Code · Max · a@b.c", &listed, &servers, health);
+    assert_eq!(
+        report,
+        "MCP servers of Claude Code · Max · a@b.c\n\
+Used by tamale (backend.mcp.claude):\n  slack (local): ✔ Connected\n\
+Listed, but not added to this login (claude mcp add):\n  gmail\n\
+Not used: add to backend.mcp.claude to use them\n  jira (local): ✗ Failed to connect\n  notes (user): status unknown\n\
+Never used by tamale (claude.ai connectors, the repository's .mcp.json):\n  claude.ai Notion: ✔ Connected"
+    );
+
+    let empty = mcp_report(
+        "Claude Code",
+        &[],
+        &[],
+        Err("`claude mcp list` took over 60s".into()),
+    );
+    assert!(
+        empty.contains("None. Add one with `claude mcp add`"),
+        "{empty}"
+    );
+    assert!(empty.ends_with("took over 60s"), "{empty}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// What the bridge's approve tool answered, as Claude Code reads it.
 fn verdict(body: &str) -> Value {
     let data = body

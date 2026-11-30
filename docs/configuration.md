@@ -169,3 +169,5 @@ deny = ["mcp:gmail/send_*"]
 Only listed servers load: never the repository's `.mcp.json`, Claude Code's other servers or
 claude.ai connectors. Their definitions, which may hold keys, go to Claude Code in a file only
 you can read, removed when the turn ends. The chef and compaction don't use them.
+
+`/mcp` shows which of the login's servers tamale uses and whether each connects.

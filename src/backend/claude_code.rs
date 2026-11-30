@@ -96,17 +96,53 @@ impl ClaudeCode {
         }
     }
 
+    /// The state file's contents, or `Null` if there's none to read.
+    fn state(&self) -> Value {
+        self.state_file()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null)
+    }
+
     /// The listed servers this login has for `cwd`, as MCP config entries.
     fn external_servers(&self, cwd: &Path) -> Map<String, Value> {
         if self.mcp_servers.is_empty() {
             return Map::new();
         }
-        let state = self
-            .state_file()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Value::Null);
-        server_definitions(&state, cwd, &self.mcp_servers)
+        server_definitions(&self.state(), cwd, &self.mcp_servers)
+    }
+
+    /// What `/mcp` shows: this login's MCP servers, which of them tamale's runs use, and
+    /// whether Claude Code can connect to each (`claude mcp list` checks them all).
+    pub async fn mcp_report(&self, cwd: &Path) -> String {
+        let servers = login_servers(&self.state(), cwd);
+        let health = self.mcp_health(cwd).await;
+        mcp_report(
+            &self.label_with_account(),
+            &self.mcp_servers,
+            &servers,
+            health,
+        )
+    }
+
+    /// Each server `claude mcp list` checked, with how it went ("✔ Connected").
+    async fn mcp_health(&self, cwd: &Path) -> Result<Vec<(String, String)>, String> {
+        let mut command = self.command();
+        command
+            .args(["mcp", "list"])
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(MCP_LIST_TIMEOUT, command.output())
+            .await
+            .map_err(|_| {
+                format!(
+                    "`claude mcp list` took over {}s, so there's no status",
+                    MCP_LIST_TIMEOUT.as_secs()
+                )
+            })?
+            .map_err(|e| format!("couldn't run `claude mcp list`: {e}"))?;
+        Ok(parse_mcp_list(&String::from_utf8_lossy(&output.stdout)))
     }
 
     fn command(&self) -> Command {
@@ -458,10 +494,7 @@ impl Drop for McpConfig {
 /// added for this directory (local scope) over one added for every directory (user scope).
 /// Names it doesn't have, and tamale's own, are left out.
 fn server_definitions(state: &Value, cwd: &Path, wanted: &[String]) -> Map<String, Value> {
-    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let local = [canonical.as_path(), cwd].iter().find_map(|dir| {
-        state["projects"][dir.to_string_lossy().as_ref()]["mcpServers"].as_object()
-    });
+    let local = local_servers(state, cwd);
     let user = state["mcpServers"].as_object();
     wanted
         .iter()
@@ -473,6 +506,118 @@ fn server_definitions(state: &Value, cwd: &Path, wanted: &[String]) -> Map<Strin
             Some((name.clone(), server.clone()))
         })
         .collect()
+}
+
+/// The servers added for `cwd` alone (local scope), under its path as given or resolved.
+fn local_servers<'a>(state: &'a Value, cwd: &Path) -> Option<&'a Map<String, Value>> {
+    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    [canonical.as_path(), cwd]
+        .iter()
+        .find_map(|dir| state["projects"][dir.to_string_lossy().as_ref()]["mcpServers"].as_object())
+}
+
+/// How long `/mcp` waits for `claude mcp list`, which connects to every server.
+const MCP_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The servers tamale can load from this login for `cwd`, by name, with their scope.
+fn login_servers(state: &Value, cwd: &Path) -> Vec<(String, &'static str)> {
+    let mut servers: Vec<(String, &'static str)> = Vec::new();
+    for (scope, found) in [
+        ("local", local_servers(state, cwd)),
+        ("user", state["mcpServers"].as_object()),
+    ] {
+        for name in found.into_iter().flat_map(Map::keys) {
+            if !servers.iter().any(|(known, _)| known == name) {
+                servers.push((name.clone(), scope));
+            }
+        }
+    }
+    servers.sort();
+    servers
+}
+
+/// `claude mcp list`'s lines, `name: command or URL - ✔ Connected`, as names and statuses.
+fn parse_mcp_list(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(": ")?;
+            let (_, status) = rest.rsplit_once(" - ")?;
+            Some((name.trim().to_string(), status.trim().to_string()))
+        })
+        .collect()
+}
+
+/// `/mcp`'s text: the servers tamale's runs use, listed ones this login lacks, the login's
+/// other servers, and what Claude Code has that tamale never loads.
+fn mcp_report(
+    login: &str,
+    listed: &[String],
+    servers: &[(String, &'static str)],
+    health: Result<Vec<(String, String)>, String>,
+) -> String {
+    let (statuses, problem) = match health {
+        Ok(statuses) => (statuses, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    let status = |name: &str| {
+        statuses
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or("status unknown", |(_, s)| s.as_str())
+    };
+    let scope = |name: &str| servers.iter().find(|(n, _)| n == name).map(|(_, s)| *s);
+    let mut out = format!("MCP servers of {login}");
+    let mut section = |title: &str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            out.push_str(&format!("\n{title}"));
+            for line in lines {
+                out.push_str(&format!("\n  {line}"));
+            }
+        }
+    };
+    section(
+        "Used by tamale (backend.mcp.claude):",
+        listed
+            .iter()
+            .filter_map(|name| {
+                let scope = scope(name)?;
+                Some(format!("{name} ({scope}): {}", status(name)))
+            })
+            .collect(),
+    );
+    section(
+        "Listed, but not added to this login (claude mcp add):",
+        listed
+            .iter()
+            .filter(|name| scope(name).is_none())
+            .cloned()
+            .collect(),
+    );
+    section(
+        "Not used: add to backend.mcp.claude to use them",
+        servers
+            .iter()
+            .filter(|(name, _)| !listed.contains(name))
+            .map(|(name, scope)| format!("{name} ({scope}): {}", status(name)))
+            .collect(),
+    );
+    section(
+        "Never used by tamale (claude.ai connectors, the repository's .mcp.json):",
+        statuses
+            .iter()
+            .filter(|(name, _)| scope(name).is_none() && !listed.contains(name))
+            .map(|(name, status)| format!("{name}: {status}"))
+            .collect(),
+    );
+    if listed.is_empty() && servers.is_empty() && statuses.is_empty() {
+        out.push_str(
+            "\n  None. Add one with `claude mcp add`, then list it under [backend.mcp] claude.",
+        );
+    }
+    if let Some(problem) = problem {
+        out.push_str(&format!("\n{problem}"));
+    }
+    out
 }
 
 /// What a stream-json line means for the turn.
