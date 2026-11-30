@@ -99,6 +99,7 @@ pub(super) fn tools(
         tx: tx.clone(),
         chef: turn.config.chef,
         results: None,
+        external: Vec::new(),
     }
 }
 

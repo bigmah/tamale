@@ -19,7 +19,6 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::agent::{AgentEvent, TurnCtx};
-use crate::tools;
 use crate::workspace::Workspace;
 
 /// Name of the server in Claude Code's MCP config; its tools appear as `mcp__tamale__<tool>`.
@@ -29,6 +28,11 @@ pub const TOOL_PREFIX: &str = "mcp__tamale__";
 pub const SERVER_RULE: &str = "mcp__tamale";
 /// Where the CLI finds the token, which it sends as a bearer token.
 pub const TOKEN_ENV: &str = "TAMALE_MCP_TOKEN";
+/// The tool Claude Code asks before it calls a tool of one of its own MCP servers
+/// (`--permission-prompt-tool`). Offered only when there are such servers, and hidden from
+/// the model.
+const APPROVE: &str = "approve";
+pub const APPROVE_TOOL: &str = "mcp__tamale__approve";
 /// The one path the server answers on.
 const PATH: &str = "/mcp";
 /// Requests larger than this are refused (tool arguments are small).
@@ -57,10 +61,16 @@ pub struct Tools {
     pub chef: bool,
     /// Optional queue where each completed tool call's output is recorded.
     pub results: Option<ToolResults>,
+    /// The CLI's own MCP servers it may use this run (`backend.mcp`); calls to their tools
+    /// are approved through [`APPROVE`]. Empty for none, which leaves [`APPROVE`] out.
+    pub external: Vec<String>,
 }
 
 impl Tools {
     async fn call(&self, name: &str, args: Value) -> (String, bool) {
+        if name == APPROVE && !self.external.is_empty() {
+            return (self.approve(&args).await.to_string(), false);
+        }
         let (output, is_error) = match &self.ctx {
             Some(ctx) => {
                 // One call at a time, like the API backend (TurnCtx tracks checkpoints).
@@ -80,6 +90,35 @@ impl Tools {
             });
         }
         (output, is_error)
+    }
+
+    /// Claude Code's question whether it may call `tool_name` with `input`, answered with
+    /// the turn's permission rules and, when they say so, the user. Only the servers listed
+    /// for this run are ever allowed.
+    async fn approve(&self, args: &Value) -> Value {
+        let tool = args.get("tool_name").and_then(Value::as_str).unwrap_or("");
+        let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
+        let listed = crate::permissions::mcp_tool(tool)
+            .is_some_and(|(server, _)| self.external.iter().any(|s| s == server));
+        let verdict = if !listed {
+            Err(format!(
+                "tamale doesn't let Claude Code use `{tool}`: only tools of the MCP servers in \
+backend.mcp.claude ({}) can be used.",
+                self.external.join(", ")
+            ))
+        } else {
+            match &self.ctx {
+                Some(ctx) => {
+                    let ctx = ctx.lock().await;
+                    ctx.authorize_external(tool, &input, &self.tx).await
+                }
+                None => Err("Tools are unavailable right now; respond with text only.".into()),
+            }
+        };
+        match verdict {
+            Ok(()) => json!({ "behavior": "allow", "updatedInput": input }),
+            Err(message) => json!({ "behavior": "deny", "message": message }),
+        }
     }
 }
 
@@ -236,7 +275,7 @@ async fn handle(
             Ok(false)
         }
         method => {
-            let reply = respond(id, method, &params, tools.chef);
+            let reply = respond(id, method, &params, tools);
             write_response(stream, "200 OK", Some(&reply)).await?;
             Ok(true)
         }
@@ -244,7 +283,7 @@ async fn handle(
 }
 
 /// Replies to every method except `tools/call`.
-fn respond(id: Value, method: &str, params: &Value, chef: bool) -> Value {
+fn respond(id: Value, method: &str, params: &Value, tools: &Tools) -> Value {
     let result = match method {
         "initialize" => json!({
             "protocolVersion": params
@@ -256,7 +295,7 @@ fn respond(id: Value, method: &str, params: &Value, chef: bool) -> Value {
         }),
         "ping" => json!({}),
         "tools/list" => {
-            let list: Vec<Value> = tools::definitions_for(chef)
+            let mut list: Vec<Value> = crate::tools::definitions_for(tools.chef)
                 .into_iter()
                 .map(|d| {
                     json!({
@@ -266,11 +305,31 @@ fn respond(id: Value, method: &str, params: &Value, chef: bool) -> Value {
                     })
                 })
                 .collect();
+            if !tools.external.is_empty() {
+                list.push(approve_definition());
+            }
             json!({ "tools": list })
         }
         _ => return rpc_error(id, -32601, "Method not found"),
     };
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+/// [`APPROVE`], in the shape `--permission-prompt-tool` calls it.
+fn approve_definition() -> Value {
+    json!({
+        "name": APPROVE,
+        "description": "Asks tamale whether Claude Code may call a tool of one of its own MCP servers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tool_name": { "type": "string" },
+                "input": { "type": "object" },
+                "tool_use_id": { "type": "string" },
+            },
+            "required": ["tool_name", "input"],
+        },
+    })
 }
 
 /// Runs a tool and streams the result as a server-sent event, with keepalive comments

@@ -38,10 +38,10 @@ pub fn new_login(kind: Kind, settings: &BackendSettings) -> Result<Backend> {
     crate::secure::private_dir(&root).with_context(|| format!("creating {}", root.display()))?;
     crate::secure::private_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(match kind {
-        Kind::ClaudeCode => Backend::ClaudeCode(ClaudeCode::signed_out(
-            settings.claude_path.clone(),
-            Some(dir),
-        )),
+        Kind::ClaudeCode => Backend::ClaudeCode(
+            ClaudeCode::signed_out(settings.claude_path.clone(), Some(dir))
+                .with_mcp(&settings.mcp.claude),
+        ),
         Kind::Codex => Backend::Codex(Codex::signed_out(settings.codex_path.clone(), Some(dir))),
         Kind::Antigravity => {
             bail!("Antigravity has one login; /login with it selected switches its account")
@@ -103,7 +103,10 @@ fn not_installed(error: &anyhow::Error) -> bool {
 
 async fn list_claude_code(settings: &BackendSettings) -> Result<Vec<Backend>> {
     let program = &settings.claude_path;
-    let default = ClaudeCode::connect(program.clone(), None).await?;
+    let servers = &settings.mcp.claude;
+    let default = ClaudeCode::connect(program.clone(), None)
+        .await?
+        .with_mcp(servers);
     let default_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".claude")));
@@ -119,7 +122,10 @@ async fn list_claude_code(settings: &BackendSettings) -> Result<Vec<Backend>> {
     let others = futures::future::join_all(checks).await;
     Ok(collect(
         Backend::ClaudeCode(default),
-        others.into_iter().flatten().map(Backend::ClaudeCode),
+        others
+            .into_iter()
+            .flatten()
+            .map(|cc| Backend::ClaudeCode(cc.with_mcp(servers))),
     ))
 }
 

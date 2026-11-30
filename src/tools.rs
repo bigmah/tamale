@@ -179,7 +179,11 @@ pub fn describe(name: &str, args: &Value) -> String {
         "bash" => "Run a shell command".into(),
         "agent" => "Hand a task to a subagent".into(),
         ASK_USER => "Ask you a question".into(),
-        _ => format!("Use {name}"),
+        _ => match crate::permissions::mcp_tool(name) {
+            // `mcp__slack__search_messages` → "slack: search messages".
+            Some((server, tool)) => format!("{server}: {}", tool.replace('_', " ")),
+            None => format!("Use {name}"),
+        },
     }
 }
 

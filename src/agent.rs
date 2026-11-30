@@ -211,6 +211,17 @@ the user how to proceed."
         }
     }
 
+    /// Asks whether a call tamale doesn't run itself may go ahead: a tool of a CLI backend's
+    /// own MCP server, which the CLI runs once this says yes. `Err` says why not.
+    pub(crate) async fn authorize_external(
+        &self,
+        name: &str,
+        args: &Value,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> Result<(), String> {
+        self.authorize(name, args, tx).await
+    }
+
     /// Authorizes, checkpoints and runs one tool call. Returns the output and whether it is
     /// an error, either of which goes back to the model as the tool result.
     pub(crate) async fn call_tool(

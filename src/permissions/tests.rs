@@ -314,3 +314,58 @@ fn a_chef_asks_before_it_messages_a_session_but_never_to_look() {
     // "Always allow" works for it, and a deny rule can switch it off.
     assert!(Rule::parse("message_session").is_ok());
 }
+
+#[test]
+fn mcp_tools_ask_unless_a_rule_or_auto_says_otherwise() {
+    let search = "mcp__slack__search";
+    let args = json!({ "query": "lunch" });
+    assert_eq!(mcp_tool(search), Some(("slack", "search")));
+    assert_eq!(
+        mcp_tool("mcp__claude_ai_Gmail__read_thread"),
+        Some(("claude_ai_Gmail", "read_thread"))
+    );
+    for name in ["read_file", "mcp__slack", "mcp____x", "mcp__slack__"] {
+        assert_eq!(mcp_tool(name), None, "{name}");
+    }
+
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        assert_eq!(
+            policy(mode, &[], &[]).check(search, &args),
+            ask(&["mcp:slack/search"])
+        );
+    }
+    assert_eq!(
+        policy(Mode::Auto, &[], &[]).check(search, &args),
+        Decision::Allow
+    );
+    // Read-only can't tell whether it only reads: it runs only when a rule vouches for it.
+    assert_eq!(
+        policy(Mode::ReadOnly, &[], &[]).check(search, &args),
+        Decision::ReadOnly
+    );
+    let vouched = policy(Mode::ReadOnly, &["mcp:slack/*"], &[]);
+    assert_eq!(vouched.check(search, &args), Decision::Allow);
+    assert_eq!(vouched.check("mcp__gmail__send", &args), Decision::ReadOnly);
+    assert_eq!(
+        policy(Mode::Ask, &["mcp"], &[]).check(search, &args),
+        Decision::Allow
+    );
+
+    let p = policy(Mode::Auto, &["mcp"], &["mcp:gmail/send_*"]);
+    assert_eq!(
+        p.check("mcp__gmail__send_message", &args),
+        Decision::Deny("mcp:gmail/send_*".into())
+    );
+    assert_eq!(p.check("mcp__gmail__read_thread", &args), Decision::Allow);
+
+    // "Always allow" covers that tool only.
+    let mut p = policy(Mode::Ask, &[], &[]);
+    p.allow_for_session(&["mcp:slack/search".into()]);
+    assert_eq!(p.check(search, &args), Decision::Allow);
+    assert!(matches!(
+        p.check("mcp__slack__post", &args),
+        Decision::Ask { .. }
+    ));
+    // A rule naming `mcp` doesn't cover tamale's own tools.
+    assert!(matches!(p.check("bash", &bash("ls")), Decision::Ask { .. }));
+}

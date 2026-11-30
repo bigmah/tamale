@@ -32,6 +32,14 @@ codex_homes = [] # e.g. ["~/.codex-work"]
 # serve, gemini-4-neon.
 antigravity_path = "agy"
 
+# MCP servers of your CLI logins that tamale lets them use, by the name the CLI knows them
+# by. Only listed servers are loaded, and every call to their tools goes through the
+# permission rules below (as mcp:<server>/<tool>) and tamale's approval prompt.
+#   claude  servers added with `claude mcp add` to the Claude Code login (user or local
+#           scope); each login may have its own
+[backend.mcp]
+claude = [] # e.g. ["gmail", "slack"]
+
 # OpenAI-compatible providers (Chat Completions: POST {base_url}/chat/completions). Select
 # one with `kind = "<name>"`, --backend <name>, TAMALE_BACKEND or /backend <name>; the
 # picker lists those whose key is set. Each needs:
@@ -134,6 +142,9 @@ mode = "auto"
 # URL (web_fetch), query (web_search) or task (agent); `*` also matches `/`. Every part
 # of a compound bash command must be allowed. Deny rules are checked first and apply in
 # every mode. deny = ["agent"] turns subagents off.
+# Tools of the MCP servers in [backend.mcp] are "mcp:<server>/<tool>" ("mcp" alone is all
+# of them). They ask in every mode but auto, and run in read-only mode only when allowed
+# here, e.g. allow = ["mcp:slack/*"], deny = ["mcp:gmail/send_*"].
 # Lists from all settings layers are combined.
 allow = [] # e.g. ["bash:cargo *", "bash:git status*", "bash:git diff*"]
 deny = [] # e.g. ["bash:git push*", "bash:rm -rf *", "write_file:.env*"]

@@ -234,6 +234,7 @@ async fn bridge_serves_tamale_tools_over_mcp() {
         tx,
         chef: false,
         results: None,
+        external: Vec::new(),
     })
     .await
     .unwrap();
@@ -345,6 +346,7 @@ async fn bridge_refuses_calls_without_a_turn() {
         tx,
         chef: false,
         results: None,
+        external: Vec::new(),
     })
     .await
     .unwrap();
@@ -356,6 +358,242 @@ async fn bridge_refuses_calls_without_a_turn() {
     .await;
     assert!(body.contains(r#""isError":true"#));
     assert!(!std::path::Path::new("should-not-exist").exists());
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("tamale-{name}-{}", crate::session::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn listed_servers_come_from_the_login_with_local_scope_first() {
+    let dir = temp_dir("cc-state");
+    let canonical = std::fs::canonicalize(&dir).unwrap();
+    let state = json!({
+        "mcpServers": {
+            "slack": {"type": "http", "url": "https://user.example/mcp"},
+            "gmail": {"type": "stdio", "command": "gmail-mcp"},
+            "tamale": {"type": "stdio", "command": "not-tamale"},
+            "unlisted": {"type": "stdio", "command": "anything"},
+        },
+        "projects": {canonical.to_string_lossy(): {"mcpServers": {
+            "slack": {"type": "http", "url": "https://local.example/mcp"},
+        }}},
+    });
+    let wanted: Vec<String> = ["slack", "gmail", "missing", "tamale"]
+        .map(String::from)
+        .into();
+    let servers = server_definitions(&state, &dir, &wanted);
+    let mut names: Vec<&String> = servers.keys().collect();
+    names.sort();
+    assert_eq!(names, ["gmail", "slack"]);
+    assert_eq!(servers["slack"]["url"], "https://local.example/mcp");
+    assert!(server_definitions(&Value::Null, &dir, &wanted).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn args_of(command: &Command) -> Vec<String> {
+    command
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    let at = args.iter().position(|a| a == name)?;
+    args.get(at + 1).cloned()
+}
+
+#[tokio::test]
+async fn listed_servers_join_the_run_and_ask_tamale_first() {
+    let dir = temp_dir("cc-login");
+    std::fs::write(
+        dir.join(".claude.json"),
+        json!({"mcpServers": {
+            "slack": {"type": "stdio", "command": "slack-mcp", "env": {"SLACK_TOKEN": "xoxb-secret"}},
+            "unlisted": {"type": "stdio", "command": "anything"},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let cc = ClaudeCode::signed_out("claude".into(), Some(dir.clone())).with_mcp(&["slack".into()]);
+    let settings = Settings::default();
+    let turn = Turn {
+        model: "claude-haiku-5-5".into(),
+        history: vec![],
+        prompt: "hi".into(),
+        thread: None,
+        config: settings.turn_config(0),
+        workspace: Workspace {
+            cwd: dir.clone(),
+            additional_dirs: vec![],
+        },
+    };
+    let run = |external| Run {
+        prompt: "hi".into(),
+        resume: None,
+        persist: true,
+        max_tokens: 1000,
+        reasoning: turn.config.reasoning,
+        external,
+    };
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let servers = cc.external_servers(&dir);
+    let mut tools = cli::tools(&turn, None, &tx);
+    tools.external = servers.keys().cloned().collect();
+    let bridge = Bridge::start(tools).await.unwrap();
+
+    let config = McpConfig::write(&bridge, servers).unwrap();
+    let args = args_of(&cc.args(&turn, &run(true), &bridge, &config));
+    assert!(
+        args.contains(&"--strict-mcp-config".to_string()),
+        "never the repository's servers"
+    );
+    assert_eq!(
+        flag(&args, "--permission-prompt-tool").as_deref(),
+        Some(mcp::APPROVE_TOOL)
+    );
+    assert_eq!(
+        flag(&args, "--disallowedTools").as_deref(),
+        Some(mcp::APPROVE_TOOL)
+    );
+    assert!(
+        !args.iter().any(|a| a.contains("xoxb-secret")),
+        "keys stay off the command line"
+    );
+    let file = PathBuf::from(flag(&args, "--mcp-config").unwrap());
+    let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        written["mcpServers"]["slack"]["env"]["SLACK_TOKEN"],
+        "xoxb-secret"
+    );
+    assert_eq!(written["mcpServers"]["tamale"]["url"], bridge.url.as_str());
+    assert!(written["mcpServers"].get("unlisted").is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "only this user can read it");
+    }
+    drop(config);
+    assert!(!file.exists(), "removed when the run ends");
+
+    // Without servers (none listed, a chef, or compacting) the run is as before.
+    let plain = McpConfig::write(&bridge, Map::new()).unwrap();
+    let args = args_of(&cc.args(&turn, &run(false), &bridge, &plain));
+    assert_eq!(flag(&args, "--mcp-config"), Some(bridge.config()));
+    assert!(!args.iter().any(|a| a == "--permission-prompt-tool"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the bridge's approve tool answered, as Claude Code reads it.
+fn verdict(body: &str) -> Value {
+    let data = body
+        .lines()
+        .find_map(|l| l.strip_prefix("data: "))
+        .expect("an SSE data line");
+    let reply: Value = serde_json::from_str(data).unwrap();
+    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn approve(id: u64, tool: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "approve",
+        "arguments": {"tool_name": tool, "input": {"query": "lunch"}, "tool_use_id": "toolu_1"}}})
+}
+
+#[tokio::test]
+async fn the_bridge_approves_listed_servers_by_the_rules_and_the_user() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut policy = Policy::new(&Settings::default().permissions, std::env::temp_dir());
+    policy.mode = Mode::Ask;
+    let bridge = Bridge::start(Tools {
+        ctx: Some(Mutex::new(TurnCtx::new(policy.shared(), None))),
+        workspace: Workspace::current().unwrap(),
+        tx,
+        chef: false,
+        results: None,
+        external: vec!["slack".into()],
+    })
+    .await
+    .unwrap();
+
+    let (_, body) = rpc(
+        &bridge,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    assert!(body.contains(r#""name":"approve""#), "{body}");
+
+    // A server that isn't listed is refused without asking.
+    let (_, body) = rpc(&bridge, approve(2, "mcp__gmail__send")).await;
+    let answer = verdict(&body);
+    assert_eq!(answer["behavior"], "deny");
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("backend.mcp.claude")
+    );
+    assert!(rx.try_recv().is_err());
+
+    // A listed one asks the user, and their answer goes back.
+    for (id, approval, behavior) in [
+        (3, crate::permissions::Approval::Allow, "allow"),
+        (
+            4,
+            crate::permissions::Approval::Deny {
+                reason: Some("not now".into()),
+            },
+            "deny",
+        ),
+    ] {
+        let user = async {
+            match rx.recv().await {
+                Some(AgentEvent::Approve { name, reply, .. }) => {
+                    assert_eq!(name, "mcp__slack__search");
+                    let _ = reply.send(approval);
+                }
+                _ => panic!("expected an approval prompt"),
+            }
+        };
+        let ((_, body), ()) = tokio::join!(rpc(&bridge, approve(id, "mcp__slack__search")), user);
+        let answer = verdict(&body);
+        assert_eq!(answer["behavior"], behavior);
+        if behavior == "allow" {
+            assert_eq!(answer["updatedInput"]["query"], "lunch");
+        } else {
+            assert!(answer["message"].as_str().unwrap().contains("not now"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn without_listed_servers_there_is_no_approve_tool() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let tools = |external: Vec<String>, tx| Tools {
+        ctx: None,
+        workspace: Workspace::current().unwrap(),
+        tx,
+        chef: false,
+        results: None,
+        external,
+    };
+    let bridge = Bridge::start(tools(vec![], tx.clone())).await.unwrap();
+    let (_, body) = rpc(
+        &bridge,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    assert!(!body.contains(r#""name":"approve""#));
+
+    // While compacting (no turn), even a listed server is refused.
+    let bridge = Bridge::start(tools(vec!["slack".into()], tx))
+        .await
+        .unwrap();
+    let (_, body) = rpc(&bridge, approve(1, "mcp__slack__search")).await;
+    assert_eq!(verdict(&body)["behavior"], "deny");
 }
 
 /// Runs against the installed, signed-in `claude` CLI:

@@ -59,6 +59,10 @@ The `claude-code` backend runs `claude -p` headlessly for each turn, so it needs
   serves its own tools to Claude Code over a local MCP server (127.0.0.1, one per turn,
   with a random token it's given in its environment). Every call therefore goes through tamale's permission rules,
   approval popup and checkpoints.
+  The login's own MCP servers named in `backend.mcp.claude` are the exception: Claude Code
+  connects to them with the login's credentials, but asks tamale before every call
+  (`--permission-prompt-tool`), so the permission rules (`mcp:<server>/<tool>`) and approval
+  popup still decide. See [configuration](configuration.md#mcp-servers-of-a-claude-code-login).
 - **Conversations**: each tamale session keeps a Claude Code session and continues it
   with `--resume`. After `/undo`, `/rewind`, `/resume`, `/clear`, compaction or a backend
   switch a fresh

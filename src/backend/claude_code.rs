@@ -6,16 +6,22 @@
 //! [`mcp`] bridge), so tool calls get the same permission prompts and checkpoints as on
 //! the API backend. The stream-json output is translated into the same agent events and
 //! history.
+//!
+//! The login's own MCP servers listed in `backend.mcp.claude` are the exception: their
+//! definitions are copied from the login's `.claude.json` into the run's MCP config, Claude
+//! Code connects to them with the login's credentials, and it asks tamale's bridge before
+//! every call (`--permission-prompt-tool`), so the permission rules and approval prompt
+//! still decide.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context, Result};
 use rig_core::completion::message::{ToolResultContent, UserContent};
 use rig_core::completion::{AssistantContent, Message, Usage};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
@@ -48,6 +54,8 @@ pub struct ClaudeCode {
     /// variable tamale was started with).
     pub config_dir: Option<PathBuf>,
     pub account: Account,
+    /// The login's own MCP servers its runs may use (`backend.mcp.claude`).
+    pub mcp_servers: Vec<String>,
 }
 
 impl ClaudeCode {
@@ -65,7 +73,40 @@ impl ClaudeCode {
             program,
             config_dir,
             account: Account::default(),
+            mcp_servers: Vec::new(),
         }
+    }
+
+    /// Lets its runs use these of the login's own MCP servers.
+    pub fn with_mcp(mut self, servers: &[String]) -> Self {
+        self.mcp_servers = servers.to_vec();
+        self
+    }
+
+    /// Claude Code's state file for this login, which holds its MCP servers:
+    /// `.claude.json` in the config directory, or in the home directory by default.
+    fn state_file(&self) -> Option<PathBuf> {
+        let dir = self
+            .config_dir
+            .clone()
+            .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from));
+        match dir {
+            Some(dir) => Some(dir.join(".claude.json")),
+            None => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude.json")),
+        }
+    }
+
+    /// The listed servers this login has for `cwd`, as MCP config entries.
+    fn external_servers(&self, cwd: &Path) -> Map<String, Value> {
+        if self.mcp_servers.is_empty() {
+            return Map::new();
+        }
+        let state = self
+            .state_file()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        server_definitions(&state, cwd, &self.mcp_servers)
     }
 
     fn command(&self) -> Command {
@@ -194,6 +235,8 @@ impl Cli for ClaudeCode {
             persist: true,
             max_tokens: turn.config.limits.max_tokens,
             reasoning: turn.config.reasoning,
+            // A chef has only its own tools.
+            external: !turn.config.chef,
         };
         let mut recorder = Recorder::new(turn.history.clone(), tx);
         let tools = cli::tools(&turn, Some(ctx), tx);
@@ -222,6 +265,8 @@ impl Cli for ClaudeCode {
             persist: false,
             max_tokens: turn.config.limits.compact_max_tokens,
             reasoning: turn.config.reasoning,
+            // Summarizing uses no tools.
+            external: false,
         };
         let mut summary = String::new();
         let mut usage = Usage::new();
@@ -259,8 +304,17 @@ impl ClaudeCode {
         tools: Tools,
         mut on: impl FnMut(Update),
     ) -> Result<Outcome> {
+        let mut tools = tools;
+        let servers = match run.external {
+            true => self.external_servers(&turn.workspace.cwd),
+            false => Map::new(),
+        };
+        tools.external = servers.keys().cloned().collect();
         let bridge = Bridge::start(tools).await?;
-        let command = self.args(turn, &run, &bridge);
+        // The servers' definitions can hold their keys: they go in a file only this user
+        // can read, not on the command line.
+        let config = McpConfig::write(&bridge, servers)?;
+        let command = self.args(turn, &run, &bridge, &config);
         let mut parser = Parser::default();
         let mut outcome = None;
         let exit = cli::stream(
@@ -280,7 +334,7 @@ impl ClaudeCode {
         }
     }
 
-    fn args(&self, turn: &Turn, run: &Run, bridge: &Bridge) -> Command {
+    fn args(&self, turn: &Turn, run: &Run, bridge: &Bridge, mcp: &McpConfig) -> Command {
         let mut cmd = self.command();
         cmd.args([
             "-p",
@@ -295,9 +349,10 @@ impl ClaudeCode {
             "--setting-sources",
             "",
             "--disable-slash-commands",
+            // Only tamale's bridge and the listed servers, never the repository's .mcp.json.
             "--strict-mcp-config",
             "--mcp-config",
-            &bridge.config(),
+            &mcp.arg(bridge),
             // tamale asks for approval itself, so Claude Code never prompts.
             "--allowedTools",
             mcp::SERVER_RULE,
@@ -309,6 +364,11 @@ impl ClaudeCode {
             "--system-prompt",
             &agent::instructions(&turn.workspace, &turn.config),
         ]);
+        if mcp.external {
+            // Calls to the listed servers' tools ask tamale, which the model never sees.
+            cmd.args(["--permission-prompt-tool", mcp::APPROVE_TOOL]);
+            cmd.args(["--disallowedTools", mcp::APPROVE_TOOL]);
+        }
         if let Some(effort) = run.reasoning.effort {
             cmd.args(["--effort", effort.as_str()]);
         }
@@ -338,6 +398,81 @@ struct Run {
     persist: bool,
     max_tokens: u64,
     reasoning: Reasoning,
+    /// Whether the login's listed MCP servers are loaded.
+    external: bool,
+}
+
+/// `--mcp-config` for one run: the bridge alone, inline, or with the login's own servers, in
+/// a private file removed when the run ends.
+struct McpConfig {
+    file: Option<PathBuf>,
+    external: bool,
+}
+
+impl McpConfig {
+    fn write(bridge: &Bridge, servers: Map<String, Value>) -> Result<Self> {
+        if servers.is_empty() {
+            return Ok(Self {
+                file: None,
+                external: false,
+            });
+        }
+        let mut config: Value = serde_json::from_str(&bridge.config())?;
+        let entries = config["mcpServers"]
+            .as_object_mut()
+            .context("the bridge's MCP config has no servers")?;
+        for (name, server) in servers {
+            // The bridge's name is tamale's; a server of the same name doesn't replace it.
+            entries.entry(name).or_insert(server);
+        }
+        let file = std::env::temp_dir().join(format!(
+            "tamale-claude-mcp-{}-{}.json",
+            std::process::id(),
+            crate::session::new_id()
+        ));
+        crate::secure::write_private(&file, config.to_string())
+            .context("writing Claude Code's MCP config")?;
+        Ok(Self {
+            file: Some(file),
+            external: true,
+        })
+    }
+
+    fn arg(&self, bridge: &Bridge) -> String {
+        match &self.file {
+            Some(file) => file.to_string_lossy().into_owned(),
+            None => bridge.config(),
+        }
+    }
+}
+
+impl Drop for McpConfig {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+/// The entries of `wanted` among the MCP servers in Claude Code's state file: a server
+/// added for this directory (local scope) over one added for every directory (user scope).
+/// Names it doesn't have, and tamale's own, are left out.
+fn server_definitions(state: &Value, cwd: &Path, wanted: &[String]) -> Map<String, Value> {
+    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let local = [canonical.as_path(), cwd].iter().find_map(|dir| {
+        state["projects"][dir.to_string_lossy().as_ref()]["mcpServers"].as_object()
+    });
+    let user = state["mcpServers"].as_object();
+    wanted
+        .iter()
+        .filter(|name| name.as_str() != mcp::SERVER)
+        .filter_map(|name| {
+            let server = local
+                .and_then(|servers| servers.get(name))
+                .or_else(|| user.and_then(|servers| servers.get(name)))?;
+            Some((name.clone(), server.clone()))
+        })
+        .collect()
 }
 
 /// What a stream-json line means for the turn.

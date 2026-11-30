@@ -4,6 +4,11 @@
 //! Rules are `tool` or `tool:glob`. The glob is matched against the command for `bash`,
 //! the path for file tools (as given, relative to the working directory, and its file
 //! name), the URL for `web_fetch` and the query for `web_search`. `*` also matches `/`.
+//!
+//! Tools of a CLI backend's own MCP servers (`mcp__<server>__<tool>`, see
+//! `backend.mcp`) are matched as `mcp:<server>/<tool>`. tamale can't tell what they do, so
+//! they ask in every mode but auto, and run in read-only mode only when an allow rule names
+//! them.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,6 +39,15 @@ const READ_ONLY_TOOLS: &[&str] = &[
     crate::chef::ASK,
 ];
 const EDIT_TOOLS: &[&str] = &["write_file", "edit_file"];
+/// What rules call the tools of a CLI's own MCP servers.
+pub const MCP: &str = "mcp";
+
+/// A tool of a CLI's own MCP server, as Claude Code names it (`mcp__slack__search`):
+/// its server and the tool's name on it.
+pub fn mcp_tool(name: &str) -> Option<(&str, &str)> {
+    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+    (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
+}
 const PATH_TOOLS: &[&str] = &[
     "read_file",
     "write_file",
@@ -125,6 +139,7 @@ impl Rule {
         if !READ_ONLY_TOOLS.contains(&tool)
             && !EDIT_TOOLS.contains(&tool)
             && tool != "bash"
+            && tool != MCP
             && !crate::chef::is_tool(tool)
         {
             bail!("unknown tool {tool:?} in permission rule {text:?}");
@@ -243,6 +258,9 @@ impl Policy {
     }
 
     pub fn check(&self, tool: &str, args: &Value) -> Decision {
+        if let Some((server, name)) = mcp_tool(tool) {
+            return self.check_mcp(&format!("{server}/{name}"));
+        }
         let subject = self.subject(tool, args);
         if let Some(rule) = self
             .deny
@@ -271,6 +289,30 @@ impl Policy {
             }
         } else {
             Decision::Allow
+        }
+    }
+
+    /// A call to a tool of a CLI's own MCP server, `target` being `server/tool`. Nothing
+    /// says whether it only reads, so it asks unless a rule or auto mode says otherwise, and
+    /// read-only mode runs it only when an allow rule vouches for it.
+    fn check_mcp(&self, target: &str) -> Decision {
+        let subject = Subject::Text(target.to_string());
+        if let Some(rule) = self
+            .deny
+            .iter()
+            .find(|r| r.tool == MCP && denies(r, &subject))
+        {
+            return Decision::Deny(rule.text.clone());
+        }
+        if self.allowed_by_rules(MCP, &subject) {
+            return Decision::Allow;
+        }
+        match self.mode {
+            Mode::ReadOnly => Decision::ReadOnly,
+            Mode::Auto => Decision::Allow,
+            Mode::Ask | Mode::AcceptEdits => Decision::Ask {
+                always: vec![format!("{MCP}:{}", globset::escape(target))],
+            },
         }
     }
 

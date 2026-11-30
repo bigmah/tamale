@@ -112,6 +112,18 @@ pub struct BackendSettings {
     pub codex_homes: Vec<PathBuf>,
     /// The Antigravity CLI executable (`agy`), for the `antigravity` backend.
     pub antigravity_path: PathBuf,
+    /// The CLIs' own MCP servers tamale lets them use.
+    pub mcp: McpSettings,
+}
+
+/// `[backend.mcp]`: which of a CLI's own MCP servers its runs may use, by the name the CLI
+/// knows them by. Every call to their tools is still approved by tamale.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpSettings {
+    /// Servers of the Claude Code login (`claude mcp add`), for the `claude-code` backend.
+    #[serde(default)]
+    pub claude: Vec<String>,
 }
 
 /// `[backend]` as written: `kind` is a backend or a provider's name.
@@ -126,6 +138,8 @@ struct RawBackendSettings {
     antigravity_path: PathBuf,
     #[serde(default)]
     providers: BTreeMap<String, ProviderSettings>,
+    #[serde(default)]
+    mcp: McpSettings,
 }
 
 impl From<RawBackendSettings> for BackendSettings {
@@ -140,6 +154,7 @@ impl From<RawBackendSettings> for BackendSettings {
             codex_path: raw.codex_path,
             codex_homes: raw.codex_homes,
             antigravity_path: raw.antigravity_path,
+            mcp: raw.mcp,
         }
     }
 }
@@ -243,7 +258,9 @@ the claude-code backend)"
                 ))
             }
             Kind::ClaudeCode => Ok(Self::ClaudeCode(
-                ClaudeCode::connect(settings.claude_path.clone(), None).await?,
+                ClaudeCode::connect(settings.claude_path.clone(), None)
+                    .await?
+                    .with_mcp(&settings.mcp.claude),
             )),
             Kind::Codex => Ok(Self::Codex(
                 Codex::connect(settings.codex_path.clone(), None).await?,

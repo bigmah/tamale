@@ -332,13 +332,16 @@ or --config can.",
 }
 
 /// The `[backend]` settings that say what tamale runs: the CLIs, the directories those CLIs
-/// load their own settings, hooks and MCP servers from, and the providers API keys go to.
-const BACKEND_PROGRAMS: [&str; 6] = [
+/// load their own settings, hooks and MCP servers from, the MCP servers they may use, and
+/// the providers API keys go to.
+const BACKEND_PROGRAMS: [&str; 7] = [
     "claude_path",
     "claude_config_dirs",
     "codex_path",
     "codex_homes",
     "antigravity_path",
+    // Servers that read your mail or chat, chosen by you, not a repository.
+    "mcp",
     // Where requests, with your API keys, are sent.
     "providers",
 ];

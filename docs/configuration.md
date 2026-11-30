@@ -14,6 +14,9 @@ codex_path = "codex"
 codex_homes = ["~/.codex-work"] # more Codex logins for the picker
 antigravity_path = "agy"
 
+[backend.mcp]
+claude = ["gmail", "slack"] # the Claude Code login's own MCP servers it may use
+
 [model]
 name = "claude-opus-5-5"
 effort = "high"
@@ -36,8 +39,8 @@ vim_prompt_lines = 4 # the same in vim mode
 
 [permissions]
 mode = "accept-edits"
-allow = ["bash:cargo *", "bash:git status*", "bash:git diff*"]
-deny = ["bash:git push*", "bash:rm -rf *", "write_file:.env*"]
+allow = ["bash:cargo *", "bash:git status*", "bash:git diff*", "mcp:slack/*"]
+deny = ["bash:git push*", "bash:rm -rf *", "write_file:.env*", "mcp:gmail/send_*"]
 ```
 
 Settings are merged field by field, in this order (later values win):
@@ -59,7 +62,8 @@ Missing personal/project files are skipped; an explicit `--config` file must exi
 A repository is someone else's code until you've read it, so opening one can't do anything on
 its say-so. A project's `tamale.toml` can't set `[hub]` (where this session and your key's auth
 value go), `backend.claude_path`, `codex_path`, `antigravity_path`, `claude_config_dirs` or
-`codex_homes` (what tamale runs) or `permissions.allow`, and it can make `permissions.mode` stricter but not looser.
+`codex_homes` (what tamale runs), `backend.mcp` (which of your MCP servers, like your mail or
+chat, a CLI may use) or `permissions.allow`, and it can make `permissions.mode` stricter but not looser.
 tamale says what it ignored when it starts. All of them work from your own `config.toml` or a
 file you pass with `--config`.
 
@@ -139,3 +143,29 @@ This defines task context; tools already run without a filesystem sandbox.
   without a final response are also retried. A blank reply gets one continuation
   attempt before an explicit error. Continuations and retries are shown in the chat.
   Normal final replies end the run; press `Esc` to interrupt ongoing work.
+
+## MCP servers of a Claude Code login
+
+The `claude-code` backend can use MCP servers you've added to its login with `claude mcp add`
+(user scope, or local scope for the working directory), such as your mail or chat. List them
+by name in `backend.mcp.claude`; each login in the picker uses its own servers of those names.
+Claude Code connects to them itself, with the same definitions and the login's own stored
+credentials, and tamale never sees those credentials.
+
+tamale still decides every call: Claude Code asks it first, and the call goes through the
+permission rules as `mcp:<server>/<tool>` (`mcp` alone is all of them) and the approval prompt.
+tamale can't tell which tools only read, so they ask in `ask` and `accept-edits`, run in
+`auto`, and run in `read-only` only when an allow rule names them. For read-only servers:
+
+```toml
+[backend.mcp]
+claude = ["gmail", "slack"]
+
+[permissions]
+allow = ["mcp:slack/*", "mcp:gmail/search_*", "mcp:gmail/read_*"]
+deny = ["mcp:gmail/send_*"]
+```
+
+Only listed servers load: never the repository's `.mcp.json`, Claude Code's other servers or
+claude.ai connectors. Their definitions, which may hold keys, go to Claude Code in a file only
+you can read, removed when the turn ends. The chef and compaction don't use them.

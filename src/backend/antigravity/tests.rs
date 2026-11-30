@@ -334,6 +334,7 @@ async fn setup_is_private_and_removed_after_the_run() {
         tx,
         chef: false,
         results: None,
+        external: Vec::new(),
     })
     .await
     .unwrap();
