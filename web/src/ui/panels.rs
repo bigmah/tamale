@@ -601,6 +601,99 @@ pub fn ModelsDialog() -> Element {
     }
 }
 
+// ---------------------------------------------------------------- /mcp
+
+#[component]
+pub fn McpDialog() -> Element {
+    let app = use_context::<App>();
+    let p = app.mcp.read().clone();
+    if !p.open {
+        return rsx! {};
+    }
+    let on = p.servers.iter().filter(|s| s.used && s.scope.is_some()).count();
+    rsx! {
+        div {
+            class: "pickmask",
+            id: "mcp",
+            onmousedown: move |_| app.close_mcp(),
+            div { class: "pickbox modelbox", role: "dialog", "aria-label": "MCP servers",
+                onmousedown: move |ev| ev.stop_propagation(),
+                div { class: "art-hdr mcp-hdr",
+                    div { class: "mcp-title",
+                        span { class: "n", "MCP servers" }
+                        if !p.login.is_empty() { span { class: "id", "{p.login}" } }
+                    }
+                    if p.checking { span { class: "mcp-checking", "checking…" } }
+                    button { class: "iconbtn sm", id: "mcp-close", title: "Close (esc)", onclick: move |_| app.close_mcp(), {icon(I::Close)} }
+                }
+                if let Some(error) = &p.error {
+                    div { class: "model-note mcp-error", id: "mcp-error", "{error}" }
+                } else if let Some(note) = &p.note {
+                    div { class: "model-note mcp-ok", id: "mcp-note", "{note}" }
+                }
+                if let Some(problem) = &p.problem {
+                    div { class: "model-note", "{problem}" }
+                }
+                div { class: "model-list", id: "mcp-list", role: "list",
+                    if !p.loaded {
+                        div { class: "pickempty", "Loading MCP servers…" }
+                    } else if !p.available {
+                        div { class: "pickempty", "{p.note.clone().unwrap_or_default()}" }
+                    } else if p.servers.is_empty() {
+                        div { class: "pickempty", "No MCP servers. Add one with claude mcp add, then turn it on here." }
+                    } else {
+                        div { class: "model-count",
+                            if on == 1 { "1 on for tamale's runs, which ask before each call" } else { "{on} on for tamale's runs, which ask before each call" }
+                        }
+                        for s in p.servers.clone().into_iter() {
+                            McpRowView { row: s, checking: p.checking }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn McpRowView(row: crate::app::McpRow, checking: bool) -> Element {
+    let app = use_context::<App>();
+    let toggleable = row.toggleable();
+    let (status, tone) = match (&row.status, &row.scope) {
+        (_, None) if row.used => ("not added to this login".to_string(), "bad"),
+        (Some(s), _) if s.starts_with('✔') || s.starts_with('✓') => (s.clone(), "good"),
+        (Some(s), _) if s.starts_with('✘') || s.starts_with('✗') => (s.clone(), "bad"),
+        (Some(s), _) => (s.clone(), "warn"),
+        (None, _) if checking => ("checking…".to_string(), "dim"),
+        (None, _) => ("status unknown".to_string(), "dim"),
+    };
+    let detail = match (&row.scope, toggleable) {
+        (Some(scope), _) => format!("{scope} · "),
+        (None, false) => "Claude Code only · ".to_string(),
+        (None, true) => String::new(),
+    };
+    let name = row.name.clone();
+    let switch = if row.used { "mcp-switch on" } else { "mcp-switch" };
+    rsx! {
+        button {
+            class: if toggleable { "model-row mcp-row" } else { "model-row mcp-row fixed" },
+            role: "switch",
+            "aria-checked": if row.used { "true" } else { "false" },
+            disabled: !toggleable,
+            title: if toggleable { "Turn on or off for tamale's runs" } else { "Only Claude Code itself loads this (a claude.ai connector or the repository's .mcp.json)" },
+            onclick: move |_| app.toggle_mcp(name.clone()),
+            span { class: "names",
+                span { class: "n", "{row.name}" }
+                span { class: "id",
+                    "{detail}"
+                    span { class: "mcp-status {tone}", "{status}" }
+                }
+            }
+            if toggleable { span { class: "{switch}" } }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- closing, and help
 
 #[component]

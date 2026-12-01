@@ -693,6 +693,18 @@ async fn run(
                                 });
                             }
                         }
+                        web::WebEvent::Mcp { tab, seq, toggle } => {
+                            if let Some(web) = &web {
+                                let replier = web.replier();
+                                let (now, later) = app.web_mcp(seq, toggle);
+                                replier.send(tab, now.to_string());
+                                if let Some(later) = later {
+                                    tokio::spawn(async move {
+                                        replier.send(tab, later.await.to_string());
+                                    });
+                                }
+                            }
+                        }
                         web::WebEvent::Ask { tab, id, question } => {
                             if let Some(web) = &web {
                                 let replier = web.replier();

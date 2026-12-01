@@ -157,6 +157,43 @@ pub struct Picker {
     pub at: usize,
 }
 
+/// `/mcp`: the Claude Code login's MCP servers, each on or off for tamale's runs.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct McpPanel {
+    pub open: bool,
+    pub loaded: bool,
+    /// Whether the backend is Claude Code, the only one that uses MCP servers.
+    pub available: bool,
+    pub login: String,
+    pub servers: Vec<McpRow>,
+    /// `claude mcp list` is still connecting to them.
+    pub checking: bool,
+    /// Why there are no statuses.
+    pub problem: Option<String>,
+    /// What the last toggle did.
+    pub note: Option<String>,
+    pub error: Option<String>,
+    /// The request that opened it, whose statuses come in a second reply.
+    pub opened: Option<u64>,
+}
+
+/// One server in `/mcp`.
+#[derive(Clone, PartialEq, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct McpRow {
+    pub name: String,
+    pub scope: Option<String>,
+    pub status: Option<String>,
+    pub used: bool,
+}
+
+impl McpRow {
+    /// Whether tamale can turn it on or off: the login has it, or it's listed.
+    pub fn toggleable(&self) -> bool {
+        self.scope.is_some() || self.used
+    }
+}
+
 /// One row of the picker: a listed model, or an id typed that isn't listed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PickerRow {
@@ -182,6 +219,7 @@ pub enum Layer {
     GalleryPane,
     Models,
     Kitchen,
+    Mcp,
 }
 
 /// The connection's own state, which nothing draws.
@@ -270,6 +308,7 @@ pub struct App {
     pub media: Signal<Media>,
     pub gallery: Signal<Gallery>,
     pub picker: Signal<Picker>,
+    pub mcp: Signal<McpPanel>,
     pub ending: Signal<Ending>,
     pub help: Signal<bool>,
     /// The artifact shown full screen, by its box's key.
@@ -347,6 +386,7 @@ impl App {
             media: Signal::new(Media::now()),
             gallery: Signal::new(Gallery::default()),
             picker: Signal::new(Picker::default()),
+            mcp: Signal::new(McpPanel::default()),
             ending: Signal::new(Ending::default()),
             help: Signal::new(false),
             full: Signal::new(None),
@@ -479,6 +519,7 @@ impl App {
                     self.apply_kitchen(kitchen);
                 }
             }
+            "mcp" => self.on_mcp(&m, seq, latest("mcp")),
             "models" => {
                 if seq.is_some() && seq == latest("models") {
                     let mut picker = self.picker.write();
@@ -890,6 +931,10 @@ impl App {
                 self.open_models();
                 true
             }
+            "/mcp" => {
+                self.open_mcp();
+                true
+            }
             _ => {
                 let always = ["/rewind", "/login", "/paste", "/browser"].contains(&name);
                 match terminal_only(name) {
@@ -1016,6 +1061,7 @@ impl App {
             Some(Layer::GalleryPane) => self.close_gallery_pane(),
             Some(Layer::Models) => self.close_models(),
             Some(Layer::Kitchen) => self.close_kitchen(),
+            Some(Layer::Mcp) => self.close_mcp(),
             None => {}
         }
     }
@@ -1253,6 +1299,81 @@ impl App {
             .map_or(-1, |i| i as isize);
         let next = (now + by).clamp(0, urls.len() as isize - 1) as usize;
         self.select_gallery(urls[next].clone(), false);
+    }
+
+    // ------------------------------------------------------------ /mcp
+
+    pub fn open_mcp(mut self) {
+        if self.mcp.peek().open {
+            return;
+        }
+        let seq = self.request("mcp", json!({}), "mcp");
+        self.mcp.set(McpPanel {
+            open: true,
+            opened: Some(seq),
+            ..McpPanel::default()
+        });
+        self.push_layer(Layer::Mcp);
+    }
+
+    pub fn close_mcp(mut self) {
+        if !self.mcp.peek().open {
+            return;
+        }
+        self.mcp.write().open = false;
+        self.drop_layer(Layer::Mcp);
+        self.focus_prompt();
+    }
+
+    /// Turns a server on or off for tamale's runs; tamale saves it and replies with the rows.
+    pub fn toggle_mcp(self, name: String) {
+        self.request("mcp", json!({ "toggle": name }), "mcp");
+    }
+
+    /// The servers. The newest request's reply replaces the rows; the statuses from the
+    /// check `open_mcp` started may come after a toggle's, and then only fill in statuses.
+    fn on_mcp(mut self, m: &Value, seq: Option<u64>, latest: Option<u64>) {
+        let mut panel = self.mcp.write();
+        let fresh = seq.is_some() && seq == latest;
+        let checked = seq.is_some() && seq == panel.opened;
+        if !panel.open || !(fresh || checked) {
+            return;
+        }
+        let servers: Vec<McpRow> = wire::read(m.get("servers"));
+        let checking = m.get("checking").and_then(Value::as_bool).unwrap_or(false);
+        let text = |key: &str| m.get(key).and_then(Value::as_str).map(str::to_string);
+        if fresh {
+            let known = std::mem::take(&mut panel.servers);
+            panel.servers = servers
+                .into_iter()
+                .map(|mut row| {
+                    if row.status.is_none() {
+                        row.status = known
+                            .iter()
+                            .find(|k| k.name == row.name)
+                            .and_then(|k| k.status.clone());
+                    }
+                    row
+                })
+                .collect();
+            panel.available = m.get("available").and_then(Value::as_bool).unwrap_or(false);
+            panel.login = text("login").unwrap_or_default();
+            panel.note = text("note");
+            panel.error = text("error");
+            panel.loaded = true;
+        } else {
+            for row in servers {
+                match panel.servers.iter_mut().find(|k| k.name == row.name) {
+                    Some(known) => known.status = row.status,
+                    None if !row.toggleable() => panel.servers.push(row),
+                    None => {}
+                }
+            }
+        }
+        if checked {
+            panel.checking = checking;
+            panel.problem = text("problem");
+        }
     }
 
     // ------------------------------------------------------------ the model picker

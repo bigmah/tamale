@@ -3666,39 +3666,120 @@ fn vim_mode_numbers_the_prompt_lines() {
 }
 
 #[tokio::test]
-async fn mcp_reports_the_claude_code_logins_servers() {
+async fn mcp_picker_turns_servers_on_and_off_and_saves_them() {
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
     let mut settings = test_settings("test-model");
-    settings.backend.mcp.claude = vec!["slack".into()];
+    settings.backend.mcp.claude = vec!["gmail".into()];
     let (mut app, _rx) = App::new_with_channel(client, settings, Workspace::current().unwrap());
     app.command("/mcp");
+    assert!(app.mcp_picker.is_none());
     assert!(matches!(app.entries.last(), Some(Entry::Info(t))
-            if t.contains("Only the claude-code backend") && t.contains("lists slack")));
+        if t.contains("Only the claude-code backend") && t.contains("lists gmail")));
 
     let dir = std::env::temp_dir().join(format!("tamale-mcp-cmd-{}", session::new_id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(".claude.json"), r#"{"mcpServers": {"slack": {}}}"#).unwrap();
     let cc = backend::ClaudeCode::signed_out("/nonexistent/claude".into(), Some(dir.clone()))
-        .with_mcp(&["slack".into()]);
+        .with_mcp(&["gmail".into()]);
+    let mut settings = test_settings("test-model");
+    settings.backend.mcp.claude = vec!["gmail".into()];
     let (mut app, mut rx) = App::new_with_channel(
         Backend::ClaudeCode(cc),
-        test_settings("test-model"),
+        settings,
         Workspace::current().unwrap(),
     );
+    let config = dir.join("tamale/config.toml");
+    app.config_file = Some(config.clone());
     app.command("/mcp");
-    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.starts_with("Checking")));
+    assert!(app.mcp_picker.is_some() && app.mcp_checking());
+    let names: Vec<String> = app.mcp_rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(
+        names,
+        ["slack", "gmail"],
+        "the login's, then listed ones it lacks"
+    );
+
     let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
         .await
         .unwrap()
         .unwrap();
     app.on_app_event(event);
-    let Some(Entry::Info(report)) = app.entries.last() else {
-        panic!("no report");
-    };
-    assert!(report.contains("slack (user): status unknown"), "{report}");
+    assert!(!app.mcp_checking());
     assert!(
-        report.contains("couldn't run `claude mcp list`"),
-        "{report}"
+        app.mcp
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("claude mcp list")
+    );
+
+    // Space on slack turns it on: saved, and the next turn's Claude Code loads it.
+    let press =
+        |app: &mut App, code| app.on_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    let shown = screen_lines(&mut app, 100, 30).join("\n");
+    for text in [
+        "MCP servers · Claude Code",
+        "○ slack",
+        "user",
+        "status unknown",
+        "◉ gmail",
+        "not added to this login",
+        "space toggle for tamale",
+    ] {
+        assert!(shown.contains(text), "{text}:\n{shown}");
+    }
+    press(&mut app, KeyCode::Char(' '));
+    assert_eq!(app.settings.backend.mcp.claude, ["gmail", "slack"]);
+    let shown = screen_lines(&mut app, 100, 30).join("\n");
+    assert!(
+        shown.contains("◉ slack") && shown.contains("slack is on"),
+        "{shown}"
+    );
+    let Backend::ClaudeCode(cc) = &app.backend else {
+        unreachable!()
+    };
+    assert_eq!(cc.mcp_servers, ["gmail", "slack"]);
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(saved.contains(r#"claude = ["gmail", "slack"]"#), "{saved}");
+    assert!(matches!(&app.mcp.note, Some(Ok(note)) if note.contains("slack is on")));
+
+    // Down to gmail, which the login lacks: turning it off drops it from the list.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.settings.backend.mcp.claude, ["slack"]);
+    assert_eq!(app.mcp_rows().len(), 1);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.mcp_picker.is_none());
+
+    // The web UI's toggle does the same, and replies with the rows.
+    let (reply, later) = app.web_mcp(7, Some("slack".into()));
+    assert!(later.is_none(), "a toggle doesn't check again");
+    assert_eq!(reply["seq"], 7);
+    assert_eq!(reply["servers"][0]["name"], "slack");
+    assert_eq!(reply["servers"][0]["used"], false);
+    assert!(reply["note"].as_str().unwrap().contains("slack is off"));
+    assert!(app.settings.backend.mcp.claude.is_empty());
+    let (reply, later) = app.web_mcp(8, Some("nope".into()));
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("no MCP server called nope")
+    );
+    assert!(later.is_none());
+    // Opening checks the servers and replies again once that's done.
+    let (reply, later) = app.web_mcp(9, None);
+    assert_eq!(reply["checking"], true);
+    let done = later.expect("a check").await;
+    assert_eq!(
+        (done["seq"].as_u64(), done["checking"].as_bool()),
+        (Some(9), Some(false))
+    );
+    assert!(
+        done["problem"]
+            .as_str()
+            .unwrap()
+            .contains("claude mcp list")
     );
     let _ = std::fs::remove_dir_all(dir);
 }

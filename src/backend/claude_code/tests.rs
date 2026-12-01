@@ -512,8 +512,8 @@ repo: python3 server.py - ⏸ Pending approval (run `claude` to approve)\n";
 }
 
 #[test]
-fn the_mcp_report_says_what_tamale_uses_and_what_it_never_loads() {
-    let dir = temp_dir("cc-report");
+fn mcp_rows_show_what_tamale_uses_and_what_it_never_loads() {
+    let dir = temp_dir("cc-rows");
     let canonical = std::fs::canonicalize(&dir).unwrap();
     let state = json!({
         "mcpServers": {"slack": {}, "notes": {}},
@@ -529,34 +529,34 @@ fn the_mcp_report_says_what_tamale_uses_and_what_it_never_loads() {
         ]
     );
     let listed: Vec<String> = ["slack", "gmail"].map(String::from).into();
-    let health = Ok([
+    let health: Vec<(String, String)> = [
         ("slack", "✔ Connected"),
         ("jira", "✗ Failed to connect"),
         ("claude.ai Notion", "✔ Connected"),
     ]
     .map(|(n, s)| (n.to_string(), s.to_string()))
-    .into());
-    let report = mcp_report("Claude Code · Max · a@b.c", &listed, &servers, health);
+    .into();
+    let row = |name: &str, scope, status: Option<&str>, used| McpServer {
+        name: name.into(),
+        scope,
+        status: status.map(Into::into),
+        used,
+    };
+    let rows = mcp_rows(&listed, &servers, &health);
     assert_eq!(
-        report,
-        "MCP servers of Claude Code · Max · a@b.c\n\
-Used by tamale (backend.mcp.claude):\n  slack (local): ✔ Connected\n\
-Listed, but not added to this login (claude mcp add):\n  gmail\n\
-Not used: add to backend.mcp.claude to use them\n  jira (local): ✗ Failed to connect\n  notes (user): status unknown\n\
-Never used by tamale (claude.ai connectors, the repository's .mcp.json):\n  claude.ai Notion: ✔ Connected"
+        rows,
+        [
+            row("jira", Some("local"), Some("✗ Failed to connect"), false),
+            row("notes", Some("user"), None, false),
+            row("slack", Some("local"), Some("✔ Connected"), true),
+            row("gmail", None, None, true),
+            row("claude.ai Notion", None, Some("✔ Connected"), false),
+        ]
     );
-
-    let empty = mcp_report(
-        "Claude Code",
-        &[],
-        &[],
-        Err("`claude mcp list` took over 60s".into()),
-    );
-    assert!(
-        empty.contains("None. Add one with `claude mcp add`"),
-        "{empty}"
-    );
-    assert!(empty.ends_with("took over 60s"), "{empty}");
+    let toggleable: Vec<bool> = rows.iter().map(McpServer::toggleable).collect();
+    assert_eq!(toggleable, [true, true, true, true, false]);
+    // Before the check: the same, without statuses or what only Claude Code loads.
+    assert_eq!(mcp_rows(&listed, &servers, &[]).len(), 4);
     let _ = std::fs::remove_dir_all(dir);
 }
 

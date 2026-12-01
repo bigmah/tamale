@@ -81,7 +81,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "/mcp",
-        "Show the Claude Code login's MCP servers: which tamale uses (backend.mcp.claude) and whether each connects",
+        "Pick which of the Claude Code login's MCP servers tamale's runs use (saved to backend.mcp.claude in your config.toml), and see whether each connects",
     ),
     (
         "/backend [kind]",

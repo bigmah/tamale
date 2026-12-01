@@ -170,4 +170,6 @@ Only listed servers load: never the repository's `.mcp.json`, Claude Code's othe
 claude.ai connectors. Their definitions, which may hold keys, go to Claude Code in a file only
 you can read, removed when the turn ends. The chef and compaction don't use them.
 
-`/mcp` shows which of the login's servers tamale uses and whether each connects.
+`/mcp` lists the login's servers and whether each connects, and turns each on or off for tamale:
+it saves `backend.mcp.claude` in your own `config.toml`, keeping the rest of the file as you
+wrote it, and the next turn uses it. A `--config` file that sets it still wins at the next start.

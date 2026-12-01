@@ -281,6 +281,21 @@ async fn a_terminal_says_what_it_is_and_gets_ordinary_replies() {
         server.events.recv().await,
         Some(WebEvent::Models { tab, seq: 4 }) if tab == id
     ));
+    // So does /mcp's: opening it, and turning a server on or off.
+    handle(&server.shared, id, json!({ "t": "mcp", "seq": 5 }));
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Mcp { tab, seq: 5, toggle: None }) if tab == id
+    ));
+    handle(
+        &server.shared,
+        id,
+        json!({ "t": "mcp", "seq": 6, "toggle": "slack" }),
+    );
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Mcp { seq: 6, toggle: Some(name), .. }) if name == "slack"
+    ));
 
     handle(&server.shared, id, json!({ "t": "terminal" }));
     assert_eq!((server.remote_tabs(), server.web_remote_tabs()), (1, 0));

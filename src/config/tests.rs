@@ -511,3 +511,43 @@ fn openai_compatible_providers_are_built_in_and_can_be_added() {
         Some("MOONSHOT_API_KEY")
     );
 }
+
+#[test]
+fn mcp_servers_are_saved_into_your_file_keeping_the_rest() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("personal/config.toml");
+    // Made when there's no file yet, and loadable.
+    save_mcp_claude(&path, &["slack".into()]).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        written.trim(),
+        "[backend.mcp]\nclaude = [\"slack\"]",
+        "{written}"
+    );
+
+    let mine = "# my settings\n[backend]\nkind = 'claude-code' # the sign-in\n\n\
+                [backend.mcp]\nclaude = ['slack'] # read only\n\n[permissions]\nmode = 'ask'\n";
+    std::fs::write(&path, mine).unwrap();
+    save_mcp_claude(&path, &["slack".into(), "gmail".into()]).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("# my settings\n[backend]\nkind = 'claude-code' # the sign-in\n"),
+        "{written}"
+    );
+    assert!(
+        written.contains("claude = [\"slack\", \"gmail\"]"),
+        "{written}"
+    );
+    assert!(written.contains("[permissions]\nmode = 'ask'"), "{written}");
+    let settings =
+        Settings::load_from(&fixture.0, Some(&fixture.0.join("personal")), None).unwrap();
+    assert_eq!(settings.backend.mcp.claude, ["slack", "gmail"]);
+
+    save_mcp_claude(&path, &[]).unwrap();
+    let settings =
+        Settings::load_from(&fixture.0, Some(&fixture.0.join("personal")), None).unwrap();
+    assert!(settings.backend.mcp.claude.is_empty());
+
+    std::fs::write(&path, "backend = 3\n").unwrap();
+    assert!(save_mcp_claude(&path, &[]).is_err());
+}

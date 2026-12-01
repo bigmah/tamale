@@ -47,6 +47,7 @@ aes-gcm = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 # build.rs: builds web/ and browser/client for the browser and embeds them.
 [build-dependencies]

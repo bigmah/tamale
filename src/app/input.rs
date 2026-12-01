@@ -109,6 +109,8 @@ impl App {
             };
         } else if self.backend_picker.is_some() {
             self.scroll_backend_picker(up);
+        } else if self.mcp_picker.is_some() {
+            self.scroll_mcp_picker(up);
         } else if let Some(selected) = self.effort_picker {
             self.effort_picker = Some(if up {
                 selected.saturating_sub(1)
@@ -193,6 +195,11 @@ impl App {
 
         if self.backend_picker.is_some() {
             self.on_backend_picker_key(key, ctrl);
+            return;
+        }
+
+        if self.mcp_picker.is_some() {
+            self.on_mcp_picker_key(key, ctrl);
             return;
         }
 
@@ -415,6 +422,7 @@ impl App {
         } else if self.help_scroll.is_none()
             && self.effort_picker.is_none()
             && self.backend_picker.is_none()
+            && self.mcp_picker.is_none()
             && self.rewind_picker.is_none()
             && !self.diff_open
         {

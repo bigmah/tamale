@@ -282,6 +282,50 @@ pub fn user_config_dir() -> Option<PathBuf> {
         .map(|dir| dir.join("tamale"))
 }
 
+/// Your own settings file, which `/mcp` writes to.
+pub fn user_config_file() -> Option<PathBuf> {
+    Some(user_config_dir()?.join("config.toml"))
+}
+
+/// Sets `backend.mcp.claude` in the settings file at `path` (made if missing), leaving the
+/// rest of it, comments included, as written.
+pub fn save_mcp_claude(path: &Path, servers: &[String]) -> Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("{} isn't valid TOML", path.display()))?;
+    let backend = subtable(doc.as_table_mut(), "backend")?;
+    let mcp = subtable(backend, "mcp")?;
+    mcp.insert(
+        "claude",
+        toml_edit::value(servers.iter().collect::<toml_edit::Array>()),
+    );
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    std::fs::write(path, doc.to_string()).with_context(|| format!("writing {}", path.display()))
+}
+
+/// The table `key` in `parent`, added (as a header only if it gets keys) when missing.
+fn subtable<'a>(
+    parent: &'a mut dyn toml_edit::TableLike,
+    key: &str,
+) -> Result<&'a mut dyn toml_edit::TableLike> {
+    if !parent.contains_key(key) {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        parent.insert(key, toml_edit::Item::Table(table));
+    }
+    parent
+        .get_mut(key)
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .with_context(|| format!("`{key}` in your settings isn't a table"))
+}
+
 /// Project layers run from the enclosing git root down to cwd. Outside a
 /// repository, only cwd is used, matching project instruction discovery.
 pub fn project_dirs(cwd: &Path) -> Vec<&Path> {

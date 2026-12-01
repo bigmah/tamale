@@ -73,6 +73,9 @@ impl App {
         if self.backend_picker.is_some() {
             self.draw_backend_picker(frame, chat_area);
         }
+        if self.mcp_picker.is_some() {
+            self.draw_mcp_picker(frame, chat_area);
+        }
         #[cfg(unix)]
         if self.sessions_picker.is_some() {
             self.draw_sessions_picker(frame, chat_area);
@@ -654,6 +657,8 @@ impl App {
             "↑/↓ move · 1–6 jump · enter select · esc cancel"
         } else if self.backend_picker.is_some() {
             "↑/↓ move · enter select · d remove · esc cancel"
+        } else if self.mcp_picker.is_some() {
+            "↑/↓ move · space toggle for tamale · esc close"
         } else if self.help_scroll.is_some() {
             "↑/↓ j/k scroll · pgup/pgdn page · esc close"
         } else if let Some(tab) = self.tab_focus {

@@ -56,8 +56,8 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/mcp",
         args: "",
-        desc: "The login's MCP servers and whether they connect",
-        local: false,
+        desc: "Turn the login's MCP servers on or off for tamale",
+        local: true,
     },
     Command {
         name: "/compact",

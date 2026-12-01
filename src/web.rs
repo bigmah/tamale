@@ -119,6 +119,13 @@ pub enum WebEvent {
         tab: u64,
         seq: u64,
     },
+    /// Tab `tab` opened `/mcp` (or turned server `toggle` on or off there) and wants the
+    /// servers, for its request `seq`.
+    Mcp {
+        tab: u64,
+        seq: u64,
+        toggle: Option<String>,
+    },
     /// A side question from a tamale chef, answered from this session's context without
     /// adding to its conversation. The answer goes back to tab `tab` with [`Replier`].
     Ask {
@@ -851,6 +858,14 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
         }
         "models" => {
             let _ = shared.events.send(WebEvent::Models { tab: id, seq });
+        }
+        "mcp" => {
+            let toggle = Some(str_field("toggle")).filter(|name| !name.is_empty());
+            let _ = shared.events.send(WebEvent::Mcp {
+                tab: id,
+                seq,
+                toggle,
+            });
         }
         // A chef's side question. Only clients that are another tamale ask (a page has no
         // use for it), and the answer goes back to just the one that asked.

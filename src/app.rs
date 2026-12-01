@@ -14,6 +14,7 @@ mod goal;
 mod help;
 mod input;
 mod markdown;
+mod mcp;
 mod prompts;
 mod question;
 #[cfg(unix)]
@@ -59,8 +60,8 @@ pub enum AppEvent {
     SessionSaved(String, Result<(), String>),
     /// A backend requested with `/backend` is ready (or couldn't be set up).
     Backend(Result<Backend, String>),
-    /// `/mcp`'s report on the Claude Code login's MCP servers.
-    Mcp(String),
+    /// `claude mcp list`'s statuses for `/mcp`, or why there are none.
+    McpHealth(Result<Vec<(String, String)>, String>),
     /// CLI logins found for the backend picker, and CLIs that couldn't be listed.
     Logins(Vec<Backend>, Vec<String>),
     /// An added CLI account was removed (its label), or why it couldn't be.
@@ -233,6 +234,10 @@ pub struct App {
     /// Selected row of the effort picker; `Some` while it is open.
     effort_picker: Option<usize>,
     backend_picker: Option<backends::Picker>,
+    mcp_picker: Option<mcp::Picker>,
+    mcp: mcp::Mcp,
+    /// Your own settings file, where `/mcp` saves which servers tamale uses.
+    config_file: Option<std::path::PathBuf>,
     resume_picker: Option<ResumePicker>,
     #[cfg(unix)]
     sessions_picker: Option<background::SessionsPicker>,
@@ -388,6 +393,9 @@ impl App {
             picker: None,
             effort_picker: None,
             backend_picker: None,
+            mcp_picker: None,
+            mcp: mcp::Mcp::default(),
+            config_file: crate::config::user_config_file(),
             resume_picker: None,
             #[cfg(unix)]
             sessions_picker: None,
@@ -539,6 +547,7 @@ impl App {
         self.is_running()
             || (self.picker.is_some() && self.models.is_none())
             || self.backend_picker.as_ref().is_some_and(|p| p.loading)
+            || (self.mcp_picker.is_some() && self.mcp_checking())
             || self.diff_loading()
     }
 
@@ -748,7 +757,7 @@ impl App {
             AppEvent::Models(result) => self.on_models(result),
             AppEvent::Backend(result) => self.on_backend(result),
             AppEvent::Logins(logins, errors) => self.on_logins(logins, errors),
-            AppEvent::Mcp(report) => self.entries.push(Entry::Info(report)),
+            AppEvent::McpHealth(result) => self.on_mcp_health(result),
             AppEvent::LoginRemoved(result) => self.on_login_removed(result),
             AppEvent::Diff(generation, result) => self.on_diff(generation, result),
             AppEvent::SessionSaved(id, result) => self.on_session_saved(&id, result),

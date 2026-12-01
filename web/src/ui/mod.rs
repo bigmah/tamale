@@ -125,7 +125,8 @@ fn on_key(app: App, key: &Key) -> bool {
     let overlay = app.ending.peek().open
         || *app.help.peek()
         || app.gallery.peek().open
-        || app.picker.peek().open;
+        || app.picker.peek().open
+        || app.mcp.peek().open;
     if key.key == "Escape" {
         let (mut ending, mut help) = (app.ending, app.help);
         if app.full.peek().is_some() {
@@ -138,6 +139,8 @@ fn on_key(app: App, key: &Key) -> bool {
             app.close_gallery();
         } else if app.picker.peek().open {
             app.close_models();
+        } else if app.mcp.peek().open {
+            app.close_mcp();
         } else if app.running() {
             app.send(json!({ "t": "interrupt" }), false);
             return true;
@@ -287,6 +290,7 @@ fn Page() -> Element {
             }
             panels::GalleryDialog {}
             panels::ModelsDialog {}
+            panels::McpDialog {}
             panels::EndDialog {}
             panels::HelpDialog {}
             panels::DragMask {}
