@@ -1,4 +1,4 @@
-// Opens the session list's sealed labels (see `Keys::seal` in src/web/e2e.rs): base64 of a
+// Opens the session list's sealed labels (see `Keys::seal` in core/src/e2e.rs): base64 of a
 // 12-byte nonce and AES-256-GCM ciphertext under the key's meta key, bound to the session id
 // and the kind of label.
 

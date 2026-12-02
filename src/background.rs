@@ -97,44 +97,9 @@ pub struct LoginCommand {
     pub envs: Vec<(String, Option<String>)>,
 }
 
-/// What a server is up to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum State {
-    Running,
-    /// A turn is waiting for someone to answer an approval prompt.
-    NeedsApproval,
-    Idle,
-}
-
-impl State {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::NeedsApproval => "needs approval",
-            Self::Idle => "idle",
-        }
-    }
-}
-
-/// A server's `<id>.json`, rewritten whenever any of this changes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Status {
-    pub id: u32,
-    pub cwd: PathBuf,
-    pub session_id: String,
-    /// The conversation's first message; empty until there is one.
-    pub title: String,
-    pub state: State,
-    pub attached: bool,
-    /// When `state` last changed, in Unix seconds.
-    pub since: u64,
-    /// Its id on a hub (see `web::sid`), which lists it if it's connected to one.
-    #[serde(default)]
-    pub sid: String,
-    /// Whether it's a tamale chef (`tamale chef`), which `/chef` goes to.
-    #[serde(default)]
-    pub chef: bool,
-}
+/// What a server is up to, and its `<id>.json`, rewritten whenever any of that changes:
+/// what `tamale ls --json` prints and the desktop app's list reads.
+pub use tamale_core::local::{State, Status};
 
 /// Where servers keep their files. Only this user can enter it, which is what guards the
 /// sockets: whoever connects can drive the agent.

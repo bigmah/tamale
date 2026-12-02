@@ -3,7 +3,6 @@
 
 use anyhow::{Result, bail};
 use rig_core::completion::ToolDefinition;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const ASK_USER: &str = "ask_user";
@@ -11,40 +10,9 @@ pub const ASK_USER: &str = "ask_user";
 const MAX_QUESTIONS: usize = 4;
 const MAX_OPTIONS: usize = 6;
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct Question {
-    pub question: String,
-    /// A very short label for the question, shown in the question tabs.
-    #[serde(default)]
-    pub header: String,
-    #[serde(default)]
-    pub options: Vec<Choice>,
-    #[serde(default, alias = "multiSelect")]
-    pub multi_select: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct Choice {
-    pub label: String,
-    #[serde(default)]
-    pub description: String,
-}
-
-/// The user's answer to one question: the labels they picked, and what they typed instead or
-/// as well.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Answer {
-    #[serde(default)]
-    pub chosen: Vec<String>,
-    #[serde(default)]
-    pub other: Option<String>,
-}
-
-impl Answer {
-    pub fn is_empty(&self) -> bool {
-        self.chosen.is_empty() && self.other.as_deref().is_none_or(|o| o.trim().is_empty())
-    }
-}
+/// The questions, their options and the user's answers, as the web UI is sent and sends
+/// them too.
+pub use tamale_core::wire::{Answer, Question};
 
 /// How the user responded.
 #[derive(Debug, PartialEq)]

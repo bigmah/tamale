@@ -437,7 +437,23 @@ fn VideoBox(path: String, title: String) -> Element {
                 span { class: "artifact-title", title: "{path}", "{title}" }
                 span { class: "spacer" }
                 if let Some(Ok((url, _))) = &state {
-                    a { class: "artifact-btn", title: "Download", "aria-label": "Download", href: "{url}", download: "{title}", {icon(I::Download)} }
+                    a {
+                        class: "artifact-btn",
+                        title: "Download",
+                        "aria-label": "Download",
+                        href: "{url}",
+                        download: "{title}",
+                        // The host's to save: a page has the browser do it, the desktop
+                        // app writes the file.
+                        onclick: {
+                            let (url, title) = (url.clone(), title.clone());
+                            move |ev: MouseEvent| {
+                                ev.prevent_default();
+                                host::save_url(&url, &title);
+                            }
+                        },
+                        {icon(I::Download)}
+                    }
                 }
             }
             div { class: "video-stage",

@@ -1,10 +1,9 @@
 //! The voice card above the prompt: the conversation with Gemini, or its settings.
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use serde_json::json;
 
-use crate::app::App;
+use crate::app::{App, spawn_session};
 use crate::host;
 use crate::icons::{I, icon};
 use crate::voice::{GEMINI_KEY_URL, GEMINI_VOICES, Phase, Who};
@@ -120,7 +119,7 @@ fn VoiceTalk() -> Element {
                         "aria-label": "Gemini settings",
                         onclick: move |ev| {
                             ev.stop_propagation();
-                            spawn_forever(async move {
+                            spawn_session(async move {
                                 let _ = voice.load_settings(app).await;
                                 voice.settings_view.set(true);
                             });
@@ -305,7 +304,7 @@ fn VoiceSettings() -> Element {
                             onclick: move |_| {
                                 let body = body(Some(json!({ "key": "" })));
                                 note.set("Saving…".into());
-                                spawn_forever(async move {
+                                spawn_session(async move {
                                     match voice.save_settings(app, body).await {
                                         Ok(_) => note.set(String::new()),
                                         Err(e) => note.set(e),
@@ -326,7 +325,7 @@ fn VoiceSettings() -> Element {
                             let audio = host::Audio::new();
                             let body = body(None);
                             note.set("Saving…".into());
-                            spawn_forever(async move {
+                            spawn_session(async move {
                                 match voice.save_settings(app, body).await {
                                     Ok(saved) if saved.key.as_ref().is_some_and(|k| !k.is_empty()) => {
                                         // The choices take effect in a new conversation.

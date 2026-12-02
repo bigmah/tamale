@@ -23,6 +23,14 @@ use sha2::{Digest, Sha256};
 
 const WASM: &str = "wasm32-unknown-unknown";
 
+/// The release profile the browser apps are built with.
+const SMALL: [&str; 4] = [
+    "profile.release.opt-level=\"z\"",
+    "profile.release.lto=true",
+    "profile.release.codegen-units=1",
+    "profile.release.panic=\"abort\"",
+];
+
 fn main() {
     let root = PathBuf::from(env("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(env("OUT_DIR"));
@@ -36,6 +44,10 @@ fn main() {
         "browser/client/Cargo.lock",
         "browser/protocol/src",
         "browser/protocol/Cargo.toml",
+        "core/src",
+        "core/Cargo.toml",
+        "hub/protocol/src",
+        "hub/protocol/Cargo.toml",
         "openui/src",
         "openui/Cargo.toml",
         "openui/dioxus/src",
@@ -139,6 +151,10 @@ fn cargo_wasm_with(dir: &Path, target_dir: &Path, artifact: &str, args: &[&str])
     command
         .current_dir(dir)
         .args(["build", "--release", "--target", WASM])
+        // Small rather than fast: it's downloaded, through a hub's tunnel too. Said here
+        // rather than in each crate's profile, since web/'s release profile is also the
+        // desktop app's, which is built for speed.
+        .args(SMALL.iter().flat_map(|setting| ["--config", setting]))
         .args(args)
         .arg("--target-dir")
         .arg(target_dir);

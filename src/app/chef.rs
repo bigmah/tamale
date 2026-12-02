@@ -231,7 +231,8 @@ impl App {
                                 "working"
                             } else {
                                 "idle"
-                            },
+                            }
+                            .into(),
                             host: s.host,
                             cwd: s.cwd,
                             title: s.title,
@@ -253,7 +254,7 @@ impl App {
         state.kitchen = match result {
             Ok(mut sessions) => {
                 // What needs the user first, then what's busy, then the rest.
-                let rank = |s: &KitchenSession| match s.state {
+                let rank = |s: &KitchenSession| match s.state.as_str() {
                     "approval" => 0,
                     "working" => 1,
                     "idle" => 2,
@@ -578,7 +579,7 @@ impl App {
             }
         }
         for session in &kitchen.sessions {
-            let (icon, label, color) = match session.state {
+            let (icon, label, color) = match session.state.as_str() {
                 "working" => ("◉", "working", Color::Yellow),
                 "approval" => ("◆", "needs you", Color::LightRed),
                 "idle" => ("●", "idle", Color::Green),

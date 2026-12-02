@@ -433,7 +433,7 @@ pub fn GalleryDialog() -> Element {
 #[component]
 fn GalleryView(url: String, title: String, file: String, current: bool) -> Element {
     let app = use_context::<App>();
-    let in_chat = host::exists(&format!(".artifact[data-src=\"{url}\"]"));
+    let in_chat = app.artifact_in_chat(&url);
     let urls = app.artifact_urls();
     let base = app.place.read().base.clone();
     let source = use_resource(use_reactive!(|url| async move {
@@ -610,7 +610,11 @@ pub fn McpDialog() -> Element {
     if !p.open {
         return rsx! {};
     }
-    let on = p.servers.iter().filter(|s| s.used && s.scope.is_some()).count();
+    let on = p
+        .servers
+        .iter()
+        .filter(|s| s.used && s.scope.is_some())
+        .count();
     rsx! {
         div {
             class: "pickmask",
@@ -673,7 +677,11 @@ fn McpRowView(row: crate::app::McpRow, checking: bool) -> Element {
         (None, true) => String::new(),
     };
     let name = row.name.clone();
-    let switch = if row.used { "mcp-switch on" } else { "mcp-switch" };
+    let switch = if row.used {
+        "mcp-switch on"
+    } else {
+        "mcp-switch"
+    };
     rsx! {
         button {
             class: if toggleable { "model-row mcp-row" } else { "model-row mcp-row fixed" },

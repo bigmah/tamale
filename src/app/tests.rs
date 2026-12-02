@@ -3166,13 +3166,13 @@ async fn a_chef_shows_its_kitchen_beside_a_welcome() {
     );
     app.set_chef();
     let session =
-        |id: &str, host: &str, cwd: &str, title: &str, state| crate::web::KitchenSession {
+        |id: &str, host: &str, cwd: &str, title: &str, state: &str| crate::web::KitchenSession {
             id: id.into(),
             host: host.into(),
             cwd: cwd.into(),
             title: title.into(),
             model: "claude-opus-5-5".into(),
-            state,
+            state: String::from(state),
             viewers: 0,
         };
     app.on_app_event(AppEvent::Kitchen(Ok(vec![

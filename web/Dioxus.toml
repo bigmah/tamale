@@ -5,7 +5,8 @@ name = "tamale-web"
 title = "tamale"
 
 
-# The desktop app (`--features desktop`), bundled by `bundle-desktop.sh`.
+# The desktop app (this crate built for the machine: `cargo run --release`), which
+# `bundle-desktop.sh` puts in an app bundle itself; these are for `dx bundle`, if you use it.
 [bundle]
 identifier = "com.tamale.web"
 publisher = "tamale"

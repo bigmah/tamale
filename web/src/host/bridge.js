@@ -1,0 +1,346 @@
+// The desktop app's hold on its document (see native.rs). In a browser the app is in the
+// page and reads it as it goes; here the app runs outside the webview that draws it, so
+// this keeps it told of what it would otherwise read (the window's size and focus, where
+// the panes are, how far the chat is from its end, the prompt's selection), hands it the
+// keys it answers anywhere while they can still be stopped, and does the few things only
+// the document can.
+(() => {
+  const PROMPT = "input";
+  const CODE = "review";
+  // The boxes the app measures, and the scrollers it keeps at their end.
+  const BOXES = ["main", "scroller", "kitchen", "art-list", "art-box"];
+  const SCROLLERS = ["scroller"];
+  let pointerInCode = false;
+
+  const b64 = (text) => {
+    const bytes = new TextEncoder().encode(text);
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  };
+
+  // Tells the app `what`. With `wait`, the app has handled it by the time this returns, and
+  // its answer comes back: Dioxus hands the app its own events the same way.
+  const tell = (what, body, wait) => {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/tamale/" + what, !wait);
+      xhr.setRequestHeader("tamale-data", b64(JSON.stringify(body)));
+      xhr.send();
+      return wait ? JSON.parse(xhr.responseText || "{}") : {};
+    } catch {
+      return {};
+    }
+  };
+
+  // What the app reads of the document, as it is now.
+  const snapshot = () => {
+    const boxes = {};
+    for (const id of BOXES) {
+      const e = document.getElementById(id);
+      if (e) {
+        const r = e.getBoundingClientRect();
+        boxes[id] = [r.left, r.top, r.width, r.height];
+      }
+    }
+    const gaps = {};
+    for (const id of SCROLLERS) {
+      const e = document.getElementById(id);
+      if (e) gaps[id] = e.scrollHeight - e.scrollTop - e.clientHeight;
+    }
+    const prompt = document.getElementById(PROMPT);
+    return {
+      focus: document.hasFocus(),
+      hidden: document.hidden,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      boxes,
+      gaps,
+      selection: prompt ? [prompt.selectionStart ?? 0, prompt.selectionEnd ?? 0] : [0, 0],
+    };
+  };
+  // Before the app's own handlers see the event, so what they read is current.
+  const refresh = () => tell("snapshot", snapshot(), true);
+
+  const keyOf = (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    const tag = target ? target.tagName.toLowerCase() : "";
+    const code = document.getElementById(CODE);
+    // In the code view, or on nothing in particular after the pointer last went down there.
+    const inCode =
+      !!target &&
+      !!code &&
+      (code.contains(target) ||
+        ((tag === "body" || tag === "html") && pointerInCode && code.clientWidth > 0));
+    const prompt = document.getElementById(PROMPT);
+    return {
+      key: ev.key,
+      code: ev.code,
+      meta: ev.metaKey,
+      ctrl: ev.ctrlKey,
+      alt: ev.altKey,
+      shift: ev.shiftKey,
+      composing: ev.isComposing,
+      in_field: tag === "input" || tag === "textarea" || tag === "select",
+      in_prompt: !!target && target.id === PROMPT,
+      prompt_empty: !prompt || prompt.value === "",
+      default_prevented: ev.defaultPrevented,
+      in_code: inCode,
+    };
+  };
+
+  window.addEventListener("keydown", refresh, true);
+  // Last, once the field it was typed in has had it: the app says whether it took the key.
+  window.addEventListener("keydown", (ev) => {
+    if (tell("key", keyOf(ev), true).handled) ev.preventDefault();
+  });
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      const code = document.getElementById(CODE);
+      pointerInCode = !!code && ev.target instanceof Node && code.contains(ev.target);
+      refresh();
+    },
+    true,
+  );
+  document.addEventListener(
+    "scroll",
+    (ev) => {
+      if (ev.target instanceof Element && SCROLLERS.includes(ev.target.id)) refresh();
+    },
+    true,
+  );
+  // File paths in replies (rendered by tamale, so not the app's own elements) open in the
+  // code view. (Links leave for the browser: Dioxus sees to that.)
+  document.addEventListener("click", (ev) => {
+    const link = ev.target instanceof Element ? ev.target.closest(".pathlink") : null;
+    if (!link) return;
+    ev.stopPropagation();
+    tell("event", { t: "path", path: link.getAttribute("data-path") ?? link.textContent ?? "" });
+  });
+  window.addEventListener("resize", () => {
+    refresh();
+    tell("event", { t: "media" });
+  });
+  window.addEventListener("focus", () => {
+    refresh();
+    tell("event", { t: "focus" });
+  });
+  window.addEventListener("blur", refresh);
+  for (const name of ["visibilitychange", "online"]) {
+    window.addEventListener(name, () => {
+      refresh();
+      tell("event", { t: "wake" });
+    });
+  }
+  window.addEventListener("load", refresh);
+
+  // What the app asks of the document. An element that isn't drawn yet is waited for, a
+  // little: the app's changes reach this document after it has made them.
+  const whenThere = (find, f, tries = 40) => {
+    const e = find();
+    if (e) f(e);
+    else if (tries > 0) requestAnimationFrame(() => whenThere(find, f, tries - 1));
+  };
+  const byId = (id) => () => document.getElementById(id);
+
+  window.tamale = {
+    refresh,
+    focus: (id) => whenThere(byId(id), (e) => e.focus()),
+    blur: (id) => document.getElementById(id)?.blur(),
+    blurActive: () => document.activeElement?.blur?.(),
+    setStyle: (id, property, value) =>
+      whenThere(byId(id), (e) =>
+        value === null ? e.style.removeProperty(property) : e.style.setProperty(property, value),
+      ),
+    bodyClass: (name, on) => document.body?.classList.toggle(name, on),
+    themeColor: (color) =>
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color),
+    focusCode: () =>
+      whenThere(
+        () => document.querySelector(`#${CODE} .pullspace`),
+        (e) => {
+          e.focus();
+          pointerInCode = true;
+        },
+      ),
+    scrollSelectorIntoView: (selector) =>
+      document.querySelector(selector)?.scrollIntoView({ block: "start", behavior: "smooth" }),
+    scrollToBottom: (id, smooth) =>
+      whenThere(byId(id), (e) => {
+        e.scrollTo({ top: e.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+        // A scroller already at its end doesn't scroll, so nothing else would say where it is.
+        refresh();
+      }),
+    scrollIntoView: (id, start) =>
+      whenThere(byId(id), (e) =>
+        e.scrollIntoView(start ? { block: "start", behavior: "smooth" } : { block: "nearest" }),
+      ),
+    autosize: (id) => {
+      const e = document.getElementById(id);
+      if (!e) return;
+      e.style.height = "auto";
+      e.style.height = Math.min(e.scrollHeight + 2, window.innerHeight * 0.4) + "px";
+    },
+    setCaret: (id, at) => {
+      const e = document.getElementById(id);
+      if (!e || typeof e.setSelectionRange !== "function") return;
+      const end = at ?? e.value.length;
+      e.setSelectionRange(end, end);
+      if (at === null) e.scrollTop = e.scrollHeight;
+    },
+    setValue: (id, value) => {
+      const e = document.getElementById(id);
+      if (e && "value" in e && e.value !== value) e.value = value;
+    },
+    // Resolves once the element comes within 600px of the screen.
+    visible: (id) =>
+      new Promise((done) => {
+        whenThere(byId(id), (e) => {
+          const seen = new IntersectionObserver(
+            (items, observer) => {
+              if (items.some((i) => i.isIntersecting)) {
+                observer.disconnect();
+                done(true);
+              }
+            },
+            { rootMargin: "600px 0px" },
+          );
+          seen.observe(e);
+        });
+      }),
+    nextFrame: () => new Promise((done) => requestAnimationFrame(() => done(true))),
+    // Reports what the window shows, for `--check`.
+    check: () => {
+      const q = (s) => document.querySelector(s);
+      const text = (s, n) => (q(s)?.innerText ?? "").slice(0, n) || null;
+      return {
+        conn: q("#conn")?.className ?? null,
+        thread: text("#thread", 160),
+        artifact: text(".artifact .oui", 80),
+        review: q("#review")?.className ?? null,
+        pullspace: text("#review .pullspace", 120),
+        home: text("#sessions", 400),
+        problem: text("#home-problem", 200),
+        voice: !!navigator.mediaDevices?.getUserMedia,
+        secure: window.isSecureContext,
+        window: [window.innerWidth, window.innerHeight],
+        layout: Object.fromEntries(
+          [".topbar", ".chat", "#review", ".composer", ".artifact", "#review .pullspace", ".home"].map((s) => {
+            const e = q(s);
+            if (!e) return [s, null];
+            const r = e.getBoundingClientRect();
+            const st = getComputedStyle(e);
+            return [
+              s,
+              {
+                x: Math.round(r.x),
+                y: Math.round(r.y),
+                w: Math.round(r.width),
+                h: Math.round(r.height),
+                bg: st.backgroundColor,
+                fg: st.color,
+                visible: st.visibility !== "hidden" && st.display !== "none" && +st.opacity > 0,
+              },
+            ];
+          }),
+        ),
+      };
+    },
+  };
+
+  // The microphone and the speaker, for the voice conversation: the microphone's samples
+  // as they come, and 16-bit PCM played back to back. `send` goes to the app.
+  window.tamale.audio = (send) => {
+    let ctx;
+    try {
+      ctx = new AudioContext();
+    } catch {
+      send({ t: "none" });
+      return null;
+    }
+    // It may be closed before this settles (no key, say), which rejects it.
+    ctx.resume().catch(() => {});
+    send({ t: "rate", rate: ctx.sampleRate });
+    let stream = null;
+    let proc = null;
+    let sources = [];
+    let playAt = 0;
+    const bytes = (b64text) => Uint8Array.from(atob(b64text), (c) => c.charCodeAt(0));
+    return {
+      async mic() {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          return send({ t: "mic", error: "unavailable" });
+        }
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+        } catch (e) {
+          return send({ t: "mic", error: e?.name === "NotAllowedError" ? "denied" : String(e?.message ?? e) });
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        // 4096 frames is under 100 ms.
+        proc = ctx.createScriptProcessor(4096, 1, 1);
+        const silent = ctx.createGain();
+        silent.gain.value = 0;
+        source.connect(proc);
+        proc.connect(silent);
+        silent.connect(ctx.destination);
+        proc.onaudioprocess = (ev) => {
+          const data = ev.inputBuffer.getChannelData(0);
+          const raw = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          let s = "";
+          for (let i = 0; i < raw.length; i += 0x8000) {
+            s += String.fromCharCode.apply(null, raw.subarray(i, i + 0x8000));
+          }
+          send({ t: "samples", data: btoa(s) });
+        };
+        send({ t: "mic" });
+      },
+      play(pcm, rate) {
+        const raw = bytes(pcm);
+        const frames = raw.length >> 1;
+        if (!frames) return;
+        const buffer = ctx.createBuffer(1, frames, rate);
+        const out = buffer.getChannelData(0);
+        const view = new DataView(raw.buffer);
+        for (let i = 0; i < frames; i++) out[i] = view.getInt16(i * 2, true) / 32768;
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(ctx.destination);
+        const at = Math.max(ctx.currentTime + 0.02, playAt);
+        source.start(at);
+        playAt = at + buffer.duration;
+        source.onended = () => {
+          sources = sources.filter((s) => s !== source);
+          if (!sources.length) send({ t: "ended" });
+        };
+        sources.push(source);
+      },
+      interrupt() {
+        for (const source of sources) {
+          source.onended = null;
+          try {
+            source.stop();
+          } catch {}
+        }
+        sources = [];
+        playAt = 0;
+      },
+      close() {
+        this.interrupt();
+        stream?.getTracks().forEach((track) => track.stop());
+        stream = null;
+        if (proc) {
+          proc.onaudioprocess = null;
+          proc.disconnect();
+          proc = null;
+        }
+        if (ctx.state !== "closed") ctx.close().catch(() => {});
+      },
+    };
+  };
+})();

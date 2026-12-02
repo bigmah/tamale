@@ -1,20 +1,27 @@
 //! What the app needs of wherever it runs: the address it talks to, sockets, storage, the
-//! clock, and the few things only the document can do (focus, scrolling, the clipboard), from the browser through web-sys (`web`). The rest of the app sees only this
-//! module.
+//! clock, and the few things only the document can do (focus, scrolling, the clipboard).
+//! There are two of these, and the target picks one: the browser through web-sys (`web`),
+//! when the app is built for WebAssembly as the page `/web` serves, and this machine
+//! (`native`), when it's built as the desktop app, where the document is in a webview the
+//! app drives from outside. The rest of the app sees only this module.
 
 use std::rc::Rc;
 
-use dioxus::prelude::*;
-
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+#[cfg(target_arch = "wasm32")]
 mod web;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::*;
+#[cfg(target_arch = "wasm32")]
 pub use web::*;
 
 /// Where the session is and how to reach it.
 #[derive(Clone, Debug, Default)]
 pub struct Place {
-    /// What links to the session's server start with: empty, as the page is served from
-    /// there.
+    /// What links to the session's server start with: empty in the page, which is served
+    /// from there.
     pub base: String,
     /// The session's socket.
     pub ws_url: String,
@@ -24,6 +31,11 @@ pub struct Place {
     pub hub: Option<String>,
     /// Whether it's end-to-end encrypted, and the key if this page has it.
     pub e2e: Option<Option<Vec<u8>>>,
+    /// The session's working directory, where the desktop app knows it: what it remembers
+    /// of a project (the prompts sent there) is kept under it. A page's storage is its
+    /// session's already, so there it's empty.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub project: String,
 }
 
 /// What a socket says.
@@ -35,7 +47,8 @@ pub enum SocketEvent {
 }
 
 /// A key pressed anywhere in the page.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Key {
     pub key: String,
     /// Which key it is on the keyboard (`Digit1`), whatever it types.
@@ -57,8 +70,10 @@ pub struct Key {
     pub in_code: bool,
 }
 
-/// What the document tells the app, besides its own elements' events.
+/// What the document tells the app, besides its own elements' events. Not every host has
+/// all of these to tell: a window has no Back button, a page saves nothing itself.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub enum HostEvent {
     /// The browser's Back went over one of the app's history entries.
     Back,
@@ -74,6 +89,8 @@ pub enum HostEvent {
     HubClose,
     /// A file path in a reply was clicked: open it in the code view.
     OpenPath { path: String, diff: bool },
+    /// Something the host did that's worth a word (the desktop app saved a download).
+    Notice(String),
 }
 
 /// The handler for keys the app answers anywhere. It runs while the key is being
@@ -85,8 +102,9 @@ pub fn date(secs: f64) -> String {
     local_date(secs)
 }
 
-/// Runs `f` with Dioxus' runtime current, for callbacks that come from outside it.
+/// Runs `f` with Dioxus' runtime current, for callbacks that come from outside it: as the
+/// session's own, since its state is what they change.
 pub fn in_runtime(runtime: &Rc<dioxus::core::Runtime>, f: impl FnOnce()) {
     let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
-    runtime.in_scope(ScopeId::ROOT, f);
+    runtime.in_scope(crate::app::session_scope(), f);
 }

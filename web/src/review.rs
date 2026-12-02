@@ -6,14 +6,13 @@
 //! changed and which file the chat linked to; it tells the app what the reader asked about.
 
 use base64::Engine;
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use pullspace::protocol::{BlobsReply, Open, Quote, Snapshot, Want};
 use pullspace::{Host, Link, Reply};
 use serde_json::{Value, json};
 
-use crate::app::{App, View};
+use crate::app::{App, View, spawn_session};
 use crate::host;
 
 const REVIEW_TIMEOUT: u64 = 60_000;
@@ -23,13 +22,45 @@ struct Code {
     app: App,
 }
 
-impl Host for Code {
-    fn snapshot(&self) -> Reply<Snapshot> {
+/// Why a question of pullspace's goes unanswered: its session isn't the one on screen.
+const LEFT: &str = "This session isn't open any more.";
+
+impl Code {
+    /// Runs `work` as one of the session's own tasks and waits for it. pullspace asks from
+    /// tasks that outlive its view, and so the session: asked that way, an answer is the
+    /// session's to give while it's there, and a plain refusal once it isn't.
+    fn asked<T: 'static>(
+        &self,
+        work: impl AsyncFnOnce(App) -> Result<T, String> + 'static,
+    ) -> Reply<T> {
         let app = self.app;
         Box::pin(async move {
+            if !app.on_screen() {
+                return Err(LEFT.to_string());
+            }
+            let (tx, rx) = oneshot::channel();
+            spawn_session(async move {
+                let _ = tx.send(work(app).await);
+            });
+            rx.await.unwrap_or_else(|_| Err(LEFT.to_string()))
+        })
+    }
+
+    /// The same for what pullspace tells the page rather than asks it.
+    fn told(&self, work: impl FnOnce(App) + 'static) {
+        let app = self.app;
+        if app.on_screen() {
+            dioxus::core::Runtime::current().in_scope(crate::app::session_scope(), || work(app));
+        }
+    }
+}
+
+impl Host for Code {
+    fn snapshot(&self) -> Reply<Snapshot> {
+        self.asked(async |app: App| {
             let reply = app.review_ask("ps_snapshot", json!({})).await;
             // It has the workspace (or why not), so it has something to draw.
-            spawn_forever(async move {
+            spawn_session(async move {
                 host::sleep(60).await;
                 app.review_shown();
             });
@@ -38,8 +69,7 @@ impl Host for Code {
     }
 
     fn blobs(&self, wants: Vec<Want>) -> Reply<Vec<(String, Vec<u8>)>> {
-        let app = self.app;
-        Box::pin(async move {
+        self.asked(async move |app: App| {
             let wants: Vec<Want> = wants.into_iter().take(1024).collect();
             let reply = app
                 .review_ask("ps_blobs", json!({ "wants": wants }))
@@ -56,13 +86,14 @@ impl Host for Code {
     }
 
     fn quote(&self, quote: Quote) {
-        self.app.review_quote(quote);
+        self.told(move |app| app.review_quote(quote));
     }
 
     fn missing(&self, open: Open) {
-        let path: String = open.path.chars().take(200).collect();
-        self.app
-            .toast(format!("`{path}` isn't a file in this repository."), 5000);
+        self.told(move |app| {
+            let path: String = open.path.chars().take(200).collect();
+            app.toast(format!("`{path}` isn't a file in this repository."), 5000);
+        });
     }
 }
 
@@ -95,7 +126,7 @@ impl App {
         if !focus {
             return;
         }
-        spawn_forever(async move {
+        spawn_session(async move {
             host::next_frame().await;
             if view == View::Code {
                 host::focus_code();
@@ -145,7 +176,7 @@ impl App {
         self.review_link();
         self.review.write().loaded = true;
         // Shown once it has something to show; a module that never answers gets to say so.
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(10_000).await;
             if self.review.peek().shown {
                 return;

@@ -4,21 +4,23 @@
 
 use std::rc::Rc;
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
-use crate::app::{App, ConnView, Lock};
-use crate::e2e;
+use crate::app::{App, ConnView, Lock, spawn_session};
 use crate::host::{self, SocketEvent};
+use tamale_core::e2e;
 
 /// A connection with nothing on it this long gets a ping, to see it still works.
 const QUIET: f64 = 20_000.0;
 /// One with nothing on it this long is taken for dead. Generous, since a big message (a long
 /// session's history on a slow phone) arrives all at once.
 const GONE: f64 = 90_000.0;
+
+/// The most one message may grow to, pieces and all: a long session's history is big.
+const MAX_MESSAGE: usize = 256 << 20;
 
 const NEEDS_KEY: &str = "Scan this session's key on the hub's page, or paste it there.";
 
@@ -76,7 +78,7 @@ impl App {
             c.generation
         };
         let e2e = self.e2e();
-        spawn_forever(async move {
+        spawn_session(async move {
             while let Some(event) = events.next().await {
                 if self.conn.read().generation != generation {
                     return;
@@ -203,7 +205,11 @@ impl App {
                 };
                 let nonce =
                     e2e::decode(&field("n")).ok_or("The handshake's nonce isn't base64.")?;
-                let (hs, first) = e2e::Handshake::start(&key, &sid, &nonce, b"{\"v\":1}")?;
+                let psk: [u8; 32] = key
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| "The key isn't 32 bytes.".to_string())?;
+                let (hs, first) = e2e::Keys::from_psk(psk).initiate(&sid, &nonce, b"{\"v\":1}")?;
                 let socket = {
                     let mut c = self.conn.write();
                     c.handshake = Some(hs);
@@ -222,7 +228,10 @@ impl App {
             "box" if has_channel => {
                 let message = {
                     let mut c = self.conn.write();
-                    c.channel.as_mut().ok_or("No channel.")?.open(&field("m"))?
+                    c.channel
+                        .as_mut()
+                        .ok_or("No channel.")?
+                        .open(&field("m"), MAX_MESSAGE)?
                 };
                 if let Some(message) = message
                     && let Ok(value) = serde_json::from_str(&message)
@@ -278,7 +287,7 @@ impl App {
             c.retry_due = Some(c.timers);
             (c.timers, delay)
         };
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(delay as u64).await;
             if self.conn.read().retry_due == Some(timer) {
                 self.connect();
@@ -298,7 +307,7 @@ impl App {
             c.timers
         };
         self.set_conn("", "Reconnecting…");
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(8000).await;
             if self.conn.read().down_due == Some(timer) {
                 self.set_conn("down", "Reconnecting…");
@@ -327,7 +336,7 @@ impl App {
     /// networks. Nothing arrives on one that's quiet, so while the page is in view it's
     /// checked now and then, with a ping that goes all the way to tamale and back.
     pub fn watch(mut self) {
-        spawn_forever(async move {
+        spawn_session(async move {
             loop {
                 host::sleep(10_000).await;
                 let (skip, connected_at, last_heard) = {
@@ -385,7 +394,7 @@ impl App {
         }
         let asked = host::now_ms();
         self.send(json!({ "t": "ping" }), true);
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(8000).await;
             if self.is_ready() && self.conn.read().last_heard < asked {
                 self.reconnect_now();
@@ -454,7 +463,7 @@ impl App {
             self.conn.write().awaited.remove(&seq);
             return Err("The session isn't connected right now.".into());
         }
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(ms).await;
             let late = self.conn.write().awaited.remove(&seq);
             if let Some(tx) = late {

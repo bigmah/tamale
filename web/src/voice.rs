@@ -15,13 +15,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
-use crate::app::{App, fmt_elapsed};
+use crate::app::{App, fmt_elapsed, spawn_session};
 use crate::host::{self, Audio, SocketEvent};
 use crate::wire::{self, Approval, Entry, GeminiSettings, Questions};
 
@@ -168,7 +167,7 @@ impl Voice {
         let Some(audio) = audio else {
             return self.end(generation, host::NO_AUDIO);
         };
-        spawn_forever(async move {
+        spawn_session(async move {
             let settings = match self.load_settings(app).await {
                 Ok(s) => s,
                 Err(e) => return self.end(generation, &e),
@@ -241,8 +240,7 @@ impl Voice {
         // The microphone.
         let runtime = dioxus::core::Runtime::current();
         let me = self;
-        let rate = audio.sample_rate();
-        let on_samples = Box::new(move |samples: Vec<f32>| {
+        let on_samples = Box::new(move |samples: Vec<f32>, rate: f64| {
             let sum: f32 = samples.iter().map(|s| s * s).sum();
             let muted = me.talk.peek().muted;
             let level = if muted || samples.is_empty() {
@@ -261,7 +259,7 @@ impl Voice {
             }
             let pcm = downsample(&samples, rate, 16000.0);
             let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let message = json!({ "realtimeInput": { "audio": { "mimeType": "audio/pcm;rate=16000", "data": crate::e2e::encode(&bytes) } } });
+            let message = json!({ "realtimeInput": { "audio": { "mimeType": "audio/pcm;rate=16000", "data": tamale_core::e2e::encode(&bytes) } } });
             if let Some(socket) = &s.socket {
                 socket.send(&message.to_string());
             }
@@ -412,7 +410,7 @@ impl Voice {
             "tools": [{ "functionDeclarations": tools() }],
         }});
         let model = model.to_string();
-        spawn_forever(async move {
+        spawn_session(async move {
             while let Some(event) = events.next().await {
                 let current = {
                     let session = self.session();
@@ -472,7 +470,7 @@ impl Voice {
             self.flush();
         }
         if let Some(calls) = m["toolCall"]["functionCalls"].as_array().cloned() {
-            spawn_forever(async move {
+            spawn_session(async move {
                 let mut responses = Vec::new();
                 for call in calls {
                     let name = call["name"].as_str().unwrap_or("").to_string();
@@ -539,7 +537,7 @@ impl Voice {
     }
 
     fn play(mut self, generation: u64, b64: &str, rate: f32) {
-        let Some(pcm) = crate::e2e::decode(b64) else {
+        let Some(pcm) = tamale_core::e2e::decode(b64) else {
             return;
         };
         let Some(audio) = self.session().borrow().audio.clone() else {
@@ -704,7 +702,7 @@ impl Voice {
             return;
         }
         // The reply's last entries can come just after the status that says it's done.
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(600).await;
             if !self.active() || app.running() {
                 return;

@@ -1,10 +1,9 @@
 //! Below the chat: the agent's approvals and questions, the voice card, and the prompt.
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use serde_json::json;
 
-use crate::app::{ARTIFACT_PROMPT, App, LESSON_PROMPT, PROMPT, VIDEO_PROMPT};
+use crate::app::{ARTIFACT_PROMPT, App, LESSON_PROMPT, PROMPT, VIDEO_PROMPT, spawn_session};
 use crate::host;
 use crate::icons::{I, icon, send_icons};
 
@@ -171,7 +170,7 @@ fn complete_slash(app: App, c: &Command) {
 pub fn deny(app: App) {
     let mut open = app.denying;
     open.set(true);
-    spawn_forever(async move {
+    spawn_session(async move {
         host::next_frame().await;
         host::focus("ap-reason");
     });
@@ -451,7 +450,7 @@ fn Composer() -> Element {
                 },
                 onfocus: move |_| app.slash_hidden.set(false),
                 onblur: move |_| {
-                    spawn_forever(async move {
+                    spawn_session(async move {
                         host::sleep(100).await;
                         app.slash_hidden.set(true);
                     });

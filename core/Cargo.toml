@@ -1,0 +1,24 @@
+[package]
+name = "tamale-core"
+version = "0.1.0"
+edition = "2024"
+description = "What tamale and every way of looking at a session share: the messages a session and its viewers exchange, the end-to-end encryption between them, and the list of sessions on a machine"
+publish = false
+
+# Compiled into tamale (the session, its terminal UI and its servers) and into web/ (the web
+# UI and the desktop app), so it has to build for WebAssembly too: nothing here touches a
+# machine, a terminal or a browser.
+[dependencies]
+# Without its `getrandom` feature (an older getrandom, which has no browser backend unless
+# asked): the nonces here come from getrandom 0.3 below.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.22"
+getrandom = "0.3"
+hkdf = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# Not the defaults: its `std` feature turns on ring, and only AESGCM/SHA256/25519 are used.
+# (chacha is only here because snow 0.10 imports `KeyInit` for AES-GCM under that feature.)
+snow = { version = "0.10", default-features = false, features = ["use-aes-gcm", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+tamale-hub-protocol = { path = "../hub/protocol" }

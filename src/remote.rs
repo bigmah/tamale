@@ -151,7 +151,7 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
                 items: items
                     .into_iter()
                     .filter_map(|item| serde_json::from_value::<wire::Entry>(item).ok())
-                    .map(wire::Entry::into_session)
+                    .filter_map(wire::into_session)
                     .collect(),
             })
         }
@@ -372,7 +372,9 @@ async fn connection(
                 let field = |name: &str| frame[name].as_str().unwrap_or("");
                 match field("t") {
                     "hs0" if handshake.is_none() && channel.is_none() => {
-                        let Ok((hs, hs1)) = keys.initiate(sid, field("n")) else {
+                        let started = e2e::decode(field("n"))
+                            .and_then(|nonce| keys.initiate(sid, &nonce, br#"{"v":1}"#).ok());
+                        let Some((hs, hs1)) = started else {
                             return Ended::Retry(BROKEN.into());
                         };
                         handshake = Some(hs);

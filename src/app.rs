@@ -145,11 +145,8 @@ pub enum WebRequest {
     Close,
 }
 
-#[derive(Clone, serde::Serialize)]
-pub struct ModelInfo {
-    id: String,
-    name: String,
-}
+/// A model the pickers list, in the terminal and in the web UI.
+pub use tamale_core::wire::Model as ModelInfo;
 
 /// Used when the live model list can't be fetched.
 const FALLBACK_MODELS: &[(&str, &str)] = &[

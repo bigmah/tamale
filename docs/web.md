@@ -228,7 +228,8 @@ its own outside tamale's workspace) and compiled to WebAssembly: `src/web/index.
 `/app.js`, which loads the module, `/app_bg.wasm`; `src/web/app.css` styles it. It holds the
 session as signals (`web/src/app.rs`) that the components (`web/src/ui/`) draw, keeps the
 connection (`web/src/conn.rs`), seals it end to end on a session reached through a hub
-(`web/src/e2e.rs`, the `snow` crate, checked byte for byte against tamale's vectors), and
+(`tamale_core::e2e`, the same code tamale answers with, on the `snow` crate), reads the
+session's messages as the types tamale writes them with (`tamale_core::wire`), and
 reaches the browser through web-sys (`web/src/host/web.rs`) rather than script. The CSP adds
 `wasm-unsafe-eval`, and for pullspace (below) `unsafe-eval` and inline styles; inline script
 stays shut. Replies keep coming as HTML rendered by tamale; the page splits
@@ -239,26 +240,44 @@ pullspace in it; see *Building the browser apps* in
 tamale. `cd web && cargo test` runs its own tests. A hub passes `/app_bg.wasm` through; a hub from before the page was WebAssembly
 doesn't, and needs updating.
 
-**The desktop app** (`web/src/shell.rs`, `--features desktop`) is a window onto your
-sessions, a wrapper around tamale: `cd web && cargo run --release --no-default-features
---features desktop`, or `web/bundle-desktop.sh` for `TamaleWeb.app`. It opens on a list of
-the sessions running in the background on this machine (`tamale ls --json`), with what each
-is doing; clicking one asks it to serve its page (`tamale web <id>`, below) and opens that,
-the same Dioxus app a browser runs, in the system's webview. **New session** starts one in a
-folder you pick (`tamale web new` there). They're ordinary background sessions: closing the
-window leaves them running, and `tamale attach` picks them up in a terminal. In a session,
-🫔 in the top bar (or ⌘O) goes back to the list. **Another machine** opens an address
-instead, such as your hub's, and so does an address given as an argument.
+**The desktop app** is the same app, built for this machine instead of for the browser:
+`cd web && cargo run --release`, or `web/bundle-desktop.sh` for `TamaleWeb.app` (it needs
+only cargo). Nothing of the page is rewritten for it. The components, the session's state
+and the connection are the code above, compiled natively and drawn in the system's webview
+by Dioxus' desktop renderer, so what you see is what the browser shows. What differs is
+the one module the app reaches its surroundings through, `web/src/host/`: `web.rs` is the
+browser, through web-sys; `native.rs` is this machine. There the sockets, the clock, the
+clipboard and downloads are the process's own (downloads go to `~/Downloads`), what a page
+keeps in its storage is kept in `~/.local/share/tamale/app.json`, a video's bytes are
+served to the window by the app, and links and an artifact's own page open in your
+browser. The document is in the webview, outside the app, so a small script in the window
+(`web/src/host/bridge.js`) keeps the app told of what a page would read there (the
+window's size and focus, where the panes are, how far the chat is from its end, the
+prompt's selection) and hands it the keys it answers anywhere while they can still be
+stopped. pullspace is compiled in the same way, from the same crate.
+
+It opens on a list of the sessions running in the background on this machine
+(`tamale ls --json`), with what each is doing; clicking one asks it to serve the web UI's
+socket (`tamale web <id>`, below) and shows it. **New session** starts one in a folder you
+pick (`tamale web new` there). They're ordinary background sessions: closing the window
+leaves them running, and `tamale attach` picks them up in a terminal. In a session, 🫔 in
+the top bar (or ⌘O) goes back to the list; one session is on screen at a time, and leaving
+it ends everything the window was doing for it. **Somewhere else** takes an address `/web`
+printed (which opens that session in the app, as does one given as an argument) or a
+hub's, which opens in your browser: a hub lists its sessions in a page of its own, with
+the key that page holds.
 
 It runs the `tamale` on your search path, or in `~/.cargo/bin`, `~/.local/bin`,
 `/opt/homebrew/bin` or `/usr/local/bin`, or `TAMALE_BIN`; opened from the Finder, it runs it
 in your login shell's environment, so the session finds `claude` and your keys as it would in
-a terminal. A session from a tamale older than this can't be opened this way; `/web` in it
-still works. Links and tabs the page opens go to your browser, downloads to `~/Downloads`.
-`TamaleWeb.app` may use the microphone to talk to tamale with Gemini; run bare, macOS doesn't
-let it, and the voice card takes typing. `--check` prints what the window shows as JSON and
-quits, for checking it from a script; `--check-open=<id>` opens that session from the list
-first, then goes back to it.
+a terminal. A session from a tamale older than `tamale web` can't be opened this way; `/web`
+in it still works. `TamaleWeb.app` may use the microphone to talk to tamale with Gemini; run
+bare, macOS doesn't let it, and the voice card takes typing. To see from a script that it
+works, `--check` prints what the window shows as JSON and quits (on a session: the chat,
+then the code view, then the list again); `--check-open=<id>` opens that session from the
+list first, `--check-again` opens the address it was given a second time, and
+`--check-run=<file>` runs a script of yours in the window and prints what it returns.
+`cd web && cargo test` runs the app's tests natively, the native host's among them.
 
 `tamale web <id>` asks a background session, over its socket, to serve its page if it isn't
 already and prints the address; `tamale web new` starts a session in the current directory

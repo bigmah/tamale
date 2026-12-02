@@ -1351,15 +1351,16 @@ async fn fake_chef_page() {
             ),
         ]);
     }
-    let session = |id: &str, host: &str, cwd: &str, title: &str, state, viewers| KitchenSession {
-        id: id.into(),
-        host: host.into(),
-        cwd: cwd.into(),
-        title: title.into(),
-        model: "claude-opus-5-5".into(),
-        state,
-        viewers,
-    };
+    let session =
+        |id: &str, host: &str, cwd: &str, title: &str, state: &str, viewers| KitchenSession {
+            id: id.into(),
+            host: host.into(),
+            cwd: cwd.into(),
+            title: title.into(),
+            model: "claude-opus-5-5".into(),
+            state: state.into(),
+            viewers,
+        };
     let kitchen = Kitchen {
         sessions: vec![
             session(

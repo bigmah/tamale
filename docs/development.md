@@ -29,7 +29,8 @@ release, into `target/ui` (shared by every profile); then wasm-bindgen, as a lib
 script, with the JavaScript modules its crates bring folded in, and `src/web.rs` and
 `src/browser.rs` embed the results from `OUT_DIR`. `rust-toolchain.toml` has rustup add the
 wasm target; the first build takes a minute or two longer for it, and later ones rebuild the apps
-only when `web/` or `browser/` change. `cargo check`, clippy and rust-analyzer run `build.rs`
+only when `web/`, `browser/`, `openui/` or `core/` change. They're built small rather than fast
+(`build.rs` passes the profile), since `web/`'s own release profile is also the desktop app's. `cargo check`, clippy and rust-analyzer run `build.rs`
 too.
 
 ## Testing the hub
@@ -42,6 +43,15 @@ TAMALE_HUB_URL=wss://tamale-hub.com TAMALE_HUB_KEY=thk_… cargo test -p tamale 
 ```
 
 ## Layout
+
+What every front end shares:
+
+- `core/` (`tamale-core`) – what tamale, its terminal UI, the web UI and the desktop app
+  all use, so none of them has a copy of its own: the messages a session and whatever looks
+  at it exchange (`wire`), the end-to-end encryption between them across a hub, both ends
+  of it (`e2e`), and the list of sessions running on this machine as `tamale ls --json`
+  prints it (`local`). It touches no terminal, browser or machine, so it builds for
+  WebAssembly as well
 
 Starting up and the terminal:
 
@@ -114,10 +124,12 @@ In a browser:
   and with a terminal attached to a background session
 - `browser/client` – the browser client (Rust, compiled to WebAssembly by `build.rs`)
 - `src/web.rs`, `src/web/` – `/web`: the server and its requests, the page's HTML and CSS,
-- `web/` – the `/web` app (Rust and Dioxus, compiled to WebAssembly by `build.rs`, with
-  pullspace, the code view, drawn by it from the `pullspace` crate; with
-  `--features desktop`, the desktop app that lists your sessions and opens them, bundled by
-  `web/bundle-desktop.sh`)
+- `web/` – the `/web` app (Rust and Dioxus, with pullspace, the code view, drawn by it from
+  the `pullspace` crate). One crate, two targets: compiled to WebAssembly by `build.rs` it's
+  the page; compiled for this machine (`cd web && cargo run --release`, or
+  `web/bundle-desktop.sh`) it's the desktop app, which lists your sessions and shows them
+  with the same components. `web/src/host/` is what differs: `web.rs` reaches the browser,
+  `native.rs` this machine, and `web/src/desktop.rs` is the app's window and its list
 - `src/web/{mirror,render,artifacts}.rs` – what each tab was last sent, markdown and code as
   HTML, and the artifacts a reply ends in
 - `openui/` – OpenUI Lang, the language artifacts are written in: its parser, evaluator and
@@ -125,14 +137,15 @@ In a browser:
 - `src/web/{pullspace,diff}.rs` – reads of the workspace's files, for the code view, and of its
   changes
 - `src/web/wire.rs` – the `/web` messages tamale reads as well as writes (status, approval,
-  entries), shared with `src/remote.rs`
+  entries), which are `core/`'s types, and an entry read from another session back as a
+  transcript holds it, for `src/remote.rs`
 - `src/web/fixtures.rs` – keeps the samples the iPhone app is tested against current
 - `src/app/web.rs` – what the web UI shows of the session, and its input back to the app
 
 Remote access:
 
 - `src/web/relay.rs`, `src/web/e2e.rs` – `/remote`: the session's connection to a tamale-hub,
-  and the end-to-end encryption over it
+  and the end-to-end encryption over it (`core/`'s, with what's tamale's own beside it)
 - `src/remote.rs` – driving a session on another machine through the hub
 - `hub/` – tamale-hub: `src/main.rs` is its command line, `src/state.rs` its keys,
   `src/serve.rs` and `src/serve/` the relay, and `static/` its page

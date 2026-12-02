@@ -44,7 +44,7 @@ pub use artifacts::{
 };
 pub use gemini::child_env as gemini_env;
 pub use render::{artifact_marker, artifact_title, is_artifact};
-pub use wire::{Approval, Status};
+pub use wire::{Approval, Kitchen, KitchenSession, Questions, Status};
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -60,7 +60,6 @@ use axum::http::{HeaderMap, HeaderName, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures::{SinkExt, StreamExt};
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -142,13 +141,6 @@ pub enum Choice {
     No,
 }
 
-/// The agent's `ask_user` questions, waiting for answers.
-#[derive(Serialize, PartialEq, Clone, Debug)]
-pub struct Questions {
-    pub description: String,
-    pub questions: Vec<crate::tools::ask::Question>,
-}
-
 /// Everything a sync sends, borrowed from the app.
 pub struct View<'a> {
     pub status: Status,
@@ -161,28 +153,6 @@ pub struct View<'a> {
     pub artifact_dir: Option<PathBuf>,
     /// A chef's view of the other sessions, for the page's kitchen panel.
     pub kitchen: Option<Kitchen>,
-}
-
-/// The sessions a chef looks after, as its page lists them.
-#[derive(Serialize, PartialEq, Clone, Debug, Default)]
-pub struct Kitchen {
-    pub sessions: Vec<KitchenSession>,
-    /// Why the list couldn't be had (no key, the hub's down), if it couldn't.
-    pub problem: Option<String>,
-    pub loading: bool,
-}
-
-#[derive(Serialize, PartialEq, Clone, Debug)]
-pub struct KitchenSession {
-    /// The short id the chef and the user call it by.
-    pub id: String,
-    pub host: String,
-    pub cwd: String,
-    pub title: String,
-    pub model: String,
-    /// `working`, `approval`, `idle` or `offline`.
-    pub state: &'static str,
-    pub viewers: usize,
 }
 
 /// Sends replies to one tab outside the sync, from a task that finishes later.

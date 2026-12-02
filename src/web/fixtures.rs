@@ -83,7 +83,9 @@ fn vectors() -> Value {
     let mut app = Initiator::new(&psk, SID, NONCE, Some(&initiator_e));
     let payload = r#"{"v":1}"#;
     let hs1 = app.hs1(payload.as_bytes());
-    let (mut tamale, hs2) = keys.respond_fixed(SID, NONCE, &hs1, &responder_e).unwrap();
+    let (mut tamale, hs2) = keys
+        .respond_with_ephemeral_for_testing_only(SID, NONCE, &hs1, &responder_e)
+        .unwrap();
     let mut app = app.finish(&hs2).unwrap();
     let long = "λ".repeat(LONG_COUNT);
     let mut down = Vec::new();
@@ -105,7 +107,7 @@ fn vectors() -> Value {
         "auth": auth,
         "id": &content_hash(&auth)[..16],
         "psk": hex(&psk),
-        "meta": hex(&keys.meta_key()),
+        "meta": hex(&keys.meta_key_for_testing_only()),
         "mid": keys.mid,
         "sid": SID,
         "nonce": STANDARD.encode(NONCE),
@@ -118,8 +120,8 @@ fn vectors() -> Value {
         "down": down,
         "up": up,
         "sealed": [
-            { "kind": "label", "plain": label, "sealed": keys.seal_fixed(SID, "label", label, [1; 12]).unwrap() },
-            { "kind": "status", "plain": status, "sealed": keys.seal_fixed(SID, "status", status, [2; 12]).unwrap() },
+            { "kind": "label", "plain": label, "sealed": keys.seal_with_nonce_for_testing_only(SID, "label", label, [1; 12]).unwrap() },
+            { "kind": "status", "plain": status, "sealed": keys.seal_with_nonce_for_testing_only(SID, "status", status, [2; 12]).unwrap() },
         ],
         "not_keys": [
             "thk_", "THK_IJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBEEQSCIJBA",

@@ -1,4 +1,4 @@
-// The app's end of tamale's end-to-end encryption (see e2e.md and src/web/e2e.rs):
+// The app's end of tamale's end-to-end encryption (see e2e.md and core/src/e2e.rs):
 // Noise_NNpsk0_25519_AESGCM_SHA256 as an initiator, over CryptoKit, with the fragmenting of
 // long messages above it. Checked byte for byte against the `snow` crate (which tamale and its
 // web page use) by the vectors in apple/Fixtures/e2e-vectors.json.

@@ -8,12 +8,11 @@ mod voice;
 
 use std::rc::Rc;
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use serde_json::json;
 
-use crate::app::{App, Media, View, fmt_tokens};
+use crate::app::{App, Media, View, fmt_tokens, spawn_session};
 use crate::host::{self, HostEvent, Key};
 use crate::icons::{I, icon};
 
@@ -21,11 +20,16 @@ use crate::icons::{I, icon};
 #[component]
 pub fn Root() -> Element {
     let app = use_hook(|| {
-        let app = dioxus::core::Runtime::current().in_scope(ScopeId::ROOT, App::new);
+        let app = App::new();
         provide_context(app);
         app
     });
     use_hook(move || start(app));
+    // Only the desktop app gets here, on the way back to its list of sessions.
+    use_drop(move || {
+        host::uninstall();
+        app.leave();
+    });
     rsx! { Page {} }
 }
 
@@ -57,7 +61,7 @@ fn start(mut app: App) {
     app.set_view(view, false);
     app.start();
     app.watch();
-    spawn_forever(async move {
+    spawn_session(async move {
         while let Some(event) = rx.next().await {
             match event {
                 HostEvent::Back => app.back(),
@@ -84,6 +88,7 @@ fn start(mut app: App) {
                     }
                 }
                 HostEvent::HubClose => app.end_session(),
+                HostEvent::Notice(text) => app.toast(text, 5000),
                 HostEvent::OpenPath { path, diff } => {
                     if !app.is_chef() {
                         let (p, line) = crate::html::file_path(&path).unwrap_or((path, None));
@@ -96,7 +101,7 @@ fn start(mut app: App) {
         }
     });
     // The elapsed times on the activity line.
-    spawn_forever(async move {
+    spawn_session(async move {
         loop {
             host::sleep(1000).await;
             if app.running() {

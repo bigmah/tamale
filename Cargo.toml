@@ -5,7 +5,7 @@ edition = "2024"
 repository = "https://github.com/bigmah/tamale"
 
 [workspace]
-members = ["browser/protocol", "hub", "hub/protocol", "openui"]
+members = ["browser/protocol", "core", "hub", "hub/protocol", "openui"]
 # Built for wasm32 by build.rs, as are web/ and openui/dioxus (workspaces of their own).
 exclude = ["browser/client", "openui/dioxus"]
 
@@ -29,8 +29,10 @@ sha1_smol = "1.0.1"
 # The review panel's host protocol (src/web/pullspace.rs) and the stylesheet rewrite that
 # keeps the page's rules out of pullspace's box. pullspace itself is drawn by web/, which
 # depends on the `pullspace` crate; the built bundle (the `assets` feature) isn't needed.
-pullspace-embed = { git = "https://github.com/bigmah/pullspace", rev = "25ecd3b60dda6f6add7a441ec83e65ab90750419", default-features = false }
+pullspace-embed = { git = "https://github.com/bigmah/pullspace", rev = "b24a7c8790102c66982959aeb62e35a97389f8ef", default-features = false }
 openui = { path = "openui" }
+# What the session shares with whatever looks at it: the `/web` messages and the encryption.
+tamale-core = { path = "core" }
 tamale-browser-protocol = { path = "browser/protocol" }
 tamale-hub-protocol = { path = "hub/protocol" }
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
@@ -40,11 +42,6 @@ toml = { version = "1.1", default-features = false, features = ["parse", "serde"
 unicode-segmentation = "1"
 unicode-width = "0.2.3"
 qrcode = { version = "0.14.1", default-features = false }
-# Not the defaults: its `std` feature turns on ring, and only AESGCM/SHA256/25519 are used.
-# (chacha is only here because snow 0.10 imports `KeyInit` for AES-GCM under that feature.)
-snow = { version = "0.10", default-features = false, features = ["use-aes-gcm", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
-aes-gcm = "0.10"
-hkdf = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }

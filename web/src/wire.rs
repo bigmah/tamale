@@ -1,193 +1,16 @@
-//! The messages tamale's server sends this page and the ones it takes back (see
-//! `src/web.rs` and `src/web/wire.rs` in tamale). Reading is lenient, as there: the session
-//! may be an older or a newer tamale, so a missing field takes its default and an unknown
-//! one is ignored.
+//! The messages tamale's server sends this app and the ones it takes back (see `src/web.rs`
+//! in tamale). The session's status, its entries, approvals, questions and a chef's kitchen
+//! are `tamale_core::wire`'s types, the same ones the server writes; what's here besides are
+//! the replies only this app asks for. Reading is lenient, as there: the session may be an
+//! older or a newer tamale, so a missing field takes its default and an unknown one is
+//! ignored.
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
-/// The session's state besides its entries, as the top bar shows it.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Status {
-    pub project: String,
-    pub cwd: String,
-    pub dirs: Vec<String>,
-    pub model: String,
-    pub backend: String,
-    pub signed_in: bool,
-    pub mode: String,
-    pub effort: Option<String>,
-    pub thinking: String,
-    pub running: bool,
-    pub compacting: bool,
-    pub since: Option<u64>,
-    pub step_since: Option<u64>,
-    pub step: String,
-    pub step_kind: String,
-    pub steps: usize,
-    pub sub_steps: usize,
-    pub context: u64,
-    pub window: u64,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cost: f64,
-    pub cost_partial: bool,
-    pub goal: Option<String>,
-    pub goal_state: Option<String>,
-    pub queued: Vec<String>,
-    pub chef: bool,
-}
-
-/// A tool call waiting for an answer.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Approval {
-    pub name: String,
-    pub summary: String,
-    pub description: String,
-    pub always: Vec<String>,
-}
-
-/// An artifact in an assistant's reply.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Artifact {
-    pub id: Option<String>,
-    pub title: String,
-    pub done: bool,
-    pub hash: Option<String>,
-}
-
-/// One entry of the conversation.
-#[derive(Deserialize, PartialEq, Clone, Debug)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Entry {
-    User {
-        #[serde(default)]
-        text: String,
-    },
-    Assistant {
-        #[serde(default)]
-        html: String,
-        #[serde(default)]
-        md: String,
-        #[serde(default)]
-        artifacts: Vec<Artifact>,
-    },
-    Note {
-        #[serde(default)]
-        html: String,
-        #[serde(default)]
-        md: String,
-    },
-    Info {
-        #[serde(default)]
-        text: String,
-    },
-    Error {
-        #[serde(default)]
-        text: String,
-    },
-    Tool {
-        #[serde(default)]
-        name: String,
-        #[serde(default)]
-        summary: String,
-        #[serde(default)]
-        description: String,
-        #[serde(default)]
-        output: Option<String>,
-        #[serde(default)]
-        error: bool,
-        #[serde(default)]
-        cut: bool,
-    },
-    /// A kind this page doesn't know, from a newer tamale: shown as nothing.
-    #[serde(other)]
-    Unknown,
-}
-
-impl Entry {
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Entry::User { .. } => "user",
-            Entry::Assistant { .. } => "assistant",
-            Entry::Note { .. } => "note",
-            Entry::Info { .. } => "info",
-            Entry::Error { .. } => "error",
-            Entry::Tool { .. } => "tool",
-            Entry::Unknown => "unknown",
-        }
-    }
-
-    pub fn is_tool(&self) -> bool {
-        matches!(self, Entry::Tool { .. })
-    }
-}
-
-/// One of the agent's questions.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Question {
-    pub question: String,
-    pub header: String,
-    pub options: Vec<Choice>,
-    #[serde(alias = "multiSelect")]
-    pub multi_select: bool,
-}
-
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Choice {
-    pub label: String,
-    pub description: String,
-}
-
-/// The agent's questions, waiting for answers.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Questions {
-    pub description: String,
-    pub questions: Vec<Question>,
-}
-
-/// One answer, as `answer` sends it.
-#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
-pub struct Answer {
-    pub chosen: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub other: Option<String>,
-}
-
-/// A chef's view of the other sessions.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Kitchen {
-    pub sessions: Vec<KitchenSession>,
-    pub problem: Option<String>,
-    pub loading: bool,
-}
-
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct KitchenSession {
-    pub id: String,
-    pub host: String,
-    pub cwd: String,
-    pub title: String,
-    pub model: String,
-    pub state: String,
-    pub viewers: usize,
-}
-
-/// A model the picker lists.
-#[derive(Deserialize, PartialEq, Default, Clone, Debug)]
-#[serde(default)]
-pub struct Model {
-    pub id: String,
-    pub name: String,
-}
+pub use tamale_core::wire::{
+    Answer, Approval, Artifact, Entry, Kitchen, KitchenSession, Model, Questions, Status,
+};
 
 /// Saved artifacts of one session, for the gallery.
 #[derive(Deserialize, PartialEq, Default, Clone, Debug)]
@@ -257,17 +80,23 @@ mod tests {
 
     #[test]
     fn reads_what_tamale_sends() {
-        let e: Entry =
-            serde_json::from_str(r#"{"kind":"tool","name":"bash","output":"ok"}"#).unwrap();
-        assert!(matches!(e, Entry::Tool { ref name, output: Some(_), .. } if name == "bash"));
-        let e: Entry = serde_json::from_str(r#"{"kind":"newer_thing"}"#).unwrap();
-        assert_eq!(e, Entry::Unknown);
-        let s: Status = serde_json::from_str(r#"{"model":"m","running":true,"x":1}"#).unwrap();
-        assert!(s.running);
-        let q: Questions = serde_json::from_str(
-            r#"{"description":"d","questions":[{"question":"q","options":[{"label":"a"}],"multiSelect":true}]}"#,
-        )
-        .unwrap();
-        assert!(q.questions[0].multi_select);
+        let items = serde_json::json!([
+            { "kind": "tool", "name": "bash", "output": "ok" },
+            { "kind": "newer_thing" },
+            "not an entry at all",
+        ]);
+        let got = entries(Some(&items));
+        assert!(matches!(got[0], Entry::Tool { ref name, output: Some(_), .. } if name == "bash"));
+        assert_eq!(got[1], Entry::Unknown);
+        assert_eq!(got[2], Entry::Unknown);
+        let status: Option<Status> = read_opt(Some(
+            &serde_json::json!({ "model": "m", "running": true, "x": 1 }),
+        ));
+        assert!(status.is_some_and(|s| s.running));
+        assert_eq!(read_opt::<Status>(Some(&Value::Null)), None);
+        let saved: Vec<SavedSession> = read(Some(&serde_json::json!([
+            { "current": true, "items": [{ "url": "/artifact/a", "title": "Login flow" }] }
+        ])));
+        assert_eq!(saved[0].items[0].title, "Login flow");
     }
 }

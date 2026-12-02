@@ -1,5 +1,5 @@
 // A tamale key (`thk_` + 52 lowercase base32 characters) and what's derived from it, as in
-// `hub/protocol/src/lib.rs`, `src/web/e2e.rs` and the hub page's `seal.js`. The key itself
+// `hub/protocol/src/lib.rs`, `core/src/e2e.rs` and the hub page's `seal.js`. The key itself
 // never leaves the device: the hub only ever gets `auth`.
 
 import CryptoKit

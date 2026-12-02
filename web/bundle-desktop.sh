@@ -1,18 +1,40 @@
 #!/bin/sh
-# Bundles the desktop app: a window that runs the same /web page (see src/shell.rs). On macOS
-# it's TamaleWeb.app, which may use the microphone for talking to tamale with Gemini; a bare
-# executable can't (macOS stops one that touches it without saying why), so it types instead.
+# Builds the desktop app: the web UI compiled for this machine (see src/desktop.rs). On
+# macOS it's put in TamaleWeb.app, which may use the microphone for talking to tamale with
+# Gemini; a bare executable can't (macOS stops one that touches it without saying why), so
+# it types instead. Elsewhere the executable is the app.
 #
-# Needs the dioxus CLI (`cargo install dioxus-cli --version 0.7.10`).
+# Needs nothing but cargo.
 set -eu
 cd "$(dirname "$0")"
-dx bundle --platform desktop --release --no-default-features --features desktop
-app=$(ls -d target/dx/tamale-web/bundle/macos/macos/*.app 2>/dev/null | head -n 1 || true)
-if [ -n "$app" ]; then
-    plist="$app/Contents/Info.plist"
-    /usr/libexec/PlistBuddy -c "Delete :NSMicrophoneUsageDescription" "$plist" 2>/dev/null || true
-    /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Talk to tamale with Gemini." "$plist"
-    # The plist is part of the signature: sign it again, ad hoc.
-    codesign --force --deep --sign - "$app"
-    echo "$app"
+cargo build --release --locked
+bin=target/release/tamale-web
+if [ "$(uname)" != Darwin ]; then
+    echo "$PWD/$bin"
+    exit 0
 fi
+app=target/TamaleWeb.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$bin" "$app/Contents/MacOS/tamale-web"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>tamale</string>
+    <key>CFBundleDisplayName</key><string>tamale</string>
+    <key>CFBundleIdentifier</key><string>com.tamale.web</string>
+    <key>CFBundleExecutable</key><string>tamale-web</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Talk to tamale with Gemini.</string>
+</dict>
+</plist>
+PLIST
+# Ad hoc: enough for macOS to run it here and to remember what it was allowed.
+codesign --force --sign - "$app"
+echo "$PWD/$app"

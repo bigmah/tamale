@@ -1,0 +1,77 @@
+//! The sessions running in the background on this machine, as each describes itself in
+//! its `<id>.json` and `tamale ls --json` lists them: tamale's own `/sessions` reads them,
+//! and so does the desktop app's list.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// What a session is up to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Running,
+    /// A turn is waiting for someone to answer an approval prompt.
+    NeedsApproval,
+    Idle,
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::NeedsApproval => "needs approval",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+/// One background session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    /// What `tamale attach`, `tamale web` and `tamale kill` call it by.
+    pub id: u32,
+    pub cwd: PathBuf,
+    pub session_id: String,
+    /// The conversation's first message; empty until there is one.
+    pub title: String,
+    pub state: State,
+    /// Whether a terminal is attached to it.
+    pub attached: bool,
+    /// When `state` last changed, in Unix seconds.
+    pub since: u64,
+    /// Its id on a hub, which lists it if it's connected to one.
+    #[serde(default)]
+    pub sid: String,
+    /// Whether it's a tamale chef (`tamale chef`), which `/chef` goes to.
+    #[serde(default)]
+    pub chef: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_reads_back_as_it_was_written() {
+        let status = Status {
+            id: 4242,
+            cwd: PathBuf::from("/Users/me/dev/tamale"),
+            session_id: "0193".into(),
+            title: "Fix the login bug".into(),
+            state: State::NeedsApproval,
+            attached: true,
+            since: 1_700_000_000,
+            sid: "ab12".into(),
+            chef: false,
+        };
+        let written = serde_json::to_string(&status).unwrap();
+        assert!(written.contains(r#""state":"NeedsApproval""#));
+        assert_eq!(serde_json::from_str::<Status>(&written).unwrap(), status);
+        // One from before hubs and chefs still reads.
+        let old: Status = serde_json::from_str(
+            r#"{"id":1,"cwd":"/x","session_id":"s","title":"","state":"Idle","attached":false,"since":0}"#,
+        )
+        .unwrap();
+        assert_eq!((old.sid.as_str(), old.chef), ("", false));
+    }
+}

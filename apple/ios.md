@@ -97,7 +97,7 @@ Everything e2e needs is in CryptoKit: `Curve25519.KeyAgreement`, `AES.GCM`, `SHA
 and a Swift port should be about that size.
 
 Divergence is the risk, and test vectors control it. A small Rust test (or a `cargo run
---example`) writes `apple/Fixtures/e2e-vectors.json`, using tamale's own `src/web/e2e.rs` and `snow`
+--example`) writes `apple/Fixtures/e2e-vectors.json`, using tamale's own encryption (`core/src/e2e.rs`) and `snow`
 with fixed ephemerals. It covers key → auth/PSK/mid/meta key, handshake messages, transport
 messages including chunked ones, and sealed labels. `TamaleKit` tests replay them byte for
 byte. `noise.test.mjs` already does the same thing for the browser.

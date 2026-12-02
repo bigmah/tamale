@@ -2,38 +2,40 @@
 name = "tamale-web"
 version = "0.1.0"
 edition = "2024"
-description = "tamale's web UI, in Dioxus: built for WebAssembly as the page /web serves, and as a desktop window that runs it"
+description = "tamale's web UI, in Dioxus: built for WebAssembly it's the page /web serves; built for this machine it's the desktop app, the same components in a window of their own"
 publish = false
 
-# Built for the browser by tamale's build.rs (the page), or with `--no-default-features
-# --features desktop` (the window that runs it), separately from tamale.
+# One crate, two targets, separately from tamale:
+#   cargo build --release --target wasm32-unknown-unknown   the page (tamale's build.rs does this)
+#   cargo run --release                                     the desktop app
+# What differs between them is `src/host/`: how the app reaches whatever it runs in.
 [workspace]
 
-[features]
-default = ["web"]
-web = ["dioxus/web", "dep:pullspace", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:gloo-timers", "getrandom/wasm_js"]
-desktop = ["dioxus/desktop"]
+[[bin]]
+name = "tamale-web"
+path = "src/main.rs"
 
 [dependencies]
 dioxus = { version = "=0.7.10" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-snow = { version = "0.10", default-features = false, features = ["default-resolver-crypto"] }
-getrandom = "0.3"
-web-time = "1"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# The session's messages and the encryption over a hub, shared with tamale itself.
+tamale-core = { path = "../core" }
 # Artifacts: OpenUI Lang documents, and the components that draw them.
 openui = { path = "../openui" }
 openui-dioxus = { path = "../openui/dioxus" }
+# The code view: pullspace, rendered by this app (see src/review.rs). Its own page's web
+# renderer (the `standalone` feature) is left out; this crate brings the renderer.
+pullspace = { git = "https://github.com/bigmah/pullspace", rev = "b24a7c8790102c66982959aeb62e35a97389f8ef", default-features = false }
 
-# The code view: pullspace, rendered in this page (see src/review.rs). Its own page's web
-# renderer (the `standalone` feature) is left out; this crate brings dioxus/web.
-pullspace = { git = "https://github.com/bigmah/pullspace", rev = "25ecd3b60dda6f6add7a441ec83e65ab90750419", default-features = false, optional = true }
-
-# The page.
-web-sys = { version = "0.3", optional = true, features = [
+# The page: the browser, through web-sys (src/host/web.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dioxus = { version = "=0.7.10", features = ["web"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+web-sys = { version = "0.3", features = [
     "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioParam",
     "AudioProcessingEvent", "AudioScheduledSourceNode", "BaseAudioContext", "BinaryType", "Blob", "BlobPropertyBag",
     "Clipboard", "CloseEvent", "CssStyleDeclaration", "Document", "DomRect", "DomTokenList", "Element", "Event",
@@ -45,17 +47,25 @@ web-sys = { version = "0.3", optional = true, features = [
     "ScrollToOptions", "Storage", "Url", "UrlSearchParams", "VisualViewport", "WebSocket", "Window",
 ] }
 # Must match wasm-bindgen-cli-support in tamale's build-dependencies (see build.rs).
-wasm-bindgen = { version = "=0.2.130", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
-js-sys = { version = "0.3", optional = true }
-gloo-timers = { version = "0.3", optional = true, features = ["futures"] }
+wasm-bindgen = { version = "=0.2.130" }
+wasm-bindgen-futures = { version = "0.4" }
+js-sys = { version = "0.3" }
+gloo-timers = { version = "0.3", features = ["futures"] }
 
+# The desktop app: this machine, directly (src/host/native.rs), and a window to draw in.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dioxus = { version = "=0.7.10", features = ["desktop"] }
+getrandom = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "process", "io-util", "macros"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The sockets' TLS provider is named at startup (see src/desktop.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# Keeps the page's rules out of pullspace's box, as tamale's server does for the page.
+pullspace-embed = { git = "https://github.com/bigmah/pullspace", rev = "b24a7c8790102c66982959aeb62e35a97389f8ef", default-features = false }
 
-[profile.release]
-opt-level = "z"
-lto = true
-codegen-units = 1
-panic = "abort"
+# `--release` is the desktop app's: built for speed. The page is built for size, which
+# tamale's build.rs asks for when it builds this crate for the browser.
 
 [profile.wasm-dev]
 inherits = "dev"

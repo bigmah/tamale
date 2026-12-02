@@ -598,7 +598,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
- "rand_core 0.6.4",
  "typenum",
 ]
 
@@ -2373,7 +2372,7 @@ dependencies = [
 [[package]]
 name = "pullspace-embed"
 version = "0.1.0"
-source = "git+https://github.com/bigmah/pullspace?rev=25ecd3b60dda6f6add7a441ec83e65ab90750419#25ecd3b60dda6f6add7a441ec83e65ab90750419"
+source = "git+https://github.com/bigmah/pullspace?rev=b24a7c8790102c66982959aeb62e35a97389f8ef#b24a7c8790102c66982959aeb62e35a97389f8ef"
 dependencies = [
  "serde",
 ]
@@ -2513,9 +2512,6 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
-dependencies = [
- "getrandom 0.2.17",
-]
 
 [[package]]
 name = "rand_core"
@@ -3451,7 +3447,6 @@ dependencies = [
 name = "tamale"
 version = "0.1.25"
 dependencies = [
- "aes-gcm",
  "anyhow",
  "axum",
  "base64 0.22.1",
@@ -3460,7 +3455,6 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "globset",
- "hkdf",
  "ignore",
  "libc",
  "openui",
@@ -3477,9 +3471,9 @@ dependencies = [
  "serde_json",
  "sha1_smol",
  "sha2",
- "snow",
  "syntect",
  "tamale-browser-protocol",
+ "tamale-core",
  "tamale-hub-protocol",
  "tokio",
  "tokio-tungstenite",
@@ -3497,6 +3491,21 @@ dependencies = [
  "postcard",
  "ratatui-core",
  "serde",
+]
+
+[[package]]
+name = "tamale-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "hkdf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "snow",
+ "tamale-hub-protocol",
 ]
 
 [[package]]

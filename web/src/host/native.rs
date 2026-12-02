@@ -1,0 +1,1001 @@
+//! The app's host when it's the desktop app: this machine. The app runs here, natively, and
+//! draws in a webview, so what a page does itself is done from outside: sockets, the clock,
+//! storage, the clipboard and downloads are this process's own, and the document is reached
+//! through `bridge.js`, a small script in the window that keeps the app told of what it
+//! would otherwise read there and does what it's asked.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use dioxus::desktop::AssetRequest;
+use dioxus::desktop::wry::RequestAsyncResponder;
+use dioxus::desktop::wry::http::Response;
+use dioxus::prelude::*;
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures_channel::oneshot;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+use super::{HostEvent, Key, KeyHandler, Place, SocketEvent};
+
+/// The script in the window (see the module's note).
+pub const BRIDGE: &str = include_str!("bridge.js");
+
+/// What the app last heard of its document.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+struct Seen {
+    focus: bool,
+    hidden: bool,
+    width: f64,
+    height: f64,
+    /// The boxes the app measures, by id: left, top, width, height.
+    boxes: HashMap<String, (f64, f64, f64, f64)>,
+    /// How far each scroller is from its end, by id.
+    gaps: HashMap<String, f64>,
+    /// The prompt's selection, in UTF-16 units.
+    selection: (usize, usize),
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Seen {
+            focus: true,
+            hidden: false,
+            width: 1280.0,
+            height: 860.0,
+            boxes: HashMap::new(),
+            gaps: HashMap::new(),
+            selection: (0, 0),
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    place: Place,
+    seen: Seen,
+    keys: Option<KeyHandler>,
+    events: Option<UnboundedSender<HostEvent>>,
+    /// Goes back to the app's list of sessions.
+    home: Option<Rc<dyn Fn()>>,
+    /// What `blob_url` handed out, by number.
+    blobs: HashMap<u64, (Rc<Vec<u8>>, String)>,
+    next_blob: u64,
+    /// What's remembered between runs, once read.
+    store: Option<Map<String, Value>>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+fn state<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Runs `script` in the window.
+fn run(script: String) {
+    let _ = document::eval(&script);
+}
+
+/// `text` as a JavaScript string.
+fn lit(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
+}
+
+// ---------------------------------------------------------------- the session
+
+/// The session to show next, set by the app's list before it's drawn.
+pub fn set_place(place: Place) {
+    state(|s| s.place = place);
+}
+
+pub fn place() -> Place {
+    state(|s| s.place.clone())
+}
+
+/// A page keeps the key it came with for its tab's reloads; this has none to forget.
+pub fn forget_key() {}
+
+/// What takes the app back to its list of sessions.
+pub fn set_home(home: Rc<dyn Fn()>) {
+    state(|s| s.home = Some(home));
+}
+
+/// In the desktop app.
+pub fn desktop() -> bool {
+    true
+}
+
+/// Back to the list of sessions.
+pub fn desktop_home() {
+    if let Some(home) = state(|s| s.home.clone()) {
+        home();
+    }
+}
+
+// ---------------------------------------------------------------- sockets
+
+/// A WebSocket. Its events come on the receiver `connect` returns, in order.
+pub struct Socket {
+    out: tokio::sync::mpsc::UnboundedSender<String>,
+    open: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Socket {
+    pub fn connect(url: &str) -> Result<(Socket, UnboundedReceiver<SocketEvent>), String> {
+        let (tx, rx) = unbounded();
+        let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let open = Arc::new(AtomicBool::new(false));
+        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+        // tamale only takes its own page's socket: one from the address the page is at.
+        // This is that page, drawn here instead.
+        let session = state(|s| (s.place.ws_url == url).then(|| s.place.base.clone()));
+        if let Some(origin) = session.and_then(|origin| origin.parse().ok()) {
+            request.headers_mut().insert("Origin", origin);
+        }
+        let is_open = open.clone();
+        let task = tokio::spawn(async move {
+            // A long session's history comes as one message.
+            let config = WebSocketConfig::default()
+                .max_message_size(Some(256 << 20))
+                .max_frame_size(Some(256 << 20));
+            let closed = |code: u16, reason: String| SocketEvent::Closed { code, reason };
+            let mut socket =
+                match tokio_tungstenite::connect_async_with_config(request, Some(config), false)
+                    .await
+                {
+                    Ok((socket, _)) => socket,
+                    Err(e) => {
+                        let _ = tx.unbounded_send(closed(1006, e.to_string()));
+                        return;
+                    }
+                };
+            is_open.store(true, Ordering::SeqCst);
+            let _ = tx.unbounded_send(SocketEvent::Open);
+            let end = loop {
+                tokio::select! {
+                    incoming = socket.next() => match incoming {
+                        Some(Ok(Message::Text(text))) => {
+                            let _ = tx.unbounded_send(SocketEvent::Text(text.to_string()));
+                        }
+                        Some(Ok(Message::Binary(bytes))) => {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            let _ = tx.unbounded_send(SocketEvent::Text(text));
+                        }
+                        Some(Ok(Message::Close(frame))) => {
+                            break frame.map_or_else(
+                                || closed(1005, String::new()),
+                                |f| closed(f.code.into(), f.reason.to_string()),
+                            );
+                        }
+                        Some(Ok(_)) => {}
+                        Some(Err(e)) => break closed(1006, e.to_string()),
+                        None => break closed(1006, String::new()),
+                    },
+                    message = outgoing.recv() => match message {
+                        Some(text) => {
+                            if let Err(e) = socket.send(Message::text(text)).await {
+                                break closed(1006, e.to_string());
+                            }
+                        }
+                        // The socket was dropped.
+                        None => {
+                            let _ = socket.close(None).await;
+                            return;
+                        }
+                    },
+                }
+            };
+            is_open.store(false, Ordering::SeqCst);
+            let _ = tx.unbounded_send(end);
+        });
+        Ok((Socket { out, open, task }, rx))
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
+
+    pub fn send(&self, text: &str) -> bool {
+        self.is_open() && self.out.send(text.to_string()).is_ok()
+    }
+
+    /// Closes it without a word to the receiver.
+    pub fn close(&self) {
+        self.open.store(false, Ordering::SeqCst);
+        self.task.abort();
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+// ---------------------------------------------------------------- time and storage
+
+pub fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+pub async fn sleep(ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
+/// The next frame, once it's painted. The app's changes are in the document by the time a
+/// task of its carries on, so one frame is enough.
+pub async fn next_frame() {
+    let _ = document::eval("return await window.tamale.nextFrame();").await;
+}
+
+/// tamale's own data directory: the app is part of it.
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|dir| dir.join("tamale"))
+}
+
+fn store_file() -> Option<PathBuf> {
+    Some(data_dir()?.join("app.json"))
+}
+
+/// What a page keeps per session (its storage is its address's) is kept per project here.
+fn store_key(key: &str) -> String {
+    match key {
+        "history" => format!("history:{}", state(|s| s.place.project.clone())),
+        key => key.to_string(),
+    }
+}
+
+fn with_store<T>(f: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
+    state(|s| {
+        let store = s.store.get_or_insert_with(|| {
+            store_file()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        });
+        f(store)
+    })
+}
+
+pub fn store_get(key: &str) -> Option<Value> {
+    let key = store_key(key);
+    with_store(|store| store.get(&key).cloned())
+}
+
+pub fn store_set(key: &str, value: &Value) {
+    let key = store_key(key);
+    let text = with_store(|store| {
+        store.insert(key, value.clone());
+        serde_json::to_string_pretty(store).unwrap_or_default()
+    });
+    if let Some(path) = store_file() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Written beside it and moved over it, so a crash can't leave half a file.
+        let draft = path.with_extension("json.new");
+        if std::fs::write(&draft, text).is_ok() {
+            let _ = std::fs::rename(&draft, &path);
+        }
+    }
+}
+
+/// A date without the time, as `Nov 27, 2026` (in UTC: it's for what's a month old or more).
+pub fn local_date(secs: f64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // Days since the epoch to a civil date (Howard Hinnant's algorithm).
+    let days = (secs / 86400.0).floor() as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{} {day}, {year}", MONTHS[(month - 1) as usize])
+}
+
+// ---------------------------------------------------------------- the document
+
+pub fn set_title(title: &str) {
+    dioxus::desktop::window().set_title(title);
+}
+
+pub fn body_class(name: &str, on: bool) {
+    run(format!("window.tamale.bodyClass({}, {on});", lit(name)));
+}
+
+pub fn theme_color(color: &str) {
+    run(format!("window.tamale.themeColor({});", lit(color)));
+}
+
+pub fn has_focus() -> bool {
+    state(|s| s.seen.focus)
+}
+
+pub fn page_hidden() -> bool {
+    state(|s| s.seen.hidden)
+}
+
+/// Whether the window matches a media query, of the kinds the app asks: a width, or what
+/// points at it (a mouse, here).
+pub fn matches(query: &str) -> bool {
+    let query = query.trim();
+    if let Some(px) = query
+        .strip_prefix("(max-width:")
+        .and_then(|rest| rest.trim().strip_suffix("px)"))
+        .and_then(|n| n.trim().parse::<f64>().ok())
+    {
+        return state(|s| s.seen.width) <= px;
+    }
+    query == "(pointer: fine)"
+}
+
+/// A phone or tablet: not this.
+pub fn touch() -> bool {
+    false
+}
+
+/// Phones resize the page around their keyboard; a window doesn't.
+pub fn fit_viewport() -> bool {
+    false
+}
+
+pub fn focus(id: &str) {
+    run(format!("window.tamale.focus({});", lit(id)));
+}
+
+pub fn blur(id: &str) {
+    run(format!("window.tamale.blur({});", lit(id)));
+}
+
+/// Sets (or with `None` removes) a style property of the element with `id`.
+pub fn set_style(id: &str, property: &str, value: Option<&str>) {
+    let value = value.map_or_else(|| "null".to_string(), lit);
+    run(format!(
+        "window.tamale.setStyle({}, {}, {value});",
+        lit(id),
+        lit(property)
+    ));
+}
+
+/// Takes the focus from whatever has it.
+pub fn blur_active() {
+    run("window.tamale.blurActive();".into());
+}
+
+/// Scrolls the first match for `selector` to the top of its scroller, smoothly.
+pub fn scroll_selector_into_view(selector: &str) {
+    run(format!(
+        "window.tamale.scrollSelectorIntoView({});",
+        lit(selector)
+    ));
+}
+
+/// Focuses pullspace, so keys go to it.
+pub fn focus_code() {
+    run("window.tamale.focusCode();".into());
+}
+
+pub fn near_bottom(id: &str, within: f64) -> bool {
+    state(|s| s.seen.gaps.get(id).is_none_or(|gap| *gap < within))
+}
+
+pub fn scroll_to_bottom(id: &str, smooth: bool) {
+    run(format!(
+        "window.tamale.scrollToBottom({}, {smooth});",
+        lit(id)
+    ));
+}
+
+/// Scrolls the element with `id` into view: `start` puts it at the top, else as little as
+/// will do.
+pub fn scroll_into_view(id: &str, start: bool) {
+    run(format!(
+        "window.tamale.scrollIntoView({}, {start});",
+        lit(id)
+    ));
+}
+
+/// The element's box: left, top, width, height.
+pub fn rect(id: &str) -> Option<(f64, f64, f64, f64)> {
+    state(|s| s.seen.boxes.get(id).copied())
+}
+
+/// Grows the prompt with what's typed, up to 40% of the window.
+pub fn autosize(id: &str) {
+    run(format!("window.tamale.autosize({});", lit(id)));
+}
+
+/// Where the prompt's selection starts and ends, in UTF-16 units.
+pub fn selection(_id: &str) -> (usize, usize) {
+    state(|s| s.seen.selection)
+}
+
+/// Puts the caret at the end of the prompt (or `at`, in UTF-16 units), and the end in view.
+pub fn set_caret(id: &str, at: Option<usize>) {
+    let at = at.map_or_else(|| "null".to_string(), |at| at.to_string());
+    run(format!("window.tamale.setCaret({}, {at});", lit(id)));
+}
+
+/// Sets the text field's value directly, for when it must change before the next render.
+pub fn set_value(id: &str, value: &str) {
+    run(format!(
+        "window.tamale.setValue({}, {});",
+        lit(id),
+        lit(value)
+    ));
+}
+
+/// Resolves once the element with `id` comes within 600px of the screen.
+pub async fn visible(id: &str) {
+    let _ = document::eval(&format!("return await window.tamale.visible({});", lit(id))).await;
+}
+
+/// A window has no Back button; `Esc` closes its overlays.
+pub fn sync_history(_layers: usize) {}
+
+/// Only a page in a hub's frame has someone to tell.
+pub fn shown() {}
+
+// ---------------------------------------------------------------- the machine
+
+/// The programs that take text for the clipboard, in the order to try them.
+fn clipboard_commands() -> Vec<(&'static str, &'static [&'static str])> {
+    if cfg!(target_os = "macos") {
+        vec![("pbcopy", &[])]
+    } else if cfg!(windows) {
+        vec![("clip", &[])]
+    } else {
+        vec![
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ]
+    }
+}
+
+pub async fn copy_text(text: &str) -> bool {
+    use tokio::io::AsyncWriteExt;
+    for (program, args) in clipboard_commands() {
+        let child = tokio::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn();
+        let Ok(mut child) = child else { continue };
+        let Some(mut stdin) = child.stdin.take() else {
+            continue;
+        };
+        let copied = async {
+            stdin.write_all(text.as_bytes()).await.ok()?;
+            drop(stdin);
+            child.wait().await.ok().filter(|status| status.success())
+        };
+        let done = tokio::time::timeout(std::time::Duration::from_secs(3), copied).await;
+        if matches!(done, Ok(Some(_))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Opens `url` in the system's browser.
+pub fn open_outside(url: &str) -> bool {
+    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
+        ("open", vec![url])
+    } else if cfg!(windows) {
+        ("cmd", vec!["/c", "start", "", url])
+    } else {
+        ("xdg-open", vec![url])
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
+/// A tab is the browser's: an artifact's own page opens there.
+pub fn open_tab(url: &str) -> bool {
+    (url.starts_with("http://") || url.starts_with("https://")) && open_outside(url)
+}
+
+/// An address the window can load `bytes` from (see [`serve`]).
+pub fn blob_url(bytes: &[u8], mime: &str) -> Option<String> {
+    let id = state(|s| {
+        s.next_blob += 1;
+        s.blobs
+            .insert(s.next_blob, (Rc::new(bytes.to_vec()), mime.to_string()));
+        s.next_blob
+    });
+    Some(format!("/tamale/blob/{id}"))
+}
+
+fn downloads() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(home).join("Downloads"))
+}
+
+/// A free name for `file` in `dir`.
+fn free_path(dir: &std::path::Path, file: &str) -> PathBuf {
+    let (stem, ext) = file.rsplit_once('.').unwrap_or((file, ""));
+    let mut path = dir.join(file);
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(if ext.is_empty() {
+            format!("{stem} ({n})")
+        } else {
+            format!("{stem} ({n}).{ext}")
+        });
+        n += 1;
+    }
+    path
+}
+
+/// Saves what's at `url` (one `blob_url` gave) as `name` in the Downloads folder.
+pub fn save_url(url: &str, name: &str) {
+    let found = url
+        .strip_prefix("/tamale/blob/")
+        .and_then(|id| id.parse::<u64>().ok())
+        .and_then(|id| state(|s| s.blobs.get(&id).cloned()));
+    if let Some((bytes, mime)) = found {
+        download(name, &bytes, &mime);
+    }
+}
+
+/// Saves `bytes` as `name` in the Downloads folder, and says so.
+pub fn download(name: &str, bytes: &[u8], _mime: &str) {
+    // Only a file's name: what it's called comes from an artifact's title.
+    let name: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '\0') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let saved = downloads().and_then(|dir| {
+        let path = free_path(&dir, &name);
+        std::fs::write(&path, bytes).ok()?;
+        Some(path)
+    });
+    let note = match saved {
+        Some(path) => format!(
+            "Saved `{}` in Downloads.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        None => "Couldn't save it in Downloads.".to_string(),
+    };
+    if let Some(events) = state(|s| s.events.clone()) {
+        let _ = events.unbounded_send(HostEvent::Notice(note));
+    }
+}
+
+// ---------------------------------------------------------------- events
+
+/// Takes keys and the window's events for the session on screen: keys go to `keys` as
+/// they're pressed, everything else to `events`.
+pub fn install(keys: KeyHandler, events: UnboundedSender<HostEvent>, _prompt: &'static str) {
+    state(|s| {
+        s.keys = Some(keys);
+        s.events = Some(events);
+    });
+    run("window.tamale.refresh();".into());
+}
+
+/// The session has left the screen: its keys, its events and what it loaded go with it.
+pub fn uninstall() {
+    state(|s| {
+        s.keys = None;
+        s.events = None;
+        s.blobs.clear();
+    });
+    for class in ["chef", "artifact-open"] {
+        body_class(class, false);
+    }
+    theme_color("#1e2026");
+}
+
+/// Answers the window: what `bridge.js` tells the app, and the bytes of what `blob_url`
+/// handed out. The app registers it as the handler of everything under `/tamale/`.
+pub fn serve(request: AssetRequest, responder: RequestAsyncResponder) {
+    let path = request.uri().path().trim_start_matches("/tamale/");
+    if let Some(id) = path.strip_prefix("blob/") {
+        return responder.respond(blob(id, request.headers().get("range")));
+    }
+    let told: Option<Value> = request
+        .headers()
+        .get("tamale-data")
+        .and_then(|data| STANDARD.decode(data.as_bytes()).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let answer = match (path, told) {
+        ("snapshot", Some(told)) => {
+            if let Ok(seen) = serde_json::from_value::<Seen>(told) {
+                state(|s| s.seen = seen);
+            }
+            json!({})
+        }
+        ("key", Some(told)) => {
+            // Not held while it runs: what it does asks the host things too.
+            let keys = state(|s| s.keys.clone());
+            let handled = match (keys, serde_json::from_value::<Key>(told)) {
+                (Some(keys), Ok(key)) => keys(&key),
+                _ => false,
+            };
+            json!({ "handled": handled })
+        }
+        ("event", Some(told)) => {
+            let event = match told["t"].as_str().unwrap_or_default() {
+                "focus" => Some(HostEvent::Focus),
+                "wake" => Some(HostEvent::Wake),
+                "media" => Some(HostEvent::Media),
+                "path" => Some(HostEvent::OpenPath {
+                    path: told["path"].as_str().unwrap_or_default().to_string(),
+                    diff: false,
+                }),
+                _ => None,
+            };
+            if let (Some(event), Some(events)) = (event, state(|s| s.events.clone())) {
+                let _ = events.unbounded_send(event);
+            }
+            json!({})
+        }
+        _ => json!({}),
+    };
+    let response = Response::builder()
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .body(answer.to_string().into_bytes())
+        .expect("a response");
+    responder.respond(response);
+}
+
+/// The bytes behind a `blob_url`, or the part of them `range` asks for: a video is read in
+/// pieces.
+fn blob(id: &str, range: Option<&dioxus::desktop::wry::http::HeaderValue>) -> Response<Vec<u8>> {
+    let found = id
+        .parse::<u64>()
+        .ok()
+        .and_then(|id| state(|s| s.blobs.get(&id).cloned()));
+    let Some((bytes, mime)) = found else {
+        return Response::builder()
+            .status(404)
+            .body(Vec::new())
+            .expect("a response");
+    };
+    let len = bytes.len();
+    let asked = range
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("bytes="))
+        .and_then(|span| span.split_once('-'))
+        .and_then(|(from, to)| {
+            let last = len.checked_sub(1)?;
+            match (
+                from.trim().parse::<usize>().ok(),
+                to.trim().parse::<usize>().ok(),
+            ) {
+                (Some(from), to) if from <= last => Some((from, to.unwrap_or(last).min(last))),
+                // `-n`: the last n bytes.
+                (None, Some(n)) if n > 0 => Some((len.saturating_sub(n), last)),
+                _ => None,
+            }
+        })
+        .filter(|(from, to)| from <= to);
+    let builder = Response::builder()
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes");
+    match asked {
+        Some((from, to)) => builder
+            .status(206)
+            .header("Content-Range", format!("bytes {from}-{to}/{len}"))
+            .body(bytes[from..=to].to_vec()),
+        None => builder.body(bytes.to_vec()),
+    }
+    .expect("a response")
+}
+
+// ---------------------------------------------------------------- fetch
+
+/// GETs `url` with `headers`, and reads the answer as JSON: its status and body.
+pub async fn fetch_json(url: &str, headers: &[(&str, &str)]) -> Result<(u16, Value), String> {
+    let mut request = reqwest::Client::new()
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30));
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    // On tokio's own threads: its I/O belongs there.
+    let done = tokio::spawn(async move {
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let body = response.text().await.unwrap_or_default();
+        Ok::<_, reqwest::Error>((status, body))
+    })
+    .await;
+    match done {
+        Ok(Ok((status, body))) => Ok((status, serde_json::from_str(&body).unwrap_or(Value::Null))),
+        _ => Err("Couldn't reach Gemini. Check the network.".into()),
+    }
+}
+
+/// Why a conversation can't start without audio.
+pub const NO_AUDIO: &str = "The app can't play audio here.";
+
+/// Why there's no microphone outside the app's bundle.
+const UNBUNDLED: &str = "The app has no microphone here: run it from its bundle (web/bundle-desktop.sh), which may ask for one. Type instead.";
+
+/// Whether the app runs from a macOS app bundle, whose Info.plist can say what it wants the
+/// microphone for. A bare executable that touches the microphone is stopped by macOS.
+fn bundled() -> bool {
+    !cfg!(target_os = "macos")
+        || std::env::current_exe()
+            .is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+// ---------------------------------------------------------------- audio
+
+/// What the window is asked to do with its audio (see `bridge.js`).
+const AUDIO: &str = r#"
+const audio = window.tamale.audio((message) => dioxus.send(message));
+while (audio) {
+    const m = await dioxus.recv();
+    if (m.t === "mic") audio.mic();
+    else if (m.t === "play") audio.play(m.data, m.rate);
+    else if (m.t === "interrupt") audio.interrupt();
+    else if (m.t === "close") { audio.close(); break; }
+}
+"#;
+
+/// What takes the microphone's samples: a block of them, and the rate they were sampled at.
+type Samples = Box<dyn Fn(Vec<f32>, f64)>;
+
+/// The microphone and the speaker, for the voice conversation: the microphone's samples
+/// as they come, and 16-bit PCM played back to back. They're the window's, as a page's are.
+pub struct Audio {
+    window: document::Eval,
+    samples: RefCell<Option<Samples>>,
+    mic: RefCell<Option<oneshot::Sender<Result<(), String>>>>,
+    ended: RefCell<Option<Rc<dyn Fn()>>>,
+    rate: Cell<f64>,
+    playing: Cell<bool>,
+    closed: Cell<bool>,
+}
+
+impl Audio {
+    pub fn new() -> Option<Rc<Audio>> {
+        // In the session's scope, not the button's that was clicked: it outlives that.
+        let runtime = dioxus::core::Runtime::current();
+        let window = runtime.in_scope(crate::app::session_scope(), || document::eval(AUDIO));
+        let audio = Rc::new(Audio {
+            window,
+            samples: RefCell::new(None),
+            mic: RefCell::new(None),
+            ended: RefCell::new(None),
+            rate: Cell::new(48000.0),
+            playing: Cell::new(false),
+            closed: Cell::new(false),
+        });
+        let heard = Rc::downgrade(&audio);
+        let mut window = window;
+        crate::app::spawn_session(async move {
+            while let Ok(message) = window.recv::<Value>().await {
+                let Some(audio) = Weak::upgrade(&heard) else {
+                    return;
+                };
+                audio.heard(&message);
+            }
+        });
+        Some(audio)
+    }
+
+    fn heard(&self, message: &Value) {
+        match message["t"].as_str().unwrap_or_default() {
+            "rate" => {
+                if let Some(rate) = message["rate"].as_f64() {
+                    self.rate.set(rate);
+                }
+            }
+            "none" => {
+                if let Some(mic) = self.mic.borrow_mut().take() {
+                    let _ = mic.send(Err(NO_AUDIO.into()));
+                }
+            }
+            "mic" => {
+                let started = match message["error"].as_str() {
+                    None => Ok(()),
+                    Some("unavailable") => Err(UNBUNDLED.to_string()),
+                    Some("denied") => Err(
+                        "The microphone isn't allowed; allow it for tamale in System Settings, or type instead."
+                            .to_string(),
+                    ),
+                    Some(why) => Err(format!("No microphone ({why}). Type instead.")),
+                };
+                if let Some(mic) = self.mic.borrow_mut().take() {
+                    let _ = mic.send(started);
+                }
+            }
+            "samples" => {
+                let Some(bytes) = message["data"]
+                    .as_str()
+                    .and_then(|data| STANDARD.decode(data).ok())
+                else {
+                    return;
+                };
+                let samples: Vec<f32> = bytes
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .collect();
+                if let Some(take) = self.samples.borrow().as_ref() {
+                    take(samples, self.rate.get());
+                }
+            }
+            "ended" => {
+                self.playing.set(false);
+                let ended = self.ended.borrow().clone();
+                if let Some(ended) = ended {
+                    ended();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ask(&self, message: Value) -> bool {
+        !self.closed.get() && self.window.send(message).is_ok()
+    }
+
+    /// Starts the microphone: `samples` gets each block of it and the rate it was sampled
+    /// at. An error says why there's none, in words for the user.
+    pub async fn start_mic(self: &Rc<Self>, samples: Samples) -> Result<(), String> {
+        if !bundled() {
+            return Err(UNBUNDLED.into());
+        }
+        let (tx, rx) = oneshot::channel();
+        *self.samples.borrow_mut() = Some(samples);
+        *self.mic.borrow_mut() = Some(tx);
+        if !self.ask(json!({ "t": "mic" })) {
+            return Err(NO_AUDIO.into());
+        }
+        rx.await.unwrap_or_else(|_| Err(NO_AUDIO.into()))
+    }
+
+    /// Plays 16-bit little-endian PCM at `rate` after what's already queued. `ended` runs
+    /// when the last queued piece has played.
+    pub fn play(self: &Rc<Self>, pcm: &[u8], rate: f32, ended: Rc<dyn Fn()>) -> bool {
+        if pcm.len() < 2 {
+            return false;
+        }
+        *self.ended.borrow_mut() = Some(ended);
+        let asked = self.ask(json!({ "t": "play", "data": STANDARD.encode(pcm), "rate": rate }));
+        if asked {
+            self.playing.set(true);
+        }
+        asked
+    }
+
+    pub fn playing(&self) -> bool {
+        self.playing.get()
+    }
+
+    /// Whatever was playing stops now.
+    pub fn interrupt(&self) {
+        self.playing.set(false);
+        self.ask(json!({ "t": "interrupt" }));
+    }
+
+    pub fn close(&self) {
+        self.playing.set(false);
+        self.ask(json!({ "t": "close" }));
+        self.closed.set(true);
+        self.samples.borrow_mut().take();
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        if !self.closed.get() {
+            self.close();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_queries_are_answered_from_the_window() {
+        state(|s| s.seen.width = 900.0);
+        assert!(matches("(max-width: 980px)"));
+        assert!(!matches("(max-width: 760px)"));
+        assert!(matches("(pointer: fine)"));
+        assert!(!matches("(hover: none) and (pointer: coarse)"));
+        assert!(!touch());
+    }
+
+    #[test]
+    fn dates_are_civil_dates() {
+        assert_eq!(local_date(0.0), "Jan 1, 1970");
+        assert_eq!(local_date(951_782_400.0), "Feb 29, 2000");
+        assert_eq!(local_date(1_795_737_600.0), "Nov 27, 2026");
+        assert_eq!(local_date(1_798_761_599.0), "Dec 31, 2026");
+    }
+
+    #[test]
+    fn a_blob_is_served_whole_or_in_the_part_asked_for() {
+        use dioxus::desktop::wry::http::HeaderValue;
+        let url = blob_url(b"0123456789", "video/mp4").unwrap();
+        let id = url.trim_start_matches("/tamale/blob/");
+        let whole = blob(id, None);
+        assert_eq!(
+            (whole.status().as_u16(), whole.body().as_slice()),
+            (200, &b"0123456789"[..])
+        );
+        let part = |range: &'static str| blob(id, Some(&HeaderValue::from_static(range)));
+        let middle = part("bytes=2-5");
+        assert_eq!(
+            (middle.status().as_u16(), middle.body().as_slice()),
+            (206, &b"2345"[..])
+        );
+        assert_eq!(middle.headers()["content-range"], "bytes 2-5/10");
+        assert_eq!(part("bytes=7-").body().as_slice(), b"789");
+        assert_eq!(part("bytes=-3").body().as_slice(), b"789");
+        assert_eq!(part("bytes=4-400").body().as_slice(), b"456789");
+        // A range past the end isn't one: the whole of it.
+        assert_eq!(part("bytes=40-50").status().as_u16(), 200);
+        assert_eq!(blob("nope", None).status().as_u16(), 404);
+        uninstall_state();
+        assert_eq!(blob(id, None).status().as_u16(), 404);
+    }
+
+    /// What `uninstall` does to the state, without the window it also tidies.
+    fn uninstall_state() {
+        state(|s| s.blobs.clear());
+    }
+
+    #[test]
+    fn downloads_get_a_free_name() {
+        let dir = std::env::temp_dir().join(format!("tamale-app-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_path(&dir, "a.openui"), dir.join("a.openui"));
+        std::fs::write(dir.join("a.openui"), "").unwrap();
+        assert_eq!(free_path(&dir, "a.openui"), dir.join("a (1).openui"));
+        std::fs::write(dir.join("notes"), "").unwrap();
+        assert_eq!(free_path(&dir, "notes"), dir.join("notes (1)"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

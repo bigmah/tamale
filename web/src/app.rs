@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use futures_channel::oneshot;
 use serde_json::{Value, json};
@@ -13,6 +12,31 @@ use crate::host::{self, Place};
 use crate::html;
 use crate::voice::Voice;
 use crate::wire::{self, Approval, Entry, Kitchen, Model, Questions, SavedSession, Status};
+
+thread_local! {
+    /// The scope the session on screen lives in (see [`spawn_session`]), and which session
+    /// that is, counting from the first.
+    static SESSION: std::cell::Cell<Option<(ScopeId, u64)>> = const { std::cell::Cell::new(None) };
+    static SESSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The scope of the session on screen, for what has to outlive the component that made it.
+pub fn session_scope() -> ScopeId {
+    SESSION.get().map_or(ScopeId::ROOT, |(scope, _)| scope)
+}
+
+/// Runs `task` for as long as the session is on screen, whichever component started it: a
+/// dialog that closes doesn't take its timers with it, and a session that's left takes all
+/// of its own. In the page that's for good; the desktop app goes from one session to
+/// another in the same window. With no session on screen there's nothing for it to do.
+pub fn spawn_session(task: impl Future<Output = ()> + 'static) {
+    if let Some((scope, _)) = SESSION.get() {
+        // Spawned as that scope's own, which is what ends it with the scope.
+        dioxus::core::Runtime::current().in_scope(scope, || {
+            spawn(task);
+        });
+    }
+}
 
 /// The prompt's element id.
 pub const PROMPT: &str = "input";
@@ -228,8 +252,8 @@ pub struct ConnState {
     pub socket: Option<Rc<host::Socket>>,
     /// Counts connections, so a late event from an old one is known for what it is.
     pub generation: u64,
-    pub handshake: Option<crate::e2e::Handshake>,
-    pub channel: Option<crate::e2e::Channel>,
+    pub handshake: Option<tamale_core::e2e::Handshake>,
+    pub channel: Option<tamale_core::e2e::Channel>,
     pub retry: u32,
     /// The next attempt, while one is waiting: its number, to cancel it by.
     pub retry_due: Option<u64>,
@@ -277,6 +301,8 @@ pub struct Mem {
 /// Everything the page knows about the session. It's `Copy`: every handle is a signal.
 #[derive(Clone, Copy)]
 pub struct App {
+    /// Which session this is, of those the window has shown (see [`App::on_screen`]).
+    session: u64,
     pub place: CopyValue<Place>,
     pub conn: CopyValue<ConnState>,
     pub mem: CopyValue<Mem>,
@@ -338,7 +364,12 @@ pub enum Seam {
 }
 
 impl App {
+    /// The session's state, owned by the component that calls this: what it starts, and
+    /// every signal here, goes when that component does.
     pub fn new() -> App {
+        let session = SESSIONS.get() + 1;
+        SESSIONS.set(session);
+        SESSION.set(Some((dioxus::core::current_scope_id(), session)));
         let place = host::place();
         let mut mem = Mem::default();
         mem.history = host::store_get("history")
@@ -351,6 +382,7 @@ impl App {
         mem.review_last = Some(if review_full { View::Code } else { View::Split });
         let share = |key| host::store_get(key).and_then(|v| v.as_f64());
         App {
+            session,
             place: CopyValue::new(place),
             conn: CopyValue::new(ConnState::default()),
             mem: CopyValue::new(mem),
@@ -401,6 +433,25 @@ impl App {
         }
     }
 
+    /// The session is leaving the screen (in the desktop app, for its list of sessions):
+    /// nothing of it is to run after this.
+    pub fn leave(mut self) {
+        self.voice.close();
+        self.conn.write().locked = true;
+        if self.on_screen() {
+            SESSION.set(None);
+        }
+    }
+
+    /// Whether this is still the session on screen. What outlives a session's own tasks
+    /// and holds this (pullspace keeps reading for a while after its view has gone) asks
+    /// before touching anything here: once the session has left, its state is gone.
+    pub fn on_screen(&self) -> bool {
+        SESSION
+            .get()
+            .is_some_and(|(_, session)| session == self.session)
+    }
+
     pub fn e2e(&self) -> bool {
         self.place.read().e2e.is_some()
     }
@@ -423,7 +474,7 @@ impl App {
             mem.toast
         };
         self.toast.set(Some(text.into()));
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(ms).await;
             if self.mem.read().toast == generation {
                 self.toast.set(None);
@@ -432,7 +483,7 @@ impl App {
     }
 
     pub fn copy(mut self, text: String, what: &'static str) {
-        spawn_forever(async move {
+        spawn_session(async move {
             if host::copy_text(&text).await {
                 self.toast(what, 1800);
             } else {
@@ -554,14 +605,14 @@ impl App {
         if !stick {
             return;
         }
-        spawn_forever(async move {
+        spawn_session(async move {
             host::next_frame().await;
             host::scroll_to_bottom(SCROLLER, false);
         });
     }
 
     pub fn scroll_to_bottom(mut self, smooth: bool) {
-        spawn_forever(async move {
+        spawn_session(async move {
             host::next_frame().await;
             host::scroll_to_bottom(SCROLLER, smooth);
         });
@@ -955,7 +1006,7 @@ impl App {
             mem.refresh += 1;
             mem.refresh
         };
-        spawn_forever(async move {
+        spawn_session(async move {
             host::sleep(400).await;
             if self.mem.read().refresh == generation {
                 self.ask_changes();
@@ -1046,7 +1097,7 @@ impl App {
     /// done, so closing one overlay and opening another reuses the entry rather than racing
     /// Back (which is asynchronous) against a push.
     fn sync_history(mut self) {
-        spawn_forever(async move {
+        spawn_session(async move {
             let n = self.mem.read().layers.len();
             host::sync_history(n);
         });
@@ -1085,6 +1136,15 @@ impl App {
         self.full.set(None);
         host::body_class("artifact-open", false);
         self.drop_layer(Layer::FullArtifact);
+    }
+
+    /// Whether the artifact at `url` is in the conversation on screen.
+    pub fn artifact_in_chat(&self, url: &str) -> bool {
+        let marked = format!("data-src=\"{url}\"");
+        self.entries
+            .peek()
+            .iter()
+            .any(|item| matches!(&*item.0, Entry::Assistant { html, .. } if html.contains(&marked)))
     }
 
     /// Whether an artifact can be opened at its own URL: not through a hub on an encrypted
@@ -1147,7 +1207,7 @@ impl App {
 
     /// Saves the artifact's document, as written.
     pub fn save_artifact(self, url: String, title: String) {
-        spawn_forever(async move {
+        spawn_session(async move {
             let source = self.artifact_source(url).await;
             host::download(
                 &format!("{}.openui", html::slug(&title)),
@@ -1176,7 +1236,7 @@ impl App {
         let data = m
             .get("data")
             .and_then(Value::as_str)
-            .and_then(crate::e2e::decode)
+            .and_then(tamale_core::e2e::decode)
             .unwrap_or_default();
         let url = host::blob_url(&data, &mime).ok_or("Couldn't play the video here.")?;
         self.mem
@@ -1202,7 +1262,7 @@ impl App {
         }
         self.request("artifacts", json!({}), "artifacts");
         if !self.media.peek().touch {
-            spawn_forever(async move {
+            spawn_session(async move {
                 host::next_frame().await;
                 host::focus("art-find");
             });
@@ -1390,7 +1450,7 @@ impl App {
         // After whatever opened it is done: sending `/model` from the prompt clears and
         // focuses it.
         if !self.media.peek().touch {
-            spawn_forever(async move {
+            spawn_session(async move {
                 host::next_frame().await;
                 if self.picker.peek().open {
                     host::focus("model-find");
@@ -1435,7 +1495,7 @@ impl App {
     }
 
     fn scroll_model_into_view(mut self) {
-        spawn_forever(async move {
+        spawn_session(async move {
             host::next_frame().await;
             let at = self.picker.peek().at;
             host::scroll_into_view(&format!("model-{at}"), false);
@@ -1449,7 +1509,7 @@ impl App {
             return;
         }
         self.ending.write().open = true;
-        spawn_forever(async move {
+        spawn_session(async move {
             host::next_frame().await;
             host::focus("end-go");
         });

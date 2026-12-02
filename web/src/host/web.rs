@@ -16,7 +16,7 @@ use web_sys::{
 };
 
 use super::{HostEvent, Key, KeyHandler, Place, SocketEvent};
-use crate::e2e;
+use tamale_core::e2e;
 
 fn window() -> Window {
     web_sys::window().expect("a window")
@@ -93,6 +93,7 @@ pub fn place() -> Place {
                 && !hostname.chars().all(|c| c.is_ascii_digit() || c == '.')
         }),
         e2e,
+        project: String::new(),
     }
 }
 
@@ -352,11 +353,6 @@ pub fn blur_active() {
     }
 }
 
-/// Whether something matches `selector`.
-pub fn exists(selector: &str) -> bool {
-    document().query_selector(selector).ok().flatten().is_some()
-}
-
 /// Scrolls the first match for `selector` to the top of its scroller, smoothly.
 pub fn scroll_selector_into_view(selector: &str) {
     if let Ok(Some(e)) = document().query_selector(selector) {
@@ -485,22 +481,14 @@ pub async fn copy_text(text: &str) -> bool {
         .is_ok()
 }
 
-/// In the desktop app (`shell.rs`), which says so before the page starts.
+/// The desktop app is this same code built for the machine, with a host of its own
+/// (`native`): a page is never in it.
 pub fn desktop() -> bool {
-    Reflect::get(&window(), &"tamaleDesktop".into()).is_ok_and(|v| v.is_truthy())
+    false
 }
 
-/// Takes the desktop app back to its list of sessions.
-pub fn desktop_home() {
-    let ipc = Reflect::get(&window(), &"ipc".into()).ok();
-    let post = ipc
-        .as_ref()
-        .and_then(|ipc| Reflect::get(ipc, &"postMessage".into()).ok())
-        .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
-    if let (Some(ipc), Some(post)) = (ipc, post) {
-        let _ = post.call1(&ipc, &r#"{"do":"home"}"#.into());
-    }
-}
+/// Only the desktop app has a list of sessions to go back to.
+pub fn desktop_home() {}
 
 pub fn open_tab(url: &str) -> bool {
     window()
@@ -518,18 +506,23 @@ pub fn blob_url(bytes: &[u8], mime: &str) -> Option<String> {
     web_sys::Url::create_object_url_with_blob(&blob).ok()
 }
 
-/// Has the browser save `bytes` as `name`.
-pub fn download(name: &str, bytes: &[u8], mime: &str) {
-    let Some(url) = blob_url(bytes, mime) else {
-        return;
-    };
+/// Has the browser save what's at `url` (one `blob_url` gave) as `name`.
+pub fn save_url(url: &str, name: &str) {
     if let Ok(link) = document().create_element("a") {
-        let _ = link.set_attribute("href", &url);
+        let _ = link.set_attribute("href", url);
         let _ = link.set_attribute("download", name);
         if let Ok(link) = link.dyn_into::<HtmlElement>() {
             link.click();
         }
     }
+}
+
+/// Has the browser save `bytes` as `name`.
+pub fn download(name: &str, bytes: &[u8], mime: &str) {
+    let Some(url) = blob_url(bytes, mime) else {
+        return;
+    };
+    save_url(&url, name);
     let revoke = Closure::once(move || {
         let _ = web_sys::Url::revoke_object_url(&url);
     });
@@ -885,6 +878,9 @@ pub fn install(keys: KeyHandler, events: UnboundedSender<HostEvent>, prompt: &'s
     }
 }
 
+/// The page's listeners stay for its whole life, which is the session's.
+pub fn uninstall() {}
+
 /// What a message from the hub's page means, if it's one the app listens to.
 fn frame_message(ev: &MessageEvent) -> Option<HostEvent> {
     let data = ev.data();
@@ -980,15 +976,11 @@ mod audio {
             }))
         }
 
-        pub fn sample_rate(&self) -> f64 {
-            f64::from(self.ctx.sample_rate())
-        }
-
-        /// Starts the microphone: `samples` gets each block of it. An error says why there's
-        /// none, in words for the user.
+        /// Starts the microphone: `samples` gets each block of it and the rate it was
+        /// sampled at. An error says why there's none, in words for the user.
         pub async fn start_mic(
             self: &Rc<Self>,
-            samples: Box<dyn Fn(Vec<f32>)>,
+            samples: Box<dyn Fn(Vec<f32>, f64)>,
         ) -> Result<(), String> {
             let navigator = window().navigator();
             let devices = get(&navigator, "mediaDevices");
@@ -1037,12 +1029,13 @@ mod audio {
             let _ = source.connect_with_audio_node(&proc);
             let _ = proc.connect_with_audio_node(&silent);
             let _ = silent.connect_with_audio_node(&self.ctx.destination());
+            let rate = f64::from(self.ctx.sample_rate());
             let f = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
                 let ev: web_sys::AudioProcessingEvent = ev.unchecked_into();
                 if let Ok(buffer) = ev.input_buffer()
                     && let Ok(data) = buffer.get_channel_data(0)
                 {
-                    samples(data);
+                    samples(data, rate);
                 }
             });
             proc.set_onaudioprocess(Some(f.as_ref().unchecked_ref()));
