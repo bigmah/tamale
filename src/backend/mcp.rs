@@ -59,6 +59,8 @@ pub struct Tools {
     pub tx: mpsc::UnboundedSender<AgentEvent>,
     /// Whether it's a tamale chef's run, which lists the chef's tools.
     pub chef: bool,
+    /// Whether it's a worker's run, which leaves out questions and workers.
+    pub worker: bool,
     /// Optional queue where each completed tool call's output is recorded.
     pub results: Option<ToolResults>,
     /// The CLI's own MCP servers it may use this run (`backend.mcp`); calls to their tools
@@ -295,7 +297,7 @@ fn respond(id: Value, method: &str, params: &Value, tools: &Tools) -> Value {
         }),
         "ping" => json!({}),
         "tools/list" => {
-            let mut list: Vec<Value> = crate::tools::definitions_for(tools.chef)
+            let mut list: Vec<Value> = crate::tools::definitions_for(tools.chef, tools.worker)
                 .into_iter()
                 .map(|d| {
                     json!({

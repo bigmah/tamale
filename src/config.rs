@@ -271,6 +271,7 @@ impl Settings {
             limits: self.agent,
             web_ui: false,
             chef: false,
+            worker: false,
         }
     }
 }

@@ -99,6 +99,9 @@ The agent:
 - `src/permissions.rs` – permission modes and allow/deny rule matching
 - `src/checkpoint.rs` – file snapshots for `/undo` and `/rewind`
 - `src/diff.rs` – running and parsing `git diff` for the diff viewer
+- `src/worker.rs`, `src/app/worker.rs` – workers: the `worker` tool (a worktree and a
+  background session for a spec, waited on), and a worker session's side (its prompt and the
+  summary it hands back)
 - `src/chef.rs`, `src/chef/hub.rs`, `src/app/chef.rs` – the tamale chef: its tools and prompt,
   reaching sessions through the hub, its kitchen panel and every session's side of a side
   question

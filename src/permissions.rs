@@ -276,8 +276,9 @@ impl Policy {
         if self.allowed_by_rules(tool, &subject) {
             return Decision::Allow;
         }
-        // A chef's message makes another session act, which is asked about like a command.
-        let acts = tool == "bash" || tool == crate::chef::MESSAGE;
+        // A chef's message makes another session act, and a worker is a session that acts,
+        // so both are asked about like a command.
+        let acts = tool == "bash" || tool == crate::chef::MESSAGE || tool == crate::worker::TOOL;
         let needs_approval = match self.mode {
             Mode::Auto | Mode::ReadOnly => false,
             Mode::AcceptEdits => acts,

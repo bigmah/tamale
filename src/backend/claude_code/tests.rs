@@ -233,6 +233,7 @@ async fn bridge_serves_tamale_tools_over_mcp() {
         },
         tx,
         chef: false,
+        worker: false,
         results: None,
         external: Vec::new(),
     })
@@ -345,6 +346,7 @@ async fn bridge_refuses_calls_without_a_turn() {
         workspace: Workspace::current().unwrap(),
         tx,
         chef: false,
+        worker: false,
         results: None,
         external: Vec::new(),
     })
@@ -585,6 +587,7 @@ async fn the_bridge_approves_listed_servers_by_the_rules_and_the_user() {
         workspace: Workspace::current().unwrap(),
         tx,
         chef: false,
+        worker: false,
         results: None,
         external: vec!["slack".into()],
     })
@@ -649,6 +652,7 @@ async fn without_listed_servers_there_is_no_approve_tool() {
         workspace: Workspace::current().unwrap(),
         tx,
         chef: false,
+        worker: false,
         results: None,
         external,
     };

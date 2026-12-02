@@ -98,6 +98,7 @@ pub(super) fn tools(
         workspace: turn.workspace.clone(),
         tx: tx.clone(),
         chef: turn.config.chef,
+        worker: turn.config.worker,
         results: None,
         external: Vec::new(),
     }

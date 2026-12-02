@@ -239,9 +239,26 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
+    start_server_in(args, None, &[]).await
+}
+
+/// [`start_server`] in directory `cwd` (or this one), with `envs` set.
+pub async fn start_server_in<I, S>(
+    args: I,
+    cwd: Option<&std::path::Path>,
+    envs: &[(&str, std::ffi::OsString)],
+) -> Result<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
     let dir = super::dir()?;
     let exe = std::env::current_exe().context("couldn't find tamale's executable")?;
     let mut command = std::process::Command::new(exe);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.envs(envs.iter().map(|(k, v)| (k, v)));
     command
         .args(args)
         .arg("--server")
@@ -274,7 +291,7 @@ where
 }
 
 /// The end of a server's log, as text to add to a message.
-fn log_tail(id: u32) -> String {
+pub(crate) fn log_tail(id: u32) -> String {
     let Some(log) = super::dir()
         .ok()
         .and_then(|dir| std::fs::read_to_string(log_path(&dir, id)).ok())

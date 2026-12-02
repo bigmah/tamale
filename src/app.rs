@@ -27,6 +27,7 @@ mod transcript;
 mod view;
 mod vim;
 mod web;
+mod worker;
 
 use rig_core::completion::Message;
 use rig_core::providers::anthropic;
@@ -341,6 +342,8 @@ pub struct App {
     detach_requested: bool,
     /// Set when this session is a tamale chef.
     chef: Option<chef::ChefState>,
+    /// Set when this session is a worker another session started (see `crate::worker`).
+    worker_job: Option<worker::WorkerJob>,
     /// Whether `/chef` is starting one, or looking for one first.
     chef_starting: bool,
     /// Whether the key's chef is running (here or elsewhere), as last looked; `None` until
@@ -461,6 +464,7 @@ impl App {
             detachable: false,
             detach_requested: false,
             chef: None,
+            worker_job: None,
             chef_starting: false,
             chef_running: None,
             chef_checking: false,
@@ -640,6 +644,7 @@ impl App {
             config: agent::TurnConfig {
                 web_ui: self.writes_for_web(),
                 chef: self.is_chef(),
+                worker: self.is_worker(),
                 ..self.settings.turn_config(self.context_tokens)
             },
             workspace: self.workspace.clone(),
@@ -684,7 +689,9 @@ impl App {
         .with_steering(self.queued.clone());
         match self.kitchen_tools() {
             Some(kitchen) => ctx.with_chef(kitchen).interactive(),
-            None => ctx.interactive(),
+            // No one is there to answer a worker's questions, and workers don't nest.
+            None if self.is_worker() => ctx,
+            None => ctx.interactive().with_workers(),
         }
     }
 
@@ -737,6 +744,7 @@ impl App {
             self.entries.push(Entry::Info("Interrupted.".into()));
             self.pause_goal("interrupted");
             self.save_session();
+            self.worker_interrupted();
         }
         // Undelivered messages go back to the input box rather than being lost.
         let queued = std::mem::take(&mut *self.queued.lock().unwrap());
@@ -1013,6 +1021,7 @@ impl App {
                 if !self.is_running() {
                     self.after_goal_turn(self.turn_failed);
                 }
+                self.worker_finished();
             }
         }
     }

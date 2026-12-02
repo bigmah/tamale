@@ -333,12 +333,13 @@ async fn setup_is_private_and_removed_after_the_run() {
         workspace: crate::workspace::Workspace::current().unwrap(),
         tx,
         chef: false,
+        worker: false,
         results: None,
         external: Vec::new(),
     })
     .await
     .unwrap();
-    let setup = Setup::write("prompt", &bridge, false).unwrap();
+    let setup = Setup::write("prompt", &bridge, false, false).unwrap();
     let dir = setup.dir.clone();
     let config = dir.join(".agents/mcp_config.json");
     let text = std::fs::read_to_string(&config).unwrap();

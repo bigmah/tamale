@@ -4,9 +4,9 @@ The permission mode decides which tool calls wait for your approval:
 
 | Mode | Asks before |
 | --- | --- |
-| `read-only` | nothing: `write_file`, `edit_file`, `bash` and `message_session` are refused |
-| `ask` | `write_file`, `edit_file` and `bash` |
-| `accept-edits` | `bash` |
+| `read-only` | nothing: `write_file`, `edit_file`, `bash`, `worker` and `message_session` are refused |
+| `ask` | `write_file`, `edit_file`, `bash` and `worker` |
+| `accept-edits` | `bash` and `worker` |
 | `auto` (default) | nothing |
 
 Reading, searching and web tools never ask. In `read-only` mode the agent can look around

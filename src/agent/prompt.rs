@@ -19,6 +19,20 @@ Respond with the summary only.";
 /// The system prompt. With `web_ui`, it also carries the artifact design guide (see
 /// [`crate::web::artifact_guide`]), since a long reply then ends in an artifact.
 pub fn system_prompt(workspace: &Workspace, web_ui: bool) -> String {
+    system_prompt_for(workspace, web_ui, true)
+}
+
+/// [`system_prompt`], for an agent that can ask the user questions or (`can_ask` false, as
+/// in a worker) can't.
+pub fn system_prompt_for(workspace: &Workspace, web_ui: bool, can_ask: bool) -> String {
+    let asking = if can_ask {
+        "- When you need a decision only the user can make (a preference, a choice between approaches, \
+missing requirements), ask with the ask_user tool, as multiple-choice questions, instead of \
+guessing or ending your reply with questions in prose. Don't ask what you can find out yourself.\n"
+    } else {
+        "- No one can answer questions here: when a decision is open, make a reasonable choice, \
+note it, and continue.\n"
+    };
     let mut prompt = format!(
         "You are a coding agent running in the user's terminal. You help with software \
 engineering tasks: reading, writing and editing code, running commands, and answering questions \
@@ -41,9 +55,7 @@ For long tasks, work in manageable steps and continue using tools after progress
 Do not stop at a plan, promise to act, or partial result. Stop only when done, interrupted, \
 or blocked on information or authorization only the user can provide; explain any blocker clearly.\n\
 - Don't take destructive actions (deleting files, force pushes) unless asked.\n\
-- When you need a decision only the user can make (a preference, a choice between approaches, \
-missing requirements), ask with the ask_user tool, as multiple-choice questions, instead of \
-guessing or ending your reply with questions in prose. Don't ask what you can find out yourself.\n\n\
+{asking}\n\
 Environment:\n- Working directory: {}\n- Platform: {}\n",
         workspace.cwd.display(),
         std::env::consts::OS

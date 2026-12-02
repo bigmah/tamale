@@ -25,12 +25,17 @@ const DESCRIPTION_SCHEMA: &str = "Short (3-10 words) description of what this st
     shown to the user as the step's label, e.g. \"Find where tool calls are rendered\" or \
     \"Run tests to check the scroll fix\". Write it in the imperative mood.";
 
-/// The tools a turn offers: a chef's (see [`crate::chef`]) or a coding agent's.
-pub fn definitions_for(chef: bool) -> Vec<ToolDefinition> {
+/// The tools a turn offers: a chef's (see [`crate::chef`]), a worker's (see
+/// [`crate::worker`]: no questions, no workers) or a coding agent's.
+pub fn definitions_for(chef: bool, worker: bool) -> Vec<ToolDefinition> {
     if chef {
         let mut defs = crate::chef::definitions();
         defs.push(ask::definition());
         with_descriptions(defs)
+    } else if worker {
+        let mut defs = definitions();
+        defs.retain(|d| d.name != ASK_USER && d.name != crate::worker::TOOL);
+        defs
     } else {
         definitions()
     }
@@ -135,6 +140,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
             "required": ["prompt"]
         }),
     });
+    defs.push(crate::worker::definition());
     with_descriptions(defs)
 }
 
@@ -178,6 +184,7 @@ pub fn describe(name: &str, args: &Value) -> String {
         "web_fetch" => format!("Fetch {target}"),
         "bash" => "Run a shell command".into(),
         "agent" => "Hand a task to a subagent".into(),
+        crate::worker::TOOL => "Hand a spec to a worker".into(),
         ASK_USER => "Ask you a question".into(),
         _ => match crate::permissions::mcp_tool(name) {
             // `mcp__slack__search_messages` → "slack: search messages".
@@ -209,6 +216,10 @@ pub fn summarize(name: &str, args: &Value) -> String {
         "web_search" => s("query"),
         "web_fetch" => s("url"),
         "agent" => s("prompt"),
+        crate::worker::TOOL => {
+            let name = s("name");
+            if name.is_empty() { s("spec") } else { name }
+        }
         ASK_USER => ask::summarize(args),
         _ => args.to_string(),
     }

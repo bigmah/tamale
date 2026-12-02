@@ -23,7 +23,7 @@ use crate::workspace::Workspace;
 use crate::{config::AgentSettings, tools};
 pub use models::{context_size, cost};
 pub(crate) use prompt::COMPACT_PROMPT;
-pub(crate) use prompt::system_prompt;
+pub(crate) use prompt::{system_prompt, system_prompt_for};
 pub use reasoning::{Dialect, Effort, Reasoning, Thinking};
 use request::request;
 
@@ -109,6 +109,9 @@ pub struct TurnCtx {
     pub interactive: bool,
     /// In a tamale chef's turns, what its tools reach sessions with (see [`crate::chef`]).
     pub chef: Option<Arc<crate::chef::Kitchen>>,
+    /// Whether the turn may start a worker (see [`crate::worker`]): not in workers,
+    /// subagents, `-p` runs or a chef.
+    pub workers: bool,
 }
 
 /// Messages queued by the user during a turn, shared between the UI and the running turn.
@@ -139,12 +142,19 @@ impl TurnCtx {
             steering: None,
             interactive: false,
             chef: None,
+            workers: false,
         }
     }
 
     /// Makes the turn a chef's: its tools reach the sessions through `kitchen`.
     pub fn with_chef(mut self, kitchen: Arc<crate::chef::Kitchen>) -> Self {
         self.chef = Some(kitchen);
+        self
+    }
+
+    /// Lets the model start workers.
+    pub fn with_workers(mut self) -> Self {
+        self.workers = true;
         self
     }
 
@@ -283,6 +293,9 @@ the user how to proceed."
             }
             (None, false) => {}
         }
+        if name == crate::worker::TOOL {
+            return self.run_worker(args, workspace, tx).await;
+        }
         let result = match self.authorize(name, &args, tx).await {
             Err(denied) => Err(denied),
             Ok(()) => match self.before_execute(name, &args, workspace) {
@@ -323,8 +336,31 @@ the user how to proceed."
             steering: None,
             interactive: false,
             chef: None,
+            workers: false,
         };
         subagent.run(&args, ctx, workspace, tx).await
+    }
+
+    /// Runs the `worker` tool: a session of its own, in a worktree, that this call waits for.
+    async fn run_worker(
+        &self,
+        args: Value,
+        workspace: &Workspace,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> (String, bool) {
+        let Some(subagent) = self.subagent.as_ref().filter(|_| self.workers) else {
+            return (
+                "Error: workers can't be started here (in a worker, a subagent or a -p run). \
+                 Do the work yourself."
+                    .into(),
+                true,
+            );
+        };
+        if let Err(denied) = self.authorize(crate::worker::TOOL, &args, tx).await {
+            return (denied, true);
+        }
+        let mode = self.permissions.lock().unwrap().mode;
+        crate::worker::run(&args, subagent, mode, workspace, tx).await
     }
 
     /// Runs the `ask_user` tool: shows the questions and waits for the user's answers.
@@ -395,12 +431,17 @@ pub struct TurnConfig {
     pub web_ui: bool,
     /// Whether this is a tamale chef's turn, with the chef's instructions and tools.
     pub chef: bool,
+    /// Whether this is a worker's turn (see [`crate::worker`]), with a worker's instructions
+    /// and without questions or workers.
+    pub worker: bool,
 }
 
-/// The system prompt for a turn: a chef's or a coding agent's.
+/// The system prompt for a turn: a chef's, a worker's or a coding agent's.
 pub fn instructions(workspace: &Workspace, config: &TurnConfig) -> String {
     if config.chef {
         crate::chef::system_prompt(workspace, config.web_ui)
+    } else if config.worker {
+        crate::worker::system_prompt(workspace)
     } else {
         system_prompt(workspace, config.web_ui)
     }
@@ -449,7 +490,7 @@ pub async fn compact<M>(
         let history = compact_history(
             &model,
             &self::instructions(&workspace, &config),
-            &tools::definitions_for(config.chef),
+            &tools::definitions_for(config.chef, config.worker),
             &history,
             instructions.as_deref(),
             config,
@@ -478,7 +519,7 @@ where
     M: CompletionModel + Clone,
 {
     let preamble = instructions(workspace, &config);
-    let tool_defs = tools::definitions_for(config.chef);
+    let tool_defs = tools::definitions_for(config.chef, config.worker);
     let mut force_compact = false;
     let mut empty_responses = 0;
 

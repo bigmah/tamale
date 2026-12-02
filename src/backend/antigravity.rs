@@ -399,12 +399,13 @@ impl Antigravity {
         tools: Tools,
         mut on: impl FnMut(Update),
     ) -> Result<Outcome> {
-        let chef = tools.chef;
+        let (chef, worker) = (tools.chef, tools.worker);
         let bridge = Bridge::start(tools).await?;
         let setup = Setup::write(
             &agent::instructions(&turn.workspace, &turn.config),
             &bridge,
             chef,
+            worker,
         )?;
         let catalog = self.catalog().await.ok();
         let command = self.args(turn, resume.as_deref(), &setup, catalog.as_deref());
@@ -486,7 +487,7 @@ struct Setup {
 }
 
 impl Setup {
-    fn write(instructions: &str, bridge: &Bridge, chef: bool) -> Result<Self> {
+    fn write(instructions: &str, bridge: &Bridge, chef: bool, worker: bool) -> Result<Self> {
         let dir = std::env::temp_dir().join(format!(
             "tamale-agy-{}-{}",
             std::process::id(),
@@ -501,7 +502,7 @@ impl Setup {
         }
         crate::secure::write_private(&agent_dir.join("agent.md"), agent_file(instructions))
             .context("writing the Antigravity agent")?;
-        let tools: Vec<String> = tools::definitions_for(chef)
+        let tools: Vec<String> = tools::definitions_for(chef, worker)
             .into_iter()
             .map(|d| d.name)
             .collect();

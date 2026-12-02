@@ -231,6 +231,17 @@ fn list_in(dir: &Path) -> Vec<Status> {
     servers
 }
 
+/// Server `id`'s status while it's listening. Unlike [`list`], a dead server's files are
+/// left alone, so its log can still be read.
+pub fn status_of(id: u32) -> Option<Status> {
+    let dir = dir().ok()?;
+    let status: Status =
+        serde_json::from_slice(&std::fs::read(status_path(&dir, id)).ok()?).ok()?;
+    std::os::unix::net::UnixStream::connect(socket_path(&dir, id))
+        .is_ok()
+        .then_some(status)
+}
+
 /// The other server that has this conversation open, if any. Two writers would overwrite
 /// each other's saves.
 pub fn running_session(session_id: &str) -> Option<Status> {

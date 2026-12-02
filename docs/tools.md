@@ -10,6 +10,7 @@
 | `web_fetch` | Read a URL as numbered text, with extracted links and line pagination |
 | `bash` | Run builds, tests, git, and other shell commands |
 | `agent` | Hand a self-contained task to a subagent and get back its report |
+| `worker` | Hand a spec to a separate session that works on it in a git worktree, and get back its summary |
 | `ask_user` | Ask you 1–4 multiple-choice questions and wait for your answers |
 
 `grep` and `glob` are built into the binary; no `rg` installation is needed. They
@@ -64,6 +65,35 @@ could make itself.
   needs no approval itself; `deny = ["agent"]` turns subagents off.
 - Subagents can't start subagents, and they run one at a time. Their usage counts in
   the session totals but not in the context meter. Esc stops them with the turn.
+
+## Workers
+
+The `worker` tool hands a spec to a **worker**: a separate tamale session that carries it out
+on its own, in a git worktree on a branch of its own, and reports back when it's done. Where a
+subagent investigates and reports, a worker makes a change for the caller to review and merge.
+
+1. tamale makes the branch `tamale/<name>` from `HEAD` (so the worker doesn't get uncommitted
+   changes) and its worktree in `.tamale/worktrees/<name>` under the repository's root. That
+   path is added to `.git/info/exclude`, so it stays out of `git status`.
+2. It starts a background session there, on the caller's backend, login, model, effort and
+   permission mode, with the spec as its first prompt. The worker's instructions differ from a
+   normal session's: it can't ask questions (it makes assumptions and notes them), it stays in
+   its worktree, it commits its work to its branch, and its last message is a summary.
+3. The call waits. The chat shows `↳ Worker <id> is working…`, and the worker is an ordinary
+   background session meanwhile: `/sessions` or `tamale attach <id>` watches it, and answers
+   its approval prompts if its permission mode asks (the chat says when it's waiting).
+4. When its turn ends, the worker hands back its summary and exits, and stays saved. The tool's
+   result has the summary, the branch's commits, anything left uncommitted, and the diff stat,
+   with the commands to review (`git diff`), merge (`git merge tamale/<name>`) or drop it.
+
+- Starting a worker is asked about like `bash` in `ask` and `accept-edits` modes, and refused in
+  `read-only`; `deny = ["worker"]` turns workers off.
+- One runs at a time. Workers can't start workers, and neither can subagents, `-p` runs or
+  the chef.
+- `Esc` on the caller's turn stops the worker. Its worktree and branch stay. Interrupting the
+  worker itself hands back what it has so far, and leaves it open for whoever took over.
+- Worktrees and branches aren't removed for you: `git worktree remove` and `git branch -D` do
+  that once you've merged or dropped them.
 
 ## Questions
 

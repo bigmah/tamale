@@ -20,6 +20,7 @@ mod syntax;
 mod tools;
 mod update;
 mod web;
+mod worker;
 mod workspace;
 
 use std::time::Duration;
@@ -139,7 +140,9 @@ async fn start(cli: cli::Cli) -> Result<()> {
     }
 
     // Without a key the TUI asks for a backend; a `-p` run can't ask, so it fails below.
-    let choose_backend = cli.print_prompt.is_none() && settings.backend.missing_key().is_some();
+    let choose_backend = cli.print_prompt.is_none()
+        && cli.worker.is_none()
+        && settings.backend.missing_key().is_some();
     let mut backend = if choose_backend {
         Backend::Unset
     } else {
@@ -220,8 +223,11 @@ async fn start(cli: cli::Cli) -> Result<()> {
         app.set_chef();
         app.refresh_kitchen();
     }
+    if let Some(dir) = &cli.worker {
+        app.start_worker(dir)?;
+    }
     #[cfg(unix)]
-    if !cli.chef {
+    if !cli.chef && cli.worker.is_none() {
         app.mention_open_sessions();
     }
     if choose_backend {

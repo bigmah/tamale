@@ -78,6 +78,8 @@ pub struct Cli {
     pub foreground: bool,
     /// Be the server a client started (see `background`).
     pub server: bool,
+    /// Be a worker, on the job in this directory (see `worker`).
+    pub worker: Option<PathBuf>,
     pub additional_dirs: Vec<PathBuf>,
     pub config: Option<PathBuf>,
     pub print_prompt: Option<String>,
@@ -174,6 +176,9 @@ impl Cli {
                 "-y" | "--yes" => cli.yes = true,
                 "--foreground" => cli.foreground = true,
                 "--server" => cli.server = true,
+                "--worker" => {
+                    cli.worker = Some(args.next().context("--worker needs a directory")?.into())
+                }
                 "-c" | "--continue" => cli.resume = Some(Resume::Latest),
                 "-r" | "--resume" => cli.resume = Some(Resume::Pick),
                 "-p" | "--print" => {
