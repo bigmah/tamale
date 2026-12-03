@@ -27,6 +27,8 @@ pub struct BoardUi {
     pub draft: Option<Draft>,
     /// Whether the devs are open.
     pub devs: bool,
+    /// The ticket they were opened for, by id: a new dev starts in its repository.
+    pub devs_for: Option<String>,
     /// The card being dragged, by its ticket's id.
     pub dragging: Option<String>,
     /// What the board is waiting on the factory for (`start T-3`), so its button says so.
@@ -65,14 +67,18 @@ impl Draft {
         }
     }
 
-    /// The form as the factory takes it (see `Shop::write_ticket`).
-    fn request(&self) -> Value {
-        let repos: Vec<&str> = self
-            .repos
+    /// The repositories it's for, as a list.
+    fn repo_list(&self) -> Vec<&str> {
+        self.repos
             .split(['\n', ','])
             .map(str::trim)
             .filter(|r| !r.is_empty())
-            .collect();
+            .collect()
+    }
+
+    /// The form as the factory takes it (see `Shop::write_ticket`).
+    fn request(&self) -> Value {
+        let repos = self.repo_list();
         let mut request = json!({
             "op": "save",
             "title": self.title,
@@ -90,6 +96,33 @@ impl Draft {
         }
         request
     }
+}
+
+/// The repository a ticket's dev works in: the first it names.
+pub fn first_repo(ticket: &Ticket) -> Option<String> {
+    ticket
+        .repos
+        .iter()
+        .map(|repo| repo.trim())
+        .find(|repo| !repo.is_empty())
+        .map(str::to_string)
+}
+
+/// Where the devs offer to start a new one, as they open: in the repository of the ticket
+/// they were opened for, or of the one being written; nowhere yet otherwise.
+pub fn devs_dir(board: &BoardUi, factory: Option<&Factory>) -> String {
+    let ticket = board
+        .devs_for
+        .as_ref()
+        .and_then(|id| factory.and_then(|f| f.tickets.iter().find(|t| &t.id == id)));
+    match (ticket, &board.draft) {
+        (Some(ticket), _) => first_repo(ticket),
+        (None, Some(draft)) if board.devs_for.is_none() => {
+            draft.repo_list().first().map(|r| r.to_string())
+        }
+        _ => None,
+    }
+    .unwrap_or_default()
 }
 
 /// The board's columns: what each is called, and the statuses in it, in the order its
@@ -329,19 +362,36 @@ impl App {
 
     // ------------------------------------------------------------ the devs
 
-    pub fn open_devs(mut self) {
+    /// Opens the devs: for ticket `id`, whose repository a new dev is offered to start in,
+    /// or for none.
+    pub fn open_devs(mut self, id: Option<&str>) {
         if self.board.peek().devs {
             return;
         }
-        self.board.write().devs = true;
+        {
+            let mut board = self.board.write();
+            board.devs = true;
+            board.devs_for = id.map(str::to_string);
+        }
         self.push_layer(Layer::Devs);
+        // Opened for a ticket, it's a new dev that's wanted.
+        if id.is_some() {
+            spawn_session(async move {
+                host::next_frame().await;
+                host::focus("dv-dir");
+            });
+        }
     }
 
     pub fn close_devs(mut self) {
         if !self.board.peek().devs {
             return;
         }
-        self.board.write().devs = false;
+        {
+            let mut board = self.board.write();
+            board.devs = false;
+            board.devs_for = None;
+        }
         self.drop_layer(Layer::Devs);
     }
 
@@ -461,5 +511,45 @@ mod tests {
         assert_eq!(request["ticket"], "T-3");
         // Where it is on the board isn't the form's to say once it's there.
         assert!(request.get("status").is_none());
+    }
+
+    #[test]
+    fn the_devs_offer_to_start_one_where_the_ticket_is() {
+        let factory = Factory {
+            tickets: vec![
+                Ticket {
+                    repos: vec![" ".into(), " ~/dev/api ".into(), "~/dev/web".into()],
+                    ..ticket("T-1", "ready", 1, 1)
+                },
+                ticket("T-2", "ready", 2, 2),
+            ],
+            ..Factory::default()
+        };
+        let draft = Some(Draft {
+            repos: "\n ~/dev/web, ~/dev/api".into(),
+            ..Draft::default()
+        });
+        let dir = |devs_for: Option<&str>, draft: &Option<Draft>| {
+            let board = BoardUi {
+                devs: true,
+                devs_for: devs_for.map(str::to_string),
+                draft: draft.clone(),
+                ..BoardUi::default()
+            };
+            devs_dir(&board, Some(&factory))
+        };
+        assert_eq!(
+            first_repo(&factory.tickets[0]).as_deref(),
+            Some("~/dev/api")
+        );
+        // The ticket it was opened for, before the one being written.
+        assert_eq!(dir(Some("T-1"), &draft), "~/dev/api");
+        assert_eq!(dir(Some("T-1"), &None), "~/dev/api");
+        // A ticket with no repository: nowhere, even with a form open.
+        assert_eq!(dir(Some("T-2"), &draft), "");
+        // Opened from the board, with the form open or not.
+        assert_eq!(dir(None, &draft), "~/dev/web");
+        assert_eq!(dir(None, &None), "");
+        assert_eq!(dir(None, &Some(Draft::default())), "");
     }
 }

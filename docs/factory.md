@@ -95,7 +95,8 @@ top bar shows either alone; `⌘B` flips between them).
   and Done, or use the buttons on it. A ticket only reaches Review through a dev.
 - **Cards** say where a ticket is, who has it, and the latest word on it. A ready card has
   the dev picker and **Start**; with no dev picked, the picker says where Start will find
-  or start one. A working one shows what its dev is doing now.
+  or start one, and **Start a new dev…** opens the devs with the ticket's repository
+  ready to start one in. A working one shows what its dev is doing now.
 - **+ Ticket** opens the form. Click a ticket that hasn't started to change it.
 - **Devs**, along the bottom: each dev, whether it can be reached, and what it's on. Click
   for the list, where you take on a running dev, start one in a repository on this

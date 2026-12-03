@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::thread::Prose;
 use crate::app::{App, ago, spawn_session};
-use crate::board::{COLUMNS, Draft, column};
+use crate::board::{COLUMNS, Draft, column, devs_dir, first_repo};
 use crate::host;
 use crate::icons::{I, icon};
 use crate::wire::{Factory, FactoryDev, Ticket};
@@ -108,7 +108,7 @@ pub fn Board() -> Element {
                 p { "Write a ticket, or tell the factory what you want built and it writes them. Then give each to a dev: it has a worker make the change, and puts it up here for your go or no go." }
                 div { class: "hero-chips",
                     button { class: "chip", onclick: move |_| app.edit_ticket(None), "Write a ticket" }
-                    button { class: "chip", onclick: move |_| app.open_devs(), "Set up a dev" }
+                    button { class: "chip", onclick: move |_| app.open_devs(None), "Set up a dev" }
                 }
             }
         } else {
@@ -214,10 +214,15 @@ fn Column(name: &'static str, title: &'static str, tickets: Vec<Ticket>) -> Elem
     }
 }
 
+/// What a card's dev picker says for a new dev, which no dev's id can be.
+const NEW_DEV: &str = "+new";
+
 /// One ticket's card, with what can be done with it where it is.
 #[component]
 fn Card(ticket: Ticket, changed: bool) -> Element {
     let mut app = use_context::<App>();
+    // How many times a new dev was picked: the picker is made again each time.
+    let mut picks = use_signal(|| 0u32);
     let factory = app.factory.read().clone().unwrap_or_default();
     let dev = factory.devs.iter().find(|d| d.id == ticket.dev).cloned();
     let id = ticket.id.clone();
@@ -249,12 +254,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
     let starting = app.board_busy(&format!("start {id}"));
     // With no dev, Start finds it one: the dev in the repository it's for, or a new one
     // started there.
-    let repo = ticket
-        .repos
-        .iter()
-        .map(|repo| repo.trim())
-        .find(|repo| !repo.is_empty())
-        .map(str::to_string);
+    let repo = first_repo(&ticket);
     let no_one = ticket.dev.is_empty() && repo.is_none();
     let (nobody, start_hint) = match (&repo, ticket.dev.is_empty()) {
         (_, false) => (
@@ -321,15 +321,32 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
             div { class: "tk-foot",
                 match status.as_str() {
                     "ready" => rsx! {
-                        select {
-                            class: "tk-assign",
-                            title: "The dev that gets it",
-                            "aria-label": "Assign to a dev",
-                            onclick: move |ev| ev.stop_propagation(),
-                            onchange: move |ev| app.board_op(json!({ "op": "assign", "ticket": assign_id.clone(), "dev": ev.value() }), false),
-                            option { value: "", selected: ticket.dev.is_empty(), "{nobody}" }
-                            for d in factory.devs.iter() {
-                                option { value: "{d.id}", selected: d.id == ticket.dev, "{d.name} ({d.id})" }
+                        // Made again after "Start a new dev…", to show who has it once more.
+                        for n in [picks()] {
+                            {
+                                let assign_id = assign_id.clone();
+                                rsx! {
+                                    select {
+                                        key: "{n}",
+                                        class: "tk-assign",
+                                        title: "The dev that gets it",
+                                        "aria-label": "Assign to a dev",
+                                        onclick: move |ev| ev.stop_propagation(),
+                                        onchange: move |ev| {
+                                            if ev.value() == NEW_DEV {
+                                                picks += 1;
+                                                app.open_devs(Some(&assign_id));
+                                            } else {
+                                                app.board_op(json!({ "op": "assign", "ticket": assign_id.clone(), "dev": ev.value() }), false);
+                                            }
+                                        },
+                                        option { value: "", selected: ticket.dev.is_empty(), "{nobody}" }
+                                        for d in factory.devs.iter() {
+                                            option { value: "{d.id}", selected: d.id == ticket.dev, "{d.name} ({d.id})" }
+                                        }
+                                        option { value: NEW_DEV, "Start a new dev…" }
+                                    }
+                                }
                             }
                         }
                         span { class: "spacer" }
@@ -386,7 +403,7 @@ fn DevStrip(factory: Factory) -> Element {
                 button {
                     class: "b-dev st-{dev.state}",
                     title: "{place(dev)}\n{dev.problem.clone().unwrap_or_default()}",
-                    onclick: move |_| app.open_devs(),
+                    onclick: move |_| app.open_devs(None),
                     span { class: "tk-dot" }
                     span { class: "b-dev-name", "{dev.name}" }
                     span { class: "b-dev-doing", "{dev_doing(dev)}" }
@@ -398,7 +415,7 @@ fn DevStrip(factory: Factory) -> Element {
             button {
                 class: if waiting > 0 { "b-dev add alert" } else { "b-dev add" },
                 id: "b-add-dev",
-                onclick: move |_| app.open_devs(),
+                onclick: move |_| app.open_devs(None),
                 {icon(I::Plus)}
                 span { if waiting > 0 { "{waiting} could join" } else { "Dev" } }
             }
@@ -830,9 +847,19 @@ pub fn EditorDialog() -> Element {
 pub fn DevsDialog() -> Element {
     let mut app = use_context::<App>();
     let mut dir = use_signal(String::new);
-    if !app.board.read().devs {
+    // As they open, a new dev is offered the repository of the ticket they're for.
+    let mut was_open = use_signal(|| false);
+    let open = app.board.read().devs;
+    if *was_open.peek() != open {
+        was_open.set(open);
+        if open {
+            dir.set(devs_dir(&app.board.peek(), app.factory.peek().as_ref()));
+        }
+    }
+    if !open {
         return rsx! {};
     }
+    let for_ticket = app.board.read().devs_for.clone();
     let factory = app.factory.read().clone().unwrap_or_default();
     let starting = app.board_busy("start_dev ");
     let start = move || {
@@ -889,6 +916,9 @@ pub fn DevsDialog() -> Element {
                         }
                     }
                     h3 { "Start one on this machine" }
+                    if let Some(id) = &for_ticket {
+                        p { class: "dv-hint", "For {id}" }
+                    }
                     div { class: "dv-start",
                         input {
                             id: "dv-dir",
