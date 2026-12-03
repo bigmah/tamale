@@ -211,6 +211,7 @@ pub fn Dock() -> Element {
             if voice_open { super::voice::VoiceCard {} }
             ApprovalCard {}
             QuestionCard {}
+            super::factory::VerdictCard {}
             Composer {}
             div { class: "hints",
                 span { id: "hint-left", "{hint}" }
@@ -380,6 +381,7 @@ fn Composer() -> Element {
     let running = app.status.read().as_ref().is_some_and(|s| s.running);
     let touch = app.media.read().touch;
     let chef = *app.chef.read();
+    let factory = *app.is_factory.read();
     let asking = app.question.read().is_some();
     let empty = value.trim().is_empty();
     let items = if *app.slash_hidden.read() {
@@ -404,6 +406,8 @@ fn Composer() -> Element {
     };
     let who = if chef {
         "Ask the chef about your sessions…"
+    } else if factory {
+        "Ask the factory…"
     } else {
         "Ask tamale anything…"
     };

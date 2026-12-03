@@ -58,7 +58,7 @@ impl Code {
 impl Host for Code {
     fn snapshot(&self) -> Reply<Snapshot> {
         self.asked(async |app: App| {
-            let reply = app.review_ask("ps_snapshot", json!({})).await;
+            let reply = app.review_ask("ps_snapshot", app.review_scope()).await;
             // It has the workspace (or why not), so it has something to draw.
             spawn_session(async move {
                 host::sleep(60).await;
@@ -71,9 +71,9 @@ impl Host for Code {
     fn blobs(&self, wants: Vec<Want>) -> Reply<Vec<(String, Vec<u8>)>> {
         self.asked(async move |app: App| {
             let wants: Vec<Want> = wants.into_iter().take(1024).collect();
-            let reply = app
-                .review_ask("ps_blobs", json!({ "wants": wants }))
-                .await?;
+            let mut body = app.review_scope();
+            body["wants"] = json!(wants);
+            let reply = app.review_ask("ps_blobs", body).await?;
             let reply: BlobsReply =
                 serde_json::from_value(reply).map_err(|e| format!("tamale's answer: {e}"))?;
             let engine = base64::engine::general_purpose::STANDARD;
@@ -107,15 +107,23 @@ impl App {
             view = View::Chat;
         }
         let stick = self.near_bottom();
-        host::store_set("view", &json!(view.name()));
+        // A factory has its board where a session has its code, and starts on it.
+        let factory = self.is_factory();
+        if !factory {
+            host::store_set("view", &json!(view.name()));
+        }
         if view != View::Chat {
             self.mem.write().review_last = Some(view);
-            host::store_set("reviewFull", &json!(view == View::Code));
-            if !self.review.peek().loaded {
-                self.load_review();
-            } else if self.mem.read().review_stale {
-                self.mem.write().review_stale = false;
-                self.review_link().changed();
+            if factory {
+                // The board is there already: it's the page's own.
+            } else {
+                host::store_set("reviewFull", &json!(view == View::Code));
+                if !self.review.peek().loaded {
+                    self.load_review();
+                } else if self.mem.read().review_stale {
+                    self.mem.write().review_stale = false;
+                    self.review_link().changed();
+                }
             }
         }
         self.view.set(view);
@@ -210,6 +218,26 @@ impl App {
         if self.is_chef() {
             return;
         }
+        if self.is_factory() {
+            // The only code a factory shows is the change of the ticket that's open.
+            let readable = self
+                .board
+                .peek()
+                .open
+                .as_ref()
+                .and_then(|id| self.ticket(id))
+                .and_then(|ticket| ticket.review)
+                .is_some_and(|review| review.code);
+            if readable {
+                self.board.write().code = true;
+                self.review_link().open(Open {
+                    path: path.to_string(),
+                    line: line.map(|l| l as usize),
+                    diff,
+                });
+            }
+            return;
+        }
         if *self.view.peek() == View::Chat {
             let last = self.mem.read().review_last.unwrap_or(View::Code);
             self.set_view(last, false);
@@ -275,6 +303,15 @@ impl App {
         } else {
             format!("In `{path}`{place}:\n{fence}\n{text}\n{fence}\n\n")
         };
+        // In a factory the question is for the ticket's dev, asked from its review.
+        if self.is_factory() {
+            self.board.write().code = false;
+            self.toast(
+                "Ask the dev about it under the review: it has the whole change in mind.",
+                6000,
+            );
+            return;
+        }
         // The prompt has to be on screen to be typed into.
         self.show_chat();
         self.append_to_input(&quote);

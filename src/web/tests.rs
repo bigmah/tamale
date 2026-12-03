@@ -11,6 +11,9 @@ fn view(entries: &[Entry]) -> View<'_> {
         roots: Vec::new(),
         artifact_dir: None,
         kitchen: None,
+        dev: None,
+        factory: None,
+        reviews: Vec::new(),
     }
 }
 
@@ -1415,6 +1418,9 @@ async fn fake_chef_page() {
             roots: Vec::new(),
             artifact_dir: None,
             kitchen: Some(kitchen.clone()),
+            dev: None,
+            factory: None,
+            reviews: Vec::new(),
         }
     }
     let view = |entries| chef_view(entries, &kitchen);
@@ -1431,6 +1437,459 @@ async fn fake_chef_page() {
             }
         }
     }
+}
+
+/// A repository with a first commit and changes since, for a page to read as a change
+/// under review: where it is, and the commit the change began at.
+fn changed_repo() -> (PathBuf, String) {
+    let repo = std::env::temp_dir().join(format!("tamale-change-{}", crate::session::new_id()));
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    let body: Vec<String> = (1..=40).map(|i| format!("fn line_{i}() {{}}")).collect();
+    std::fs::write(repo.join("src/search.rs"), body.join("\n") + "\n").unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "-b", "tamale/rate-limits"]);
+    let mut changed = body.clone();
+    changed[11] = "fn line_12() { limit::check(client)?; }".into();
+    std::fs::write(repo.join("src/search.rs"), changed.join("\n") + "\n").unwrap();
+    std::fs::write(
+        repo.join("src/limit.rs"),
+        "//! A token bucket per client.\npub fn check(client: &str) -> Result<(), Retry> {\n    todo!()\n}\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&[
+        "commit",
+        "-qm",
+        "Limit search to 10 requests a second per client",
+    ]);
+    (repo, base)
+}
+
+#[tokio::test]
+async fn a_change_under_review_is_read_in_place_of_the_workspace() {
+    let (repo, base) = changed_repo();
+    // Left behind by whoever checked the change: not part of it.
+    std::fs::write(repo.join("build.log"), "noise\n").unwrap();
+    let mut server = Server::start(false).await.unwrap();
+    let entries = Vec::new();
+    let reviewing = |ticket: &str| View {
+        roots: vec![repo.clone()],
+        reviews: vec![ReviewRoot {
+            ticket: ticket.into(),
+            root: repo.clone(),
+            base: base.clone(),
+        }],
+        ..view(&entries)
+    };
+    server.sync(reviewing("T-1"));
+    let shared = server.shared.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let id = shared.add_client(tx, false, None);
+    let mut reply = async |request: Value| -> Value {
+        handle(&shared, id, request);
+        loop {
+            if let Some(Out::Text(text)) = rx.recv().await
+                && let Ok(value) = serde_json::from_str::<Value>(&text)
+                && value.get("seq").is_some()
+            {
+                return value;
+            }
+        }
+    };
+    let paths = |side: &Value| -> Vec<String> {
+        side["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // A factory's page names the ticket: what its branch committed since it began.
+    let change = reply(json!({ "t": "ps_snapshot", "seq": 1, "ticket": "T-1" })).await;
+    let body = &change["body"];
+    assert_eq!(body["base"]["commit"], json!(base));
+    assert_eq!(body["head"]["label"], "tamale/rate-limits");
+    assert_eq!(paths(&body["base"]), ["src/search.rs"]);
+    assert_eq!(paths(&body["head"]), ["src/limit.rs", "src/search.rs"]);
+    let stat = reply(json!({ "t": "diff_stat", "seq": 2, "ticket": "T-1" })).await;
+    assert_eq!(stat["files"], 2);
+    let wants = json!([{ "sha": body["head"]["files"][0]["sha"], "path": "src/limit.rs" }]);
+    let blobs = reply(json!({ "t": "ps_blobs", "seq": 3, "ticket": "T-1", "wants": wants })).await;
+    assert_eq!(blobs["body"]["blobs"].as_object().unwrap().len(), 1);
+
+    // Without one it's the workspace as ever: HEAD and the working tree, stray file and all.
+    let own = reply(json!({ "t": "ps_snapshot", "seq": 4 })).await;
+    assert_eq!(own["body"]["head"]["label"], "working tree");
+    assert!(paths(&own["body"]["head"]).contains(&"build.log".to_string()));
+    // A ticket whose change isn't on this machine says so.
+    let none = reply(json!({ "t": "ps_snapshot", "seq": 5, "ticket": "T-9" })).await;
+    assert!(
+        none["error"]
+            .as_str()
+            .unwrap()
+            .contains("isn't on this machine"),
+        "{none}"
+    );
+
+    // A dev's own change is its page's only one, so the page names nothing.
+    server.sync(reviewing(""));
+    let own = reply(json!({ "t": "ps_snapshot", "seq": 6 })).await;
+    assert_eq!(own["body"]["head"]["label"], "tamale/rate-limits");
+    assert!(!paths(&own["body"]["head"]).contains(&"build.log".to_string()));
+    let stat = reply(json!({ "t": "diff_stat", "seq": 7 })).await;
+    assert_eq!(stat["files"], 2);
+    let _ = std::fs::remove_dir_all(repo);
+}
+
+#[tokio::test]
+async fn a_dev_takes_tickets_and_verdicts_and_a_factory_what_its_board_asks() {
+    let mut server = Server::start(false).await.unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let id = server.shared.add_client(tx, false, None);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Connected(_))
+    ));
+    let ticket =
+        json!({ "t": "ticket", "id": "T-3", "title": "Rate limits", "text": "# Ticket T-3" });
+    handle(&server.shared, id, ticket);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Ticket { id, title, text })
+            if id == "T-3" && title == "Rate limits" && text == "# Ticket T-3"
+    ));
+    let no_go = json!({ "t": "verdict", "go": false, "feedback": "Use a bucket" });
+    handle(&server.shared, id, no_go);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Verdict { go: false, feedback }) if feedback == "Use a bucket"
+    ));
+    // A verdict that doesn't say is no go.
+    handle(&server.shared, id, json!({ "t": "verdict" }));
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Verdict { go: false, feedback }) if feedback.is_empty()
+    ));
+    let op = json!({ "t": "factory_op", "seq": 9, "op": "start", "ticket": "T-3" });
+    handle(&server.shared, id, op);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::FactoryOp { tab, seq: 9, request })
+            if tab == id && request["op"] == "start" && request["ticket"] == "T-3"
+    ));
+}
+
+#[test]
+fn a_dev_and_a_factory_tell_their_pages_what_only_they_have() {
+    let mut mirror = Mirror::default();
+    let entries = Vec::new();
+    let has = |out: &[String], t: &str| out.iter().any(|m| m.contains(&format!(r#""t":"{t}""#)));
+    // An ordinary session says nothing of either.
+    let out = mirror.update(&view(&entries));
+    assert!(!has(&out, "dev") && !has(&out, "factory"), "{out:?}");
+
+    let board = wire::Factory {
+        tickets: vec![wire::Ticket {
+            id: "T-1".into(),
+            status: "review".into(),
+            review: Some(wire::Review {
+                md: crate::factory::stand_in::REVIEW.into(),
+                asked: vec![wire::Asked {
+                    question: "Why a bucket?".into(),
+                    answer: Some("It **smooths** bursts.".into()),
+                    ..wire::Asked::default()
+                }],
+                ..wire::Review::default()
+            }),
+            ..wire::Ticket::default()
+        }],
+        ..wire::Factory::default()
+    };
+    let with_both = || View {
+        dev: Some(wire::Dev {
+            ticket: "T-1".into(),
+            phase: "review".into(),
+            ..wire::Dev::default()
+        }),
+        factory: Some(board.clone()),
+        ..view(&entries)
+    };
+    let out = mirror.update(&with_both());
+    let message = |t: &str| -> Value {
+        let found = out.iter().find(|m| m.contains(&format!(r#""t":"{t}""#)));
+        serde_json::from_str(found.unwrap_or_else(|| panic!("no {t} in {out:?}"))).unwrap()
+    };
+    assert_eq!(message("dev")["dev"]["phase"], "review");
+    // The review is drawn as the reply it is, its artifact kept here to be asked for, and
+    // the dev's answer as markdown.
+    let review = message("factory")["factory"]["tickets"][0]["review"].clone();
+    let html = review["html"].as_str().unwrap();
+    assert!(
+        html.contains("class=\"artifact\" data-src=\"/artifact/"),
+        "{html}"
+    );
+    assert!(html.contains("token bucket per client key"), "{html}");
+    assert!(
+        review["asked"][0]["html"]
+            .as_str()
+            .unwrap()
+            .contains("<strong>smooths</strong>")
+    );
+    assert_eq!(mirror.artifacts.lock().unwrap().sources.len(), 1);
+    // The same again isn't sent again, and a new tab gets both.
+    assert!(mirror.update(&with_both()).is_empty());
+    let all = mirror.full(None);
+    assert!(has(&all, "dev") && has(&all, "factory"));
+}
+
+/// A factory's page, on a board with tickets in every column and stand-in devs that go
+/// through the motions of a ticket (see `factory::stand_in`): start one, give a verdict,
+/// ask a question, and they answer a few seconds later. Prints `URL=<url>`, `OP=…` for
+/// what the board asks and `DEV … <- …` for what a dev is sent, and serves for
+/// TAMALE_FAKE_SECONDS (default 120). TAMALE_FAKE_EMPTY starts on an empty board.
+/// `cargo test --bin tamale fake_factory_page -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn fake_factory_page() {
+    let seconds: u64 = std::env::var("TAMALE_FAKE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120);
+    let (repo, base) = changed_repo();
+    let dir = std::env::temp_dir().join(format!("tamale-factory-{}", crate::session::new_id()));
+    let (changed, mut changes) = mpsc::unbounded_channel();
+    let notify = move |_| {
+        let _ = changed.send(());
+    };
+    let shop = if std::env::var_os("TAMALE_FAKE_EMPTY").is_some() {
+        crate::factory::Shop::at(dir.join("board.json"), Default::default(), notify).unwrap()
+    } else {
+        crate::factory::Shop::stand_in(&dir, &repo, &base, notify)
+    };
+    let lan = std::env::var_os("TAMALE_FAKE_LAN").is_some();
+    let mut server = Server::start(lan).await.unwrap();
+    let mut entries = vec![Entry::Info(
+        "Welcome! Type a request and press Enter. /help for commands.".into(),
+    )];
+    if std::env::var_os("TAMALE_FAKE_EMPTY").is_none() {
+        entries.extend([
+            Entry::User("What needs me right now?".into()),
+            Entry::Tool {
+                name: "list_tickets".into(),
+                summary: String::new(),
+                description: "Look at the board".into(),
+                output: Some((
+                    "7 tickets (1 in review, 1 working, 1 ready, 2 in the backlog)".into(),
+                    false,
+                )),
+            },
+            Entry::Assistant(
+                "**T-1 “Rate limits on search”** is up for review: dev-1 says it's ready, with \
+                 tests. That one is waiting on your go or no go.\n\n\
+                 - **T-7 “Cache avatars at the edge”** failed: the CDN rejected the purge key.\n\
+                 - **T-3 “Fix the flaky login test”** is ready and assigned to dev-1, not started."
+                    .into(),
+            ),
+        ]);
+    }
+    fn board<'a>(entries: &'a [Entry], shop: &crate::factory::Shop) -> View<'a> {
+        View {
+            status: Status {
+                project: "factory".into(),
+                cwd: "~".into(),
+                model: "Claude Opus 5.5".into(),
+                backend: "Anthropic API".into(),
+                signed_in: true,
+                mode: "auto".into(),
+                thinking: "adaptive".into(),
+                window: 200_000,
+                context: 9_000,
+                cost: 0.08,
+                factory: true,
+                asks: true,
+                ..Status::default()
+            },
+            factory: Some(shop.view()),
+            reviews: shop
+                .reviews()
+                .into_iter()
+                .map(|(ticket, root, base)| ReviewRoot { ticket, root, base })
+                .collect(),
+            ..view(entries)
+        }
+    }
+    server.sync(board(&entries, &shop));
+    println!("URL={}", server.url);
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(end) => break,
+            Some(()) = changes.recv() => server.sync(board(&entries, &shop)),
+            Some(event) = server.events.recv() => match event {
+                WebEvent::Connected(id) => {
+                    server.sync(board(&entries, &shop));
+                    server.welcome(id);
+                }
+                WebEvent::FactoryOp { tab, seq, request } => {
+                    println!("OP={request}");
+                    let reply = match shop.op(&request).await {
+                        Ok(message) => json!({ "t": "factory_op", "seq": seq, "ok": true, "message": message }),
+                        Err(error) => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error }),
+                    };
+                    server.replier().send(tab, reply.to_string());
+                    server.sync(board(&entries, &shop));
+                }
+                WebEvent::Send(text) => println!("SEND={text:?}"),
+                _ => {}
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// A dev's page with work up for review: its ticket in the top bar, the review as its last
+/// reply, the verdict above the prompt, and the code view on the change. A verdict is
+/// printed (`VERDICT=…`) and acted out: a go ships, a no go comes back as round 2. Prints
+/// `URL=<url>` and serves for TAMALE_FAKE_SECONDS (default 120).
+/// `cargo test --bin tamale fake_dev_page -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn fake_dev_page() {
+    let seconds: u64 = std::env::var("TAMALE_FAKE_SECONDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120);
+    let (repo, base) = changed_repo();
+    let review = crate::factory::stand_in::REVIEW;
+    let mut entries = vec![
+        Entry::Info("Welcome! Type a request and press Enter. /help for commands.".into()),
+        Entry::User("# Ticket T-1: Rate limits on search\n\n- Project: api\n\n## Description\n\nLimit each client to 10 requests a second.".into()),
+        Entry::Tool {
+            name: "worker".into(),
+            summary: "rate-limits".into(),
+            description: "Hand the spec to a worker".into(),
+            output: Some(("The worker finished (session 5120).\nBranch: tamale/rate-limits".into(), false)),
+        },
+        Entry::Tool {
+            name: "submit_review".into(),
+            summary: "Rate limits on search, with tests".into(),
+            description: "Put the work up for review".into(),
+            output: Some(("The ticket is up for review.".into(), false)),
+        },
+        Entry::Assistant(review.into()),
+    ];
+    let mut dev = wire::Dev {
+        ticket: "T-1".into(),
+        title: "Rate limits on search".into(),
+        phase: "review".into(),
+        round: 1,
+        branch: "tamale/rate-limits".into(),
+        worktree: repo.display().to_string(),
+        base: base.clone(),
+        headline: "Rate limits on search, with tests".into(),
+        review: review.into(),
+    };
+    fn page<'a>(
+        entries: &'a [Entry],
+        dev: &wire::Dev,
+        repo: &std::path::Path,
+        running: bool,
+    ) -> View<'a> {
+        let busy = matches!(dev.phase.as_str(), "working" | "review" | "shipping");
+        View {
+            status: Status {
+                project: "api".into(),
+                cwd: "~/dev/api".into(),
+                model: "Claude Opus 5.5".into(),
+                backend: "Anthropic API".into(),
+                signed_in: true,
+                mode: "auto".into(),
+                thinking: "adaptive".into(),
+                window: 200_000,
+                context: 21_000,
+                cost: 0.31,
+                running,
+                dev: true,
+                asks: true,
+                ..Status::default()
+            },
+            roots: vec![repo.to_path_buf()],
+            dev: Some(dev.clone()),
+            reviews: busy
+                .then(|| ReviewRoot {
+                    ticket: String::new(),
+                    root: repo.to_path_buf(),
+                    base: dev.base.clone(),
+                })
+                .into_iter()
+                .collect(),
+            ..view(entries)
+        }
+    }
+    let mut server = Server::start(false).await.unwrap();
+    server.sync(page(&entries, &dev, &repo, false));
+    println!("URL={}", server.url);
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let step = std::time::Duration::from_millis(2500);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(end) => break,
+            Some(event) = server.events.recv() => match event {
+                WebEvent::Connected(id) => {
+                    server.sync(page(&entries, &dev, &repo, false));
+                    server.welcome(id);
+                }
+                WebEvent::Verdict { go, feedback } => {
+                    println!("VERDICT={}", json!({ "go": go, "feedback": feedback }));
+                    if go {
+                        entries.push(Entry::User(crate::dev::GO_SHOWN.into()));
+                        dev.phase = "shipping".into();
+                        server.sync(page(&entries, &dev, &repo, true));
+                        tokio::time::sleep(step).await;
+                        entries.push(Entry::Assistant("Shipped: merged `tamale/rate-limits` into `main` and pushed.".into()));
+                        dev.phase = "shipped".into();
+                        dev.headline = "Merged into main and pushed (4f9e2c1).".into();
+                    } else {
+                        entries.push(Entry::User(crate::dev::no_go_shown(&feedback)));
+                        dev.phase = "working".into();
+                        dev.round += 1;
+                        server.sync(page(&entries, &dev, &repo, true));
+                        tokio::time::sleep(step).await;
+                        entries.push(Entry::Assistant("**Round 2.** The limit is configurable now, as asked.".into()));
+                        dev.phase = "review".into();
+                        dev.headline = "Round 2: the limit is configurable".into();
+                    }
+                    server.sync(page(&entries, &dev, &repo, false));
+                }
+                WebEvent::Send(text) => println!("SEND={text:?}"),
+                _ => {}
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&repo);
 }
 
 /// A stand-in session for the iOS app's integration test (`apple/scripts/integration.sh`):
@@ -2011,6 +2470,10 @@ fn the_artifact_guide_lists_every_component_and_its_examples_draw() {
     for doc in [LONG_ARTIFACT, SHOWCASE_ARTIFACT, LESSON_ARTIFACT] {
         assert_eq!(openui::problems(doc), Vec::<String>::new(), "{doc}");
     }
+    // The review a stand-in dev puts up (`fake_factory_page`, `fake_dev_page`).
+    let (_, blocks) = render::split_artifacts(crate::factory::stand_in::REVIEW);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(openui::problems(&blocks[0].0), Vec::<String>::new());
 }
 
 /// Writes the page the iOS app is sent for the showcase artifact (or `TAMALE_PAGE_SRC`) to `TAMALE_PAGE_OUT`, for

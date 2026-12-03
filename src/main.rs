@@ -9,7 +9,9 @@ mod chef;
 mod cli;
 mod clipboard;
 mod config;
+mod dev;
 mod diff;
+mod factory;
 mod permissions;
 #[cfg(unix)]
 mod remote;
@@ -84,7 +86,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
         return update::run().await;
     }
     #[cfg(unix)]
-    let (host, chef_lock) = {
+    let (host, chef_lock, factory_lock) = {
         if let Some(command) = &cli.command {
             return background::client::run_command(command).await;
         }
@@ -100,15 +102,26 @@ async fn start(cli: cli::Cli) -> Result<()> {
         let chef_lock = (cli.chef && (cli.server || cli.foreground))
             .then(background::hold_chef_lock)
             .transpose()?;
+        // And one factory, which is the only writer of its board.
+        let factory_lock = (cli.factory && (cli.server || cli.foreground))
+            .then(background::hold_factory_lock)
+            .transpose()?;
         // Listening before anything slow, so the client has something to connect to.
+        let kind = background::Kind {
+            chef: cli.chef,
+            dev: cli.dev,
+            factory: cli.factory,
+        };
         let host = cli
             .server
-            .then(|| background::Host::bind(cli.chef))
+            .then(|| background::Host::bind(kind))
             .transpose()?;
-        (host, chef_lock)
+        (host, chef_lock, factory_lock)
     };
+    #[cfg(unix)]
+    let _factory_lock = factory_lock;
     #[cfg(not(unix))]
-    if cli.command.is_some() || cli.chef_off {
+    if cli.command.is_some() || cli.chef_off || cli.factory || cli.dev {
         bail!("Background sessions aren't available on this platform.");
     }
     let mut workspace = workspace::Workspace::current()?;
@@ -195,7 +208,12 @@ async fn start(cli: cli::Cli) -> Result<()> {
 
     #[cfg(unix)]
     if !cli.server && !cli.foreground {
-        return background::client::start_and_attach(cli.chef).await;
+        let kind = background::Kind {
+            chef: cli.chef,
+            dev: cli.dev,
+            factory: cli.factory,
+        };
+        return background::client::start_and_attach(kind).await;
     }
     #[cfg(unix)]
     let screen = match host {
@@ -208,6 +226,10 @@ async fn start(cli: cli::Cli) -> Result<()> {
     let (mut app, rx) = App::new_with_channel(backend, settings, workspace);
     app.load_prompt_history();
     app.preload_diff();
+    // Before a session is resumed: a dev picks its ticket back up with it.
+    if cli.dev {
+        app.set_dev();
+    }
     match cli.resume {
         Some(cli::Resume::Latest) => match session::list(Some(&std::env::current_dir()?)).first() {
             Some(latest) => app.resume(&latest.id),
@@ -223,11 +245,14 @@ async fn start(cli: cli::Cli) -> Result<()> {
         app.set_chef();
         app.refresh_kitchen();
     }
+    if cli.factory {
+        app.set_factory().map_err(|e| anyhow::anyhow!(e))?;
+    }
     if let Some(dir) = &cli.worker {
         app.start_worker(dir)?;
     }
     #[cfg(unix)]
-    if !cli.chef && cli.worker.is_none() {
+    if !cli.chef && !cli.factory && cli.worker.is_none() {
         app.mention_open_sessions();
     }
     if choose_backend {
@@ -474,8 +499,10 @@ async fn connect_hub_on_start(app: &mut App, web: &mut Option<web::Server>) {
     if app.is_remote_only() {
         return;
     }
-    // A chef is reachable from the start, so a phone can talk to it too.
-    if hub.connect != config::HubConnect::Auto && !(app.is_chef() && hub.key.is_some()) {
+    // A chef is reachable from the start, so a phone can talk to it too. So are a factory,
+    // for its board, and a dev, which a factory on another machine reaches this way.
+    let from_start = app.is_chef() || app.is_factory() || app.is_dev();
+    if hub.connect != config::HubConnect::Auto && !(from_start && hub.key.is_some()) {
         return;
     }
     if let Err(message) = hub.key_bytes() {
@@ -709,6 +736,19 @@ async fn run(
                                         replier.send(tab, later.await.to_string());
                                     });
                                 }
+                            }
+                        }
+                        web::WebEvent::Ticket { id, title, text } => {
+                            app.take_ticket(id, title, text)
+                        }
+                        web::WebEvent::Verdict { go, feedback } => app.verdict(go, &feedback),
+                        web::WebEvent::FactoryOp { tab, seq, request } => {
+                            if let Some(web) = &web {
+                                let replier = web.replier();
+                                let reply = app.factory_op(seq, request);
+                                tokio::spawn(async move {
+                                    replier.send(tab, reply.await.to_string());
+                                });
                             }
                         }
                         web::WebEvent::Ask { tab, id, question } => {

@@ -1293,6 +1293,8 @@ mod tests {
             since: 0,
             sid: String::new(),
             chef,
+            dev: false,
+            factory: false,
         }
     }
 

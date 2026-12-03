@@ -417,7 +417,12 @@ impl App {
             history,
             prompt,
             thread: None,
-            config: self.settings.turn_config(self.context_tokens),
+            // As the session's own turns are, so its instructions and tools are the ones its
+            // history was written with (a dev's has calls to a dev's tools).
+            config: agent::TurnConfig {
+                role: self.role(),
+                ..self.settings.turn_config(self.context_tokens)
+            },
             workspace: self.workspace.clone(),
         };
         let policy = self.permissions.lock().unwrap().look_only();

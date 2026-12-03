@@ -8,10 +8,13 @@ use dioxus::prelude::*;
 use futures_channel::oneshot;
 use serde_json::{Value, json};
 
+use crate::board::BoardUi;
 use crate::host::{self, Place};
 use crate::html;
 use crate::voice::Voice;
-use crate::wire::{self, Approval, Entry, Kitchen, Model, Questions, SavedSession, Status};
+use crate::wire::{
+    self, Approval, Dev, Entry, Factory, Kitchen, Model, Questions, SavedSession, Status,
+};
 
 thread_local! {
     /// The scope the session on screen lives in (see [`spawn_session`]), and which session
@@ -244,6 +247,10 @@ pub enum Layer {
     Models,
     Kitchen,
     Mcp,
+    /// A factory's dialogs: a ticket open for review, one being written, and its devs.
+    Ticket,
+    TicketEditor,
+    Devs,
 }
 
 /// The connection's own state, which nothing draws.
@@ -296,6 +303,9 @@ pub struct Mem {
     pub kitchen_seen: HashMap<String, String>,
     pub layers: Vec<Layer>,
     pub chef_ready: bool,
+    pub factory_ready: bool,
+    /// Where each of a factory's tickets was when the board was last drawn.
+    pub tickets_seen: HashMap<String, String>,
 }
 
 /// Everything the page knows about the session. It's `Copy`: every handle is a signal.
@@ -319,6 +329,14 @@ pub struct App {
     pub kitchen_open: Signal<bool>,
     pub kitchen_drawer: Signal<bool>,
     pub kitchen_changed: Signal<HashSet<String>>,
+    /// A factory's board, and whether this session is one.
+    pub factory: Signal<Option<Factory>>,
+    pub is_factory: Signal<bool>,
+    /// What's open over the board, and the tickets that just moved.
+    pub board: Signal<BoardUi>,
+    pub tickets_changed: Signal<HashSet<String>>,
+    /// Where a dev is with its ticket, in a dev.
+    pub dev: Signal<Option<Dev>>,
     pub conn_view: Signal<ConnView>,
     pub lock: Signal<Option<Lock>>,
     pub toast: Signal<Option<String>>,
@@ -398,6 +416,11 @@ impl App {
             kitchen_open: Signal::new(false),
             kitchen_drawer: Signal::new(false),
             kitchen_changed: Signal::new(HashSet::new()),
+            factory: Signal::new(None),
+            is_factory: Signal::new(false),
+            board: Signal::new(BoardUi::default()),
+            tickets_changed: Signal::new(HashSet::new()),
+            dev: Signal::new(None),
             conn_view: Signal::new(ConnView {
                 kind: "",
                 title: "Connecting…".into(),
@@ -460,6 +483,16 @@ impl App {
         *self.chef.peek()
     }
 
+    pub fn is_factory(&self) -> bool {
+        *self.is_factory.peek()
+    }
+
+    /// Whether the session works in a repository, whose code the page can show: a chef
+    /// looks after sessions and a factory after tickets.
+    pub fn has_code(&self) -> bool {
+        !self.is_chef() && !self.is_factory()
+    }
+
     pub fn running(&self) -> bool {
         self.status.peek().as_ref().is_some_and(|s| s.running)
     }
@@ -498,6 +531,7 @@ impl App {
         let status = self.status.peek();
         let name = match status.as_ref() {
             Some(s) if s.chef => "chef".to_string(),
+            Some(s) if s.factory => "factory".to_string(),
             Some(s) => s.project.clone(),
             None => String::new(),
         };
@@ -568,6 +602,16 @@ impl App {
             "kitchen" => {
                 if let Some(kitchen) = wire::read_opt::<Kitchen>(m.get("kitchen")) {
                     self.apply_kitchen(kitchen);
+                }
+            }
+            "factory" => {
+                if let Some(factory) = wire::read_opt::<Factory>(m.get("factory")) {
+                    self.apply_factory(factory);
+                }
+            }
+            "dev" => {
+                if let Some(dev) = wire::read_opt::<Dev>(m.get("dev")) {
+                    self.apply_dev(dev);
                 }
             }
             "mcp" => self.on_mcp(&m, seq, latest("mcp")),
@@ -658,6 +702,12 @@ impl App {
         let was_running = self.running();
         if s.chef {
             self.set_up_chef();
+        }
+        if s.factory {
+            self.set_up_factory();
+        }
+        if s.dev {
+            host::body_class("dev", true);
         }
         let now = host::now_ms() / 1000.0;
         let run_since = self.mem.read().run_since;
@@ -1113,6 +1163,9 @@ impl App {
             Some(Layer::Models) => self.close_models(),
             Some(Layer::Kitchen) => self.close_kitchen(),
             Some(Layer::Mcp) => self.close_mcp(),
+            Some(Layer::Ticket) => self.close_ticket(),
+            Some(Layer::TicketEditor) => self.close_editor(),
+            Some(Layer::Devs) => self.close_devs(),
             None => {}
         }
     }

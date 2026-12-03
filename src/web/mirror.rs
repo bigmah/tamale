@@ -28,6 +28,11 @@ pub(super) struct Mirror {
     approval: String,
     question: String,
     kitchen: String,
+    dev: String,
+    /// A factory's board as it was last given, and as it was sent: rendering its reviews
+    /// is only done again when one of them changed.
+    factory_given: String,
+    factory: String,
     pub(super) artifacts: Arc<Mutex<Artifacts>>,
 }
 
@@ -75,6 +80,34 @@ impl Mirror {
             }
             self.kitchen = kitchen;
         }
+        // Only a dev has a ticket, and only a factory a board.
+        let dev = match &view.dev {
+            Some(dev) => json!({ "t": "dev", "dev": dev }).to_string(),
+            None => String::new(),
+        };
+        if dev != self.dev {
+            if !dev.is_empty() {
+                out.push(dev.clone());
+            }
+            self.dev = dev;
+        }
+        let given = match &view.factory {
+            Some(factory) => json!(factory).to_string(),
+            None => String::new(),
+        };
+        if given != self.factory_given {
+            self.factory = match &view.factory {
+                Some(factory) => {
+                    let board = self.board(factory, view.artifact_dir.as_deref());
+                    json!({ "t": "factory", "factory": board }).to_string()
+                }
+                None => String::new(),
+            };
+            if !self.factory.is_empty() {
+                out.push(self.factory.clone());
+            }
+            self.factory_given = given;
+        }
         self.hub_status = relay::HubStatus {
             busy: view.status.running || view.status.compacting,
             approval: view.approval.is_some() || view.question.is_some(),
@@ -107,9 +140,29 @@ impl Mirror {
                 self.approval.clone(),
                 self.question.clone(),
                 self.kitchen.clone(),
+                self.dev.clone(),
+                self.factory.clone(),
             ])
             .filter(|m| !m.is_empty())
             .collect()
+    }
+
+    /// A factory's board as a page shows it: each review as the reply it is, its artifacts
+    /// kept here to be asked for, and each answer a dev gave as markdown drawn.
+    fn board(&self, factory: &wire::Factory, dir: Option<&std::path::Path>) -> wire::Factory {
+        let mut board = factory.clone();
+        for review in board.tickets.iter_mut().filter_map(|t| t.review.as_mut()) {
+            let reply = wire_entry(&Entry::Assistant(review.md.clone()), &self.artifacts, dir);
+            if let wire::Entry::Assistant { html, .. } = reply {
+                review.html = html;
+            }
+            for asked in &mut review.asked {
+                if let Some(answer) = &asked.answer {
+                    asked.html = render::markdown(answer);
+                }
+            }
+        }
+        board
     }
 
     /// The entries from `from` on, replacing whatever the tab has from there.

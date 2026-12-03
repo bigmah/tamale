@@ -25,19 +25,33 @@ const DESCRIPTION_SCHEMA: &str = "Short (3-10 words) description of what this st
     shown to the user as the step's label, e.g. \"Find where tool calls are rendered\" or \
     \"Run tests to check the scroll fix\". Write it in the imperative mood.";
 
-/// The tools a turn offers: a chef's (see [`crate::chef`]), a worker's (see
-/// [`crate::worker`]: no questions, no workers) or a coding agent's.
-pub fn definitions_for(chef: bool, worker: bool) -> Vec<ToolDefinition> {
-    if chef {
-        let mut defs = crate::chef::definitions();
-        defs.push(ask::definition());
-        with_descriptions(defs)
-    } else if worker {
-        let mut defs = definitions();
-        defs.retain(|d| d.name != ASK_USER && d.name != crate::worker::TOOL);
-        defs
-    } else {
-        definitions()
+/// The tools a turn offers, by its role: a chef's or a factory's own (see [`crate::chef`]
+/// and [`crate::factory`]), a worker's (see [`crate::worker`]: no questions, no workers),
+/// a dev's (see [`crate::dev`]: a coding agent's and its own) or a coding agent's.
+pub fn definitions_for(role: crate::agent::Role) -> Vec<ToolDefinition> {
+    use crate::agent::Role;
+    match role {
+        Role::Chef => {
+            let mut defs = crate::chef::definitions();
+            defs.push(ask::definition());
+            with_descriptions(defs)
+        }
+        Role::Factory => {
+            let mut defs = crate::factory::definitions();
+            defs.push(ask::definition());
+            with_descriptions(defs)
+        }
+        Role::Worker => {
+            let mut defs = definitions();
+            defs.retain(|d| d.name != ASK_USER && d.name != crate::worker::TOOL);
+            defs
+        }
+        Role::Dev => {
+            let mut defs = definitions();
+            defs.extend(with_descriptions(crate::dev::definitions()));
+            defs
+        }
+        Role::Coder => definitions(),
     }
 }
 
@@ -169,7 +183,10 @@ pub fn describe(name: &str, args: &Value) -> String {
             return d.lines().next().unwrap_or(d).to_string();
         }
     }
-    if let Some(label) = crate::chef::describe(name, args) {
+    if let Some(label) = crate::chef::describe(name, args)
+        .or_else(|| crate::factory::describe(name, args))
+        .or_else(|| crate::dev::describe(name))
+    {
         return label;
     }
     let target = summarize(name, args);
@@ -202,7 +219,10 @@ pub fn summarize(name: &str, args: &Value) -> String {
             .unwrap_or("")
             .to_string()
     };
-    if let Some(summary) = crate::chef::summarize(name, args) {
+    if let Some(summary) = crate::chef::summarize(name, args)
+        .or_else(|| crate::factory::summarize(name, args))
+        .or_else(|| crate::dev::summarize(name, args))
+    {
         return summary;
     }
     match name {

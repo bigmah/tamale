@@ -1,0 +1,553 @@
+use std::sync::Mutex;
+
+use super::*;
+
+/// A shop on a board of its own, with what it said and what it sent each dev.
+struct Bench {
+    shop: Arc<Shop>,
+    said: Arc<Mutex<Vec<Result<String, String>>>>,
+    sent: Arc<Mutex<Vec<(String, Value)>>>,
+    dir: PathBuf,
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn bench() -> Bench {
+    let dir = std::env::temp_dir().join(format!("tamale-factory-{}", crate::session::new_id()));
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let heard = said.clone();
+    let shop = Shop::at(
+        dir.join("board.json"),
+        HubSettings::default(),
+        move |said| {
+            if let Some(said) = said {
+                heard.lock().unwrap().push(said);
+            }
+        },
+    )
+    .unwrap();
+    Bench {
+        shop,
+        said,
+        sent: Arc::new(Mutex::new(Vec::new())),
+        dir,
+    }
+}
+
+impl Bench {
+    /// Puts a dev on the board, connected: what's sent to it is kept.
+    fn dev(&self, cwd: &str) -> String {
+        let mut state = self.shop.state.lock().unwrap();
+        let id = state
+            .board
+            .add_dev(DevEntry {
+                sid: format!("sid-{cwd}"),
+                host: "laptop".into(),
+                cwd: cwd.into(),
+                ..DevEntry::default()
+            })
+            .id
+            .clone();
+        state.live.insert(
+            id.clone(),
+            Live {
+                online: true,
+                here: true,
+                ..Live::default()
+            },
+        );
+        let (sent, to) = (self.sent.clone(), id.clone());
+        state.lines.insert(
+            id.clone(),
+            Arc::new(move |message| sent.lock().unwrap().push((to.clone(), message))),
+        );
+        id
+    }
+
+    fn ticket(&self, title: &str) -> String {
+        self.shop
+            .write_ticket(&json!({ "title": title, "acceptance": "It works." }))
+            .unwrap();
+        self.shop
+            .state
+            .lock()
+            .unwrap()
+            .board
+            .tickets
+            .last()
+            .unwrap()
+            .id
+            .clone()
+    }
+
+    fn status(&self, ticket: &str) -> Status {
+        self.shop
+            .state
+            .lock()
+            .unwrap()
+            .board
+            .ticket(ticket)
+            .unwrap()
+            .status
+    }
+
+    fn last_sent(&self) -> (String, Value) {
+        self.sent
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("nothing was sent")
+    }
+
+    /// The dev says where it is with `ticket`, between turns.
+    fn says(&self, dev: &str, ticket: &str, phase: &str, round: u32, review: &str) {
+        self.shop.heard(
+            dev,
+            Heard::Dev(Box::new(wire::Dev {
+                ticket: ticket.into(),
+                title: "t".into(),
+                phase: phase.into(),
+                round,
+                branch: "tamale/rate-limits".into(),
+                worktree: "/nowhere/worktree".into(),
+                base: "a".repeat(40),
+                headline: format!("{phase} headline"),
+                review: review.into(),
+            })),
+        );
+    }
+
+    fn running(&self, dev: &str, running: bool) {
+        self.shop.heard(
+            dev,
+            Heard::Status(Box::new(wire::Status {
+                dev: true,
+                running,
+                ..wire::Status::default()
+            })),
+        );
+    }
+}
+
+#[test]
+fn every_tool_has_a_label_and_a_summary() {
+    let args = json!({
+        "ticket": "T-1", "dev": "dev-1", "session": "a1b2c3", "dir": "~/dev/api",
+        "title": "Rate limits", "verdict": "go", "question": "q", "message": "m",
+    });
+    for def in definitions() {
+        assert!(is_tool(&def.name), "{}", def.name);
+        assert!(describe(&def.name, &args).is_some(), "{}", def.name);
+        assert!(summarize(&def.name, &args).is_some(), "{}", def.name);
+    }
+    assert_eq!(
+        describe(WRITE_TICKET, &json!({})).unwrap(),
+        "Write a ticket"
+    );
+    assert_eq!(
+        summarize(
+            VERDICT,
+            &json!({ "ticket": "T-1", "verdict": "no_go", "feedback": "Use a bucket" })
+        )
+        .unwrap(),
+        "T-1: no_go · Use a bucket"
+    );
+    for acting in ACTING {
+        assert!(is_tool(acting));
+    }
+}
+
+#[test]
+fn a_ticket_is_written_assigned_and_moved_by_hand_until_a_dev_has_it() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let said = bench
+        .shop
+        .write_ticket(&json!({ "title": "Rate limits", "effort": "M", "repos": ["~/dev/api"] }))
+        .unwrap();
+    assert_eq!(said, "T-1 “Rate limits” is in backlog.");
+    assert!(bench.shop.write_ticket(&json!({ "title": " " })).is_err());
+    // Giving it to a dev picks it up; its fields stay.
+    let said = bench
+        .shop
+        .write_ticket(&json!({ "ticket": "1", "dev": dev, "ship_plan": "Merge to main" }))
+        .unwrap();
+    assert_eq!(said, "T-1 “Rate limits” is in ready, assigned to dev-1.");
+    let view = bench.shop.view();
+    assert_eq!(view.tickets[0].effort, "M");
+    assert_eq!(view.tickets[0].ship_plan, "Merge to main");
+    // A ticket only gets past ready through a dev.
+    let refused = bench
+        .shop
+        .write_ticket(&json!({ "ticket": "T-1", "status": "review" }));
+    assert!(refused.unwrap_err().contains("through a dev"));
+    assert!(
+        bench
+            .shop
+            .write_ticket(&json!({ "ticket": "T-1", "dev": "dev-9" }))
+            .unwrap_err()
+            .contains("no dev")
+    );
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": "T-1", "status": "done" }))
+        .unwrap();
+    assert_eq!(bench.status("T-1"), Status::Done);
+    // The board on disk is the board.
+    let read = Board::load(&bench.dir.join("board.json")).unwrap();
+    assert_eq!(read.tickets[0].status, Status::Done);
+    assert_eq!(read.devs.len(), 1);
+}
+
+#[test]
+fn starting_a_ticket_sends_it_to_its_dev_which_then_moves_it() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    assert!(
+        bench
+            .shop
+            .start_ticket(&ticket, None)
+            .unwrap_err()
+            .contains("isn't assigned")
+    );
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    let (to, message) = bench.last_sent();
+    assert_eq!(to, dev);
+    assert_eq!(message["t"], "ticket");
+    assert_eq!(message["id"], "T-1");
+    assert!(
+        message["text"]
+            .as_str()
+            .unwrap()
+            .contains("## Acceptance\n\nIt works.")
+    );
+    assert_eq!(bench.status(&ticket), Status::Working);
+
+    // What the dev says of an earlier run of the ticket doesn't count...
+    bench.says(&dev, &ticket, "failed", 1, "");
+    assert_eq!(bench.status(&ticket), Status::Working);
+    // ...until it has taken this one.
+    bench.running(&dev, true);
+    bench.says(&dev, &ticket, "working", 1, "");
+    // Up for review, but still writing the review.
+    bench.says(&dev, &ticket, "review", 1, "");
+    assert_eq!(bench.status(&ticket), Status::Working);
+    bench.says(
+        &dev,
+        &ticket,
+        "review",
+        1,
+        "## Review\n\nAdded a token bucket.",
+    );
+    assert_eq!(
+        bench.status(&ticket),
+        Status::Working,
+        "its turn hasn't ended"
+    );
+    bench.running(&dev, false);
+    assert_eq!(bench.status(&ticket), Status::Review);
+    let view = bench.shop.view();
+    let review = view.tickets[0].review.as_ref().unwrap();
+    assert_eq!(review.md, "## Review\n\nAdded a token bucket.");
+    assert_eq!(
+        (review.round, review.branch.as_str()),
+        (1, "tamale/rate-limits")
+    );
+    assert!(!review.code, "its worktree isn't a directory here");
+    assert_eq!(view.tickets[0].note, "review headline");
+    assert_eq!(view.devs[0].ticket, "T-1");
+}
+
+#[test]
+fn a_no_go_goes_back_with_feedback_and_a_go_ships_it() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    assert!(
+        bench
+            .shop
+            .verdict(&ticket, true, "")
+            .unwrap_err()
+            .contains("isn't up for review")
+    );
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "review", 1, "First go.");
+    assert_eq!(bench.status(&ticket), Status::Review);
+
+    assert!(
+        bench
+            .shop
+            .verdict(&ticket, false, " ")
+            .unwrap_err()
+            .contains("feedback")
+    );
+    bench
+        .shop
+        .verdict(&ticket, false, "Use a token bucket")
+        .unwrap();
+    let (_, message) = bench.last_sent();
+    assert_eq!(
+        (
+            message["t"].as_str(),
+            message["go"].as_bool(),
+            message["feedback"].as_str()
+        ),
+        (Some("verdict"), Some(false), Some("Use a token bucket"))
+    );
+    assert_eq!(bench.status(&ticket), Status::Working);
+
+    // The second round's review replaces the first; the no goes are kept with it.
+    bench.says(&dev, &ticket, "working", 2, "");
+    bench.says(&dev, &ticket, "review", 2, "Second go.");
+    let view = bench.shop.view();
+    let review = view.tickets[0].review.as_ref().unwrap();
+    assert_eq!((review.round, review.md.as_str()), (2, "Second go."));
+    assert_eq!(review.feedback, ["Use a token bucket"]);
+    assert_eq!(view.tickets[0].round, 2);
+
+    bench.shop.verdict(&ticket, true, "").unwrap();
+    assert_eq!(bench.last_sent().1["go"], true);
+    assert_eq!(bench.status(&ticket), Status::Shipping);
+    bench.says(&dev, &ticket, "shipping", 2, "Second go.");
+    bench.says(&dev, &ticket, "shipped", 2, "Second go.");
+    assert_eq!(bench.status(&ticket), Status::Done);
+    assert_eq!(bench.shop.view().tickets[0].note, "shipped headline");
+    // Done is done: what the dev says after doesn't move it.
+    bench.says(&dev, &ticket, "failed", 2, "");
+    assert_eq!(bench.status(&ticket), Status::Done);
+    assert!(
+        bench.said.lock().unwrap().is_empty(),
+        "nothing went wrong saving"
+    );
+}
+
+#[test]
+fn a_dev_takes_one_ticket_at_a_time_and_has_to_be_reachable() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let first = bench.ticket("Rate limits");
+    let second = bench.ticket("Dark mode");
+    bench.shop.start_ticket(&first, Some(&dev)).unwrap();
+    let refused = bench.shop.start_ticket(&second, Some(&dev)).unwrap_err();
+    assert!(
+        refused.contains("is on T-1") && refused.contains("one ticket at a time"),
+        "{refused}"
+    );
+    assert_eq!(
+        bench.status(&second),
+        Status::Ready,
+        "assigned, not started"
+    );
+    // A ticket a dev has stays with it, and on the board, until it's taken back.
+    assert!(
+        bench
+            .shop
+            .delete_ticket(&first)
+            .unwrap_err()
+            .contains("Take it back")
+    );
+    assert!(bench.shop.remove_dev(&dev).unwrap_err().contains("T-1"));
+    assert!(
+        bench
+            .shop
+            .write_ticket(&json!({ "ticket": first, "status": "backlog" }))
+            .unwrap_err()
+            .contains("moves as the dev works")
+    );
+    bench.shop.take_back(&first).unwrap();
+    assert_eq!(bench.status(&first), Status::Ready);
+    // The dev's word on the ticket it no longer has doesn't move it.
+    bench.says(&dev, &first, "working", 1, "");
+    assert_eq!(bench.status(&first), Status::Ready);
+
+    bench.shop.heard(
+        &dev,
+        Heard::Connecting(Some("tamale is offline there.".into())),
+    );
+    let refused = bench.shop.start_ticket(&second, None).unwrap_err();
+    assert!(
+        refused.contains("can't be reached") && refused.contains("offline"),
+        "{refused}"
+    );
+    assert_eq!(bench.shop.view().devs[0].state, "offline");
+}
+
+#[test]
+fn a_question_about_a_review_shows_with_it_once_the_dev_answers() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    assert!(
+        bench
+            .shop
+            .ask_about(&ticket, "Why?")
+            .unwrap_err()
+            .contains("no review")
+    );
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "review", 1, "Done.");
+    bench
+        .shop
+        .ask_about(&ticket, "Why a token bucket?")
+        .unwrap();
+    let (_, message) = bench.last_sent();
+    assert_eq!(message["t"], "ask");
+    assert_eq!(message["question"], "Why a token bucket?");
+    let asked = |bench: &Bench| bench.shop.view().tickets[0].review.clone().unwrap().asked;
+    assert_eq!(asked(&bench)[0].answer, None);
+    bench.shop.heard(
+        &dev,
+        Heard::Answer {
+            id: message["id"].as_str().unwrap().into(),
+            text: "It **smooths** bursts.".into(),
+            error: false,
+        },
+    );
+    assert_eq!(
+        asked(&bench)[0].answer.as_deref(),
+        Some("It **smooths** bursts.")
+    );
+    // The dev being asked again about the same round keeps what was asked.
+    bench.says(&dev, &ticket, "review", 1, "Done.");
+    assert_eq!(asked(&bench).len(), 1);
+}
+
+#[tokio::test]
+async fn the_page_and_the_agent_work_the_same_board() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let reply = bench
+        .shop
+        .op(&json!({ "op": "save", "title": "Rate limits", "status": "ready" }))
+        .await
+        .unwrap();
+    assert!(reply.contains("T-1"), "{reply}");
+    bench
+        .shop
+        .op(&json!({ "op": "assign", "ticket": "T-1", "dev": dev }))
+        .await
+        .unwrap();
+    bench
+        .shop
+        .op(&json!({ "op": "start", "ticket": "T-1" }))
+        .await
+        .unwrap();
+    assert!(bench.shop.op(&json!({ "op": "explode" })).await.is_err());
+
+    let (listed, failed) = bench.shop.call(TICKETS, &json!({})).await;
+    assert!(
+        !failed && listed.contains("[T-1] working · “Rate limits” · dev-1"),
+        "{listed}"
+    );
+    let (devs, failed) = bench.shop.call(DEVS, &json!({})).await;
+    assert!(
+        !failed && devs.contains("[dev-1] api — laptop:~/dev/api"),
+        "{devs}"
+    );
+    let (read, failed) = bench
+        .shop
+        .call(READ_TICKET, &json!({ "ticket": "1" }))
+        .await;
+    assert!(!failed && read.contains("Status: working"), "{read}");
+    let (refused, failed) = bench
+        .shop
+        .call(VERDICT, &json!({ "ticket": "T-1", "verdict": "maybe" }))
+        .await;
+    assert!(failed && refused.contains("`go` or `no_go`"), "{refused}");
+    // A dev that isn't on the board can't be asked.
+    let (refused, failed) = bench
+        .shop
+        .call(
+            ASK_DEV,
+            &json!({ "dev": "dev-7", "question": "How's it going?" }),
+        )
+        .await;
+    assert!(failed && refused.contains("no dev"), "{refused}");
+    // Its transcript is read from what its connection said.
+    bench.shop.heard(
+        &dev,
+        Heard::Entries {
+            from: 0,
+            items: vec![
+                Entry::User("# Ticket T-1".into()),
+                Entry::Assistant("On it.".into()),
+            ],
+        },
+    );
+    let (read, failed) = bench.shop.call(READ_DEV, &json!({ "dev": "api" })).await;
+    assert!(!failed && read.contains("**Agent:** On it."), "{read}");
+}
+
+#[test]
+fn the_factory_is_told_the_verdict_is_the_users() {
+    let workspace = Workspace {
+        cwd: std::env::temp_dir(),
+        additional_dirs: Vec::new(),
+    };
+    let prompt = system_prompt(&workspace, false);
+    assert!(prompt.contains("Never give a go the user hasn't given"));
+    for def in definitions() {
+        assert!(
+            prompt.contains(&def.name),
+            "the prompt doesn't mention {}",
+            def.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_factorys_turn_offers_only_its_own_tools_and_a_tickets_text_isnt_the_steps_label() {
+    use crate::agent::Role;
+    let defs = crate::tools::definitions_for(Role::Factory);
+    let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+    assert!(names.contains(&WRITE_TICKET) && names.contains(&"ask_user"));
+    for tool in ["bash", "edit_file", "worker", "message_session"] {
+        assert!(!names.contains(&tool), "{tool}");
+    }
+    assert_eq!(names.len(), definitions().len() + 1);
+    // Every tool's `description` is the label of the step, so a ticket's is its `details`.
+    let write = defs.iter().find(|d| d.name == WRITE_TICKET).unwrap();
+    assert!(write.parameters["properties"]["details"].is_object());
+    assert_eq!(write.parameters["required"][0], "description");
+
+    let bench = bench();
+    let (said, failed) = bench
+        .shop
+        .call(
+            WRITE_TICKET,
+            &json!({
+                "description": "Write the rate limit ticket",
+                "title": "Rate limits",
+                "details": "Limit each client to 10 requests a second.",
+            }),
+        )
+        .await;
+    assert!(!failed, "{said}");
+    let ticket = bench.shop.view().tickets[0].clone();
+    assert_eq!(
+        ticket.description,
+        "Limit each client to 10 requests a second."
+    );
+    // A change that gives no details leaves them be.
+    let (said, failed) = bench
+        .shop
+        .call(
+            WRITE_TICKET,
+            &json!({ "description": "Size it", "ticket": "T-1", "effort": "M" }),
+        )
+        .await;
+    assert!(!failed, "{said}");
+    let ticket = bench.shop.view().tickets[0].clone();
+    assert_eq!(
+        (ticket.effort.as_str(), ticket.description.as_str()),
+        ("M", "Limit each client to 10 requests a second.")
+    );
+}

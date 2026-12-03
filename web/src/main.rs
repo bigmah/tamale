@@ -6,6 +6,7 @@
 #![allow(unused_mut)]
 
 mod app;
+mod board;
 mod conn;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop;

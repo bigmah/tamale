@@ -269,8 +269,8 @@ impl Cli for ClaudeCode {
             persist: true,
             max_tokens: turn.config.limits.max_tokens,
             reasoning: turn.config.reasoning,
-            // A chef has only its own tools.
-            external: !turn.config.chef,
+            // A chef has only its own tools, and so has a factory.
+            external: !turn.config.role.own_tools_only(),
         };
         let mut recorder = Recorder::new(turn.history.clone(), tx);
         let tools = cli::tools(&turn, Some(ctx), tx);

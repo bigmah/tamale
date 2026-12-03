@@ -81,9 +81,13 @@ pub async fn run_command(command: &Command) -> Result<()> {
 /// The running session `--continue` attaches to instead of starting one: the latest from
 /// this directory.
 pub fn session_to_rejoin(cli: &Cli) -> Result<Option<u32>> {
-    // There's one chef: `tamale chef` goes back to it wherever it was started.
+    // There's one chef: `tamale chef` goes back to it wherever it was started. The same
+    // goes for the factory.
     if cli.chef {
         return Ok(super::running_chef());
+    }
+    if cli.factory {
+        return Ok(super::running_factory());
     }
     if cli.resume != Some(Resume::Latest) {
         return Ok(None);
@@ -198,11 +202,14 @@ pub async fn web_address(id: u32) -> Result<String> {
     }
 }
 
-/// Starts a server with this command line's arguments and attaches to it.
-pub async fn start_and_attach(chef: bool) -> Result<()> {
+/// Starts a server with this command line's arguments and attaches to it. A chef or a
+/// factory (`kind`) is the machine's only one.
+pub async fn start_and_attach(kind: super::Kind) -> Result<()> {
     let args = std::env::args_os().skip(1);
-    let id = if chef {
+    let id = if kind.chef {
         start_chef(args).await?
+    } else if kind.factory {
+        start_factory(args).await?
     } else {
         start_server(args).await?
     };
@@ -216,6 +223,25 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
+    start_only(args, super::running_chef).await
+}
+
+/// The same for the factory (see [`super::hold_factory_lock`]).
+pub async fn start_factory<I, S>(args: I) -> Result<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    start_only(args, super::running_factory).await
+}
+
+/// Starts a server that's to be the machine's only one of its kind, or finds the one
+/// `running` that started alongside it and got there first.
+async fn start_only<I, S>(args: I, running: fn() -> Option<u32>) -> Result<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
     let failed = match start_server(args).await {
         Ok(id) => return Ok(id),
         Err(e) => e,
@@ -223,7 +249,7 @@ where
     // The one that got the lock may not be listening yet.
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Some(id) = super::running_chef() {
+        if let Some(id) = running() {
             return Ok(id);
         }
         if Instant::now() > deadline {
@@ -502,6 +528,8 @@ mod tests {
             since: 0,
             sid: String::new(),
             chef: false,
+            dev: false,
+            factory: false,
         }]);
         assert!(
             !lines[0].contains('\u{1b}') && !lines[0].contains('\u{7}'),

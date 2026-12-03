@@ -35,9 +35,18 @@ impl App {
         let queued = self.queued_messages();
         let queued_height = queued.len().min(MAX_QUEUED_LINES) as u16;
         let goal_height = self.goal.is_some() as u16;
+        let dev_height = self.dev_line_height();
 
-        let [chat_area, goal_area, queued_area, input_area, status_area] = Layout::vertical([
+        let [
+            chat_area,
+            dev_area,
+            goal_area,
+            queued_area,
+            input_area,
+            status_area,
+        ] = Layout::vertical([
             Constraint::Min(1),
+            Constraint::Length(dev_height),
             Constraint::Length(goal_height),
             Constraint::Length(queued_height),
             Constraint::Length(input_height),
@@ -45,18 +54,28 @@ impl App {
         ])
         .areas(area);
 
-        // A chef keeps its kitchen beside the chat, and welcomes you above it.
+        // A chef keeps its kitchen beside the chat, and welcomes you above it. A factory
+        // does the same with its board.
         let (chat_area, kitchen_area) = self.chef_panel_split(chat_area, area.width);
-        let banner = self.chef_banner_height(chat_area);
+        let (chat_area, board_area) = self.factory_panel_split(chat_area, area.width);
+        let banner = self
+            .chef_banner_height(chat_area)
+            .max(self.factory_banner_height(chat_area));
         let [banner_area, transcript_area] =
             Layout::vertical([Constraint::Length(banner), Constraint::Min(1)]).areas(chat_area);
-        if banner > 0 {
+        if banner > 0 && self.is_factory() {
+            self.draw_factory_banner(frame, banner_area);
+        } else if banner > 0 {
             self.draw_chef_banner(frame, banner_area);
         }
         self.draw_chat(frame, transcript_area);
         if let Some(kitchen_area) = kitchen_area {
             self.draw_kitchen(frame, kitchen_area);
         }
+        if let Some(board_area) = board_area {
+            self.draw_board(frame, board_area);
+        }
+        self.draw_dev_line(frame, dev_area);
         self.draw_goal(frame, goal_area);
         draw_queued(frame, queued_area, &queued);
         self.draw_input(frame, input_area, rows, cursor);
@@ -595,6 +614,10 @@ impl App {
     ) {
         let accent = if self.is_chef() {
             super::chef::CHEF
+        } else if self.is_factory() {
+            super::factory::FACTORY
+        } else if self.is_dev() {
+            super::dev::DEV
         } else {
             Color::Cyan
         };
@@ -609,7 +632,11 @@ impl App {
         let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(border));
-        if let Some(title) = self.chef_input_title() {
+        if let Some(title) = self
+            .chef_input_title()
+            .or_else(|| self.factory_input_title())
+            .or_else(|| self.dev_input_title())
+        {
             block = block.title(title);
         }
         if let Some(title) = self.vim_title() {

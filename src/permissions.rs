@@ -37,6 +37,17 @@ const READ_ONLY_TOOLS: &[&str] = &[
     crate::chef::LIST,
     crate::chef::READ,
     crate::chef::ASK,
+    // A factory's looking: its board, its devs, and questions a dev answers without
+    // them joining its conversation (see `crate::factory`).
+    crate::factory::TICKETS,
+    crate::factory::READ_TICKET,
+    crate::factory::DEVS,
+    crate::factory::ASK_DEV,
+    crate::factory::READ_DEV,
+    // A dev's notes on where its ticket stands, which change nothing themselves: what
+    // ships a ticket are the commands that follow a go (see `crate::dev`).
+    crate::dev::SUBMIT,
+    crate::dev::FINISH,
 ];
 const EDIT_TOOLS: &[&str] = &["write_file", "edit_file"];
 /// What rules call the tools of a CLI's own MCP servers.
@@ -140,7 +151,9 @@ impl Rule {
             && !EDIT_TOOLS.contains(&tool)
             && tool != "bash"
             && tool != MCP
+            && tool != crate::worker::TOOL
             && !crate::chef::is_tool(tool)
+            && !crate::factory::is_tool(tool)
         {
             bail!("unknown tool {tool:?} in permission rule {text:?}");
         }
@@ -277,8 +290,12 @@ impl Policy {
             return Decision::Allow;
         }
         // A chef's message makes another session act, and a worker is a session that acts,
-        // so both are asked about like a command.
-        let acts = tool == "bash" || tool == crate::chef::MESSAGE || tool == crate::worker::TOOL;
+        // so both are asked about like a command. So is what a factory does to a dev:
+        // starting one, giving it a ticket or a verdict, messaging it.
+        let acts = tool == "bash"
+            || tool == crate::chef::MESSAGE
+            || tool == crate::worker::TOOL
+            || crate::factory::ACTING.contains(&tool);
         let needs_approval = match self.mode {
             Mode::Auto | Mode::ReadOnly => false,
             Mode::AcceptEdits => acts,

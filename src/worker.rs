@@ -8,6 +8,9 @@
 //! The tool returns the summary with the branch's commits and diff stat, so the session that
 //! started it can review the worktree and merge.
 //!
+//! A worker starts from `HEAD`, or from the `base` the call names: an earlier worker's
+//! branch, say, when a dev (see [`crate::dev`]) sends its work back for another round.
+//!
 //! Workers can't start workers, and a turn's tool calls run one at a time, so one runs at a
 //! time. A worker is an ordinary background session meanwhile: `/sessions` or `tamale
 //! attach` shows it, and answers its approval prompts if its permission mode asks.
@@ -52,9 +55,9 @@ pub fn definition() -> ToolDefinition {
             done. Use it for a well-specified, self-contained change to do in isolation (a \
             feature, a refactor, a fix) that you'll review and merge afterwards; not for \
             questions or searches (use agent) or small edits you can make directly. The worker \
-            starts from the last commit (HEAD), without uncommitted changes, and sees none of \
-            this conversation, so the spec must stand alone: the goal, the relevant files and \
-            context, constraints, and how to verify it. It can't ask questions, and it commits \
+            starts from the last commit (HEAD, or `base`), without uncommitted changes, and \
+            sees none of this conversation, so the spec must stand alone: the goal, the \
+            relevant files and context, constraints, and how to verify it. It can't ask questions, and it commits \
             its work to its branch. The result names the branch and worktree, with its commits \
             and diff stat: review them (git diff, or read the files in the worktree), then merge \
             with git if it's right. The call waits until the worker finishes."
@@ -69,6 +72,10 @@ pub fn definition() -> ToolDefinition {
                 "name": {
                     "type": "string",
                     "description": "Short name for the branch and worktree, e.g. fix-login-redirect"
+                },
+                "base": {
+                    "type": "string",
+                    "description": "A branch or commit to start from instead of HEAD, e.g. an earlier worker's branch, to build on its work"
                 }
             },
             "required": ["spec"]
@@ -238,9 +245,23 @@ mod running {
                 .context("a worker needs a git repository")?,
         );
         let prefix = git(cwd, &["rev-parse", "--show-prefix"]).await?;
-        let base = git(cwd, &["rev-parse", "HEAD"])
+        let base = match args.get("base").and_then(Value::as_str).map(str::trim) {
+            Some(from) if !from.is_empty() => git(
+                cwd,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    &format!("{from}^{{commit}}"),
+                ],
+            )
             .await
-            .context("a worker starts from a commit, and this repository has none yet")?;
+            .with_context(|| format!("`{from}` isn't a branch or commit to start from"))?,
+            _ => git(cwd, &["rev-parse", "HEAD"])
+                .await
+                .context("a worker starts from a commit, and this repository has none yet")?,
+        };
         exclude_worktrees(cwd).await?;
 
         let wanted = slug(name, spec);
@@ -311,6 +332,11 @@ mod running {
             id,
             finished: false,
         };
+        let _ = tx.send(AgentEvent::WorkerStarted {
+            branch: branch.clone(),
+            worktree: worktree.clone(),
+            base: base.clone(),
+        });
         note(
             tx,
             format!("Worker {id} is working on `{branch}` in `{relative}`"),

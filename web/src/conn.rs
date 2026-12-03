@@ -475,7 +475,7 @@ impl App {
 
     /// How much has changed, for the code button.
     pub fn ask_changes(mut self) {
-        if !self.is_chef() {
+        if self.has_code() {
             self.request("diff_stat", json!({}), "diff_stat");
         }
     }

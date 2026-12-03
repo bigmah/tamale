@@ -46,6 +46,18 @@ pub use gemini::child_env as gemini_env;
 pub use render::{artifact_marker, artifact_title, is_artifact};
 pub use wire::{Approval, Kitchen, KitchenSession, Questions, Status};
 
+/// A change the code view reads in place of the workspace's own: what the branch checked
+/// out in a worktree has committed since the commit the work began at, which is what a go
+/// ships. A dev has one while it's on a ticket (its `ticket`
+/// is empty: it's the page's only one), and a factory one for each ticket in review whose
+/// dev is on this machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewRoot {
+    pub ticket: String,
+    pub root: PathBuf,
+    pub base: String,
+}
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -132,6 +144,24 @@ pub enum WebEvent {
         id: String,
         question: String,
     },
+    /// A ticket from a factory, for a dev to start on (see `crate::dev`).
+    Ticket {
+        id: String,
+        title: String,
+        text: String,
+    },
+    /// The verdict on what a dev put up for review: a go, or a no go with feedback.
+    Verdict {
+        go: bool,
+        feedback: String,
+    },
+    /// Something the page's board asked of a factory (see `crate::factory`), for its
+    /// request `seq`: the answer goes back to tab `tab`.
+    FactoryOp {
+        tab: u64,
+        seq: u64,
+        request: Value,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,6 +183,12 @@ pub struct View<'a> {
     pub artifact_dir: Option<PathBuf>,
     /// A chef's view of the other sessions, for the page's kitchen panel.
     pub kitchen: Option<Kitchen>,
+    /// Where a dev is with its ticket.
+    pub dev: Option<wire::Dev>,
+    /// A factory's board.
+    pub factory: Option<wire::Factory>,
+    /// The changes the code view reads instead of the workspace's.
+    pub reviews: Vec<ReviewRoot>,
 }
 
 /// Sends replies to one tab outside the sync, from a task that finishes later.
@@ -214,6 +250,8 @@ struct Shared {
     artifacts: Arc<Mutex<Artifacts>>,
     /// Where the current session saves its artifacts.
     artifact_dir: Mutex<Option<PathBuf>>,
+    /// The changes the code view reads instead of the workspace's.
+    reviews: Mutex<Vec<ReviewRoot>>,
 }
 
 impl Shared {
@@ -247,6 +285,16 @@ impl Shared {
 
     fn roots(&self) -> Vec<PathBuf> {
         self.roots.lock().unwrap().clone()
+    }
+
+    /// The change the code view shows for `ticket` (a dev's own for `""`), if there is one.
+    fn review(&self, ticket: &str) -> Option<ReviewRoot> {
+        self.reviews
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|review| review.ticket == ticket)
+            .cloned()
     }
 
     /// Registers a tab, local or relayed, and asks the app to welcome it.
@@ -456,6 +504,7 @@ impl Server {
             roots: Mutex::new(Vec::new()),
             artifacts: mirror.artifacts.clone(),
             artifact_dir: Mutex::new(None),
+            reviews: Mutex::new(Vec::new()),
         });
         let router = Router::new()
             .route("/", get(page))
@@ -562,6 +611,17 @@ impl Server {
                 *roots = view.roots.clone();
             }
             changed
+        };
+        // What the code view reads changed: a dev's worker started, or its ticket ended.
+        let roots_changed = {
+            let mut reviews = self.shared.reviews.lock().unwrap();
+            let own =
+                |reviews: &[ReviewRoot]| reviews.iter().find(|r| r.ticket.is_empty()).cloned();
+            let changed = own(&reviews) != own(&view.reviews);
+            if *reviews != view.reviews {
+                *reviews = view.reviews.clone();
+            }
+            roots_changed || changed
         };
         let mut messages = self.mirror.update(&view);
         if let Some(relay) = &self.relay {
@@ -866,17 +926,60 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 let _ = shared.events.send(WebEvent::Answer(answers));
             }
         }
+        // A factory's ticket for this dev, and the verdict on what it put up for review:
+        // from a factory (another tamale), and the verdict from this page's own buttons too.
+        "ticket" => {
+            let _ = shared.events.send(WebEvent::Ticket {
+                id: str_field("id"),
+                title: str_field("title"),
+                text: str_field("text"),
+            });
+        }
+        "verdict" => {
+            let go = request.get("go").and_then(Value::as_bool).unwrap_or(false);
+            let _ = shared.events.send(WebEvent::Verdict {
+                go,
+                feedback: str_field("feedback"),
+            });
+        }
+        // What the page's board asks of a factory.
+        "factory_op" => {
+            let _ = shared.events.send(WebEvent::FactoryOp {
+                tab: id,
+                seq,
+                request: request.clone(),
+            });
+        }
         "diff" => reply(Box::new(diff::diff)),
-        "diff_stat" => reply(Box::new(diff::diff_stat)),
-        // The review panel's two questions (see `pullspace`).
-        "ps_snapshot" => reply(Box::new(pullspace::snapshot)),
+        "diff_stat" => match shared.review(&str_field("ticket")) {
+            Some(review) => reply(Box::new(move |_| {
+                diff::diff_stat_from(&review.root, &review.base)
+            })),
+            None => reply(Box::new(diff::diff_stat)),
+        },
+        // The review panel's two questions (see `pullspace`): of the workspace, or of the
+        // change under review (a dev's own, or for a factory the `ticket` it names).
+        "ps_snapshot" => match shared.review(&str_field("ticket")) {
+            Some(review) => reply(Box::new(move |_| {
+                pullspace::snapshot_from(&review.root, &review.base)
+            })),
+            None if !str_field("ticket").is_empty() => reply(Box::new(
+                |_| json!({ "t": "ps_snapshot", "error": "That ticket's change isn't on this machine: its dev runs on another one. Open the dev's session to read it." }),
+            )),
+            None => reply(Box::new(pullspace::snapshot)),
+        },
         "ps_blobs" => {
             let wants: Vec<pullspace_embed::protocol::Want> = request
                 .get("wants")
                 .cloned()
                 .and_then(|wants| serde_json::from_value(wants).ok())
                 .unwrap_or_default();
-            reply(Box::new(move |roots| pullspace::blobs(roots, &wants)));
+            match shared.review(&str_field("ticket")) {
+                Some(review) => reply(Box::new(move |_| {
+                    pullspace::blobs(std::slice::from_ref(&review.root), &wants)
+                })),
+                None => reply(Box::new(move |roots| pullspace::blobs(roots, &wants))),
+            }
         }
         "older" => {
             let before = request.get("before").and_then(Value::as_u64).unwrap_or(0);

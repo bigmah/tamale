@@ -712,6 +712,7 @@ pub fn EndDialog() -> Element {
     }
     let s = app.status.read().clone().unwrap_or_default();
     let chef = s.chef;
+    let factory = s.factory;
     let busy = if s.running {
         if chef {
             "It's asking around, and stops mid-turn. "
@@ -723,6 +724,8 @@ pub fn EndDialog() -> Element {
     };
     let go = if chef {
         "Stop chef"
+    } else if factory {
+        "Stop factory"
     } else if busy.is_empty() {
         "Close session"
     } else {
@@ -737,11 +740,13 @@ pub fn EndDialog() -> Element {
             onkeydown: move |ev| if ev.key() == Key::Escape { ev.prevent_default(); ev.stop_propagation(); close() },
             div { class: "pickbox endbox", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "end-title", "aria-describedby": "end-text",
                 onmousedown: move |ev| ev.stop_propagation(),
-                h2 { id: "end-title", if chef { "Stop the tamale chef?" } else { "Close this session?" } }
+                h2 { id: "end-title", if chef { "Stop the tamale chef?" } else if factory { "Stop the tamale factory?" } else { "Close this session?" } }
                 p { id: "end-text",
                     "{busy}"
                     if chef {
                         "It stays saved, and your other sessions keep running. " code { "tamale chef" } " or " code { "/chef" } " starts it again."
+                    } else if factory {
+                        "The board is kept, and your devs keep running: what they do while it's stopped shows when it's back. " code { "tamale factory" } " or " code { "/factory" } " starts it again."
                     } else {
                         "tamale ends it on its machine, where it stays saved: " code { "tamale --continue" } " picks it back up."
                     }

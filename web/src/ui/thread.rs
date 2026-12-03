@@ -184,7 +184,7 @@ fn EntryView(index: usize, item: Item) -> Element {
 /// A reply, block by block: streaming text redraws only the block it's adding to, so the
 /// artifacts above it don't reload or lose what the reader did in them.
 #[component]
-fn Prose(class: String, html: String) -> Element {
+pub(super) fn Prose(class: String, html: String) -> Element {
     let blocks = html::blocks(&html);
     let mut seen = std::collections::HashMap::<String, usize>::new();
     rsx! {

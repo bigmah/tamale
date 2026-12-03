@@ -1,0 +1,368 @@
+//! A factory with stand-in devs, for looking at its page without a model or a second
+//! session: `fake_factory_page` in `src/web/tests.rs` serves it. The board is a real
+//! [`Shop`], so everything the page asks of it happens as it would; only the devs are
+//! made up. Each goes through the motions of a ticket, a few seconds a step: it takes
+//! the ticket, works, puts up a review (of the change in `worktree`, so the code view has
+//! something to read), and on a verdict ships it or goes another round.
+
+use std::path::Path;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use super::*;
+
+/// How long a stand-in dev takes over each step.
+const STEP: Duration = Duration::from_millis(2500);
+
+pub(crate) const REVIEW: &str = r#"**Search is rate limited per client, with tests.** Requests past 10 a second get a `429` with a `Retry-After`.
+
+- `src/limit.rs` is new: a token bucket per client key, refilled on read.
+- `src/search.rs` checks the bucket before it queries, and answers `429` when it's empty.
+- `tests/limit.rs` covers the burst, the refill and two clients not sharing a bucket.
+
+```openui
+title = "Rate limits on search"
+root = Stack([summary, criteria, risks])
+summary = Card([CardHeader("What changed", "3 files, +142 −6"), TextContent("A token bucket per client key guards `/api/search`. The bucket holds 10 tokens and refills at 10 a second, so a burst of 10 is fine and the 11th request in a second is refused with how long to wait.")])
+criteria = Card([CardHeader("Against the acceptance criteria"), Table([Col("Criterion", ["429 past 10 requests a second", "Retry-After says how long", "Clients don't share a limit", "Existing search tests pass"]), Col("Status", ["Met", "Met", "Met", "Met"]), Col("Checked by", ["tests/limit.rs: burst", "tests/limit.rs: retry_after", "tests/limit.rs: two_clients", "cargo test, 48 passed"])])])
+risks = Callout("warning", "One thing to know", "The buckets live in memory, so the limit is per process: two instances behind a balancer each allow 10 a second. The ticket didn't ask for a shared store.")
+```
+
+Shipping merges `tamale/rate-limits` into `main` and pushes, as the ship plan says."#;
+
+const SECOND_REVIEW: &str = r#"**Round 2: the limit is configurable now, as asked.** `SEARCH_RATE` sets it (default 10), and the tests cover a custom rate.
+
+- `src/limit.rs` reads the rate once at startup.
+- `tests/limit.rs` has a case for `SEARCH_RATE=2`.
+
+Everything from the first round still holds; `cargo test` passes (49)."#;
+
+impl Shop {
+    /// A board in `dir` with tickets in every column and two stand-in devs. The review that's
+    /// up, and the ones the devs put up later, are of the change in `worktree` since `base`.
+    pub(crate) fn stand_in(
+        dir: &Path,
+        worktree: &Path,
+        base: &str,
+        notify: impl Fn(Option<Result<String, String>>) + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        let shop = Self::at(dir.join("board.json"), HubSettings::default(), notify).unwrap();
+        let ticket = |title: &str, more: Value| {
+            let mut request = json!({ "title": title });
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            shop.write_ticket(&request).unwrap();
+        };
+        ticket(
+            "Rate limits on search",
+            json!({
+                "project": "api", "effort": "M", "repos": ["~/dev/api"],
+                "description": "Clients hammer `/api/search`. Limit each client to 10 requests a second.",
+                "acceptance": "- A client past 10 requests a second gets a 429\n- The 429 says when to retry\n- Clients don't share a limit\n- The existing search tests pass",
+                "ship_plan": "Merge into main and push.",
+            }),
+        );
+        ticket(
+            "Dark mode for the dashboard",
+            json!({ "project": "web", "effort": "L", "description": "Follow the system setting, with a switch in the header." }),
+        );
+        ticket(
+            "Fix the flaky login test",
+            json!({ "project": "api", "effort": "S", "acceptance": "- `cargo test login` passes 50 times in a row" }),
+        );
+        ticket(
+            "Paginate the audit log",
+            json!({ "project": "api", "effort": "M" }),
+        );
+        ticket(
+            "Export invoices as CSV",
+            json!({ "project": "web", "effort": "S" }),
+        );
+        ticket(
+            "Drop the legacy /v1 routes",
+            json!({ "project": "api", "effort": "S" }),
+        );
+        ticket(
+            "Cache avatars at the edge",
+            json!({ "project": "web", "effort": "M" }),
+        );
+        let (mut lines, mut inboxes) = (Vec::new(), Vec::new());
+        {
+            let mut state = shop.state.lock().unwrap();
+            for (cwd, model) in [
+                ("~/dev/api", "Claude Opus 5.5"),
+                ("~/dev/web", "Claude Sonnet 5.5"),
+            ] {
+                let id = state
+                    .board
+                    .add_dev(DevEntry {
+                        sid: format!("standin{}", cwd.replace(['~', '/'], "")),
+                        host: "laptop".into(),
+                        cwd: cwd.into(),
+                        ..DevEntry::default()
+                    })
+                    .id
+                    .clone();
+                state.live.insert(
+                    id.clone(),
+                    Live {
+                        online: true,
+                        here: true,
+                        status: Some(wire::Status {
+                            dev: true,
+                            model: model.into(),
+                            ..wire::Status::default()
+                        }),
+                        ..Live::default()
+                    },
+                );
+                let (tx, rx) = mpsc::unbounded_channel::<Value>();
+                let line: Line = Arc::new(move |message| {
+                    let _ = tx.send(message);
+                });
+                state.lines.insert(id.clone(), line);
+                lines.push(id);
+                inboxes.push(rx);
+            }
+            state.available.push(Found {
+                sid: "c0ffee1234".into(),
+                host: "vps".into(),
+                cwd: "~/billing".into(),
+                model: "Claude Opus 5.5".into(),
+                state: "idle",
+                ..Found::default()
+            });
+            let now = Self::now();
+            let set =
+                |state: &mut State, id: &str, status: Status, dev: &str, note: &str, ago: u64| {
+                    let ticket = state.board.ticket_mut(id).unwrap();
+                    ticket.status = status;
+                    ticket.dev = dev.into();
+                    ticket.note = note.into();
+                    ticket.taken = true;
+                    ticket.round = status.with_dev() as u32;
+                    ticket.created = now - ago - 3600;
+                    ticket.updated = now - ago;
+                };
+            set(
+                &mut state,
+                "T-1",
+                Status::Review,
+                "dev-1",
+                "Rate limits on search, with tests",
+                240,
+            );
+            set(
+                &mut state,
+                "T-2",
+                Status::Working,
+                "dev-2",
+                "The dev is on it.",
+                900,
+            );
+            set(&mut state, "T-3", Status::Ready, "dev-1", "", 4000);
+            set(&mut state, "T-4", Status::Backlog, "", "", 8000);
+            set(&mut state, "T-5", Status::Backlog, "", "", 9000);
+            set(
+                &mut state,
+                "T-6",
+                Status::Done,
+                "dev-1",
+                "Merged into main and pushed (a1b2c3d).",
+                86_000,
+            );
+            set(
+                &mut state,
+                "T-7",
+                Status::Failed,
+                "dev-2",
+                "The CDN's API rejected the purge key: it needs a new one.",
+                20_000,
+            );
+            state.board.ticket_mut("T-1").unwrap().review = Some(Review {
+                round: 1,
+                headline: "Rate limits on search, with tests".into(),
+                text: REVIEW.into(),
+                branch: "tamale/rate-limits".into(),
+                worktree: worktree.display().to_string(),
+                base: base.into(),
+                asked: vec![Asked {
+                    question: "Why a token bucket rather than a fixed window?".into(),
+                    answer: Some("A fixed window lets a client send 10 at the end of one second and 10 at the start of the next: **20 in a moment**. The bucket refills as it's read, so a burst is never more than 10.".into()),
+                    error: false,
+                }],
+                feedback: Vec::new(),
+            });
+            // What each dev says it's on, as it would.
+            for (dev, ticket, phase, step, running) in [
+                ("dev-1", "T-1", "review", "", false),
+                (
+                    "dev-2",
+                    "T-2",
+                    "working",
+                    "Worker 4821 is working on tamale/dark-mode",
+                    true,
+                ),
+            ] {
+                let live = state.live.get_mut(dev).unwrap();
+                live.dev = Some(wire::Dev {
+                    ticket: ticket.into(),
+                    phase: phase.into(),
+                    round: 1,
+                    ..wire::Dev::default()
+                });
+                if let Some(status) = &mut live.status {
+                    status.running = running;
+                    status.step = step.into();
+                }
+            }
+            shop.commit(&state);
+        }
+        for (id, inbox) in lines.into_iter().zip(inboxes) {
+            let weak = Arc::downgrade(&shop);
+            let (worktree, base) = (worktree.display().to_string(), base.to_string());
+            tokio::spawn(stand_in_dev(weak, id, inbox, worktree, base));
+        }
+        shop
+    }
+}
+
+/// One stand-in dev: what it's sent, and what it says back, a step at a time.
+async fn stand_in_dev(
+    shop: std::sync::Weak<Shop>,
+    id: String,
+    mut inbox: mpsc::UnboundedReceiver<Value>,
+    worktree: String,
+    base: String,
+) {
+    let mut ticket = String::new();
+    let mut round = 0;
+    let says = |shop: &Shop,
+                ticket: &str,
+                phase: &str,
+                round: u32,
+                step: &str,
+                review: &str,
+                headline: &str| {
+        let running = matches!(phase, "working" | "shipping");
+        shop.heard(
+            &id,
+            Heard::Status(Box::new(wire::Status {
+                dev: true,
+                model: "Claude Opus 5.5".into(),
+                running,
+                step: step.into(),
+                ..wire::Status::default()
+            })),
+        );
+        shop.heard(
+            &id,
+            Heard::Dev(Box::new(wire::Dev {
+                ticket: ticket.into(),
+                phase: phase.into(),
+                round,
+                branch: "tamale/rate-limits".into(),
+                worktree: worktree.clone(),
+                base: base.clone(),
+                headline: headline.into(),
+                review: review.into(),
+                ..wire::Dev::default()
+            })),
+        );
+    };
+    while let Some(message) = inbox.recv().await {
+        let Some(shop) = shop.upgrade() else { return };
+        println!("DEV {id} <- {message}");
+        // A verdict on a ticket it had when the page opened, rather than one it was sent.
+        if let Some(on) = message["ticket"].as_str().filter(|on| *on != ticket) {
+            ticket = on.to_string();
+            round = 1;
+        }
+        match message["t"].as_str().unwrap_or("") {
+            "ticket" => {
+                ticket = message["id"].as_str().unwrap_or("").to_string();
+                round = 1;
+                says(&shop, &ticket, "working", round, "Read the ticket", "", "");
+                tokio::time::sleep(STEP).await;
+                says(
+                    &shop,
+                    &ticket,
+                    "working",
+                    round,
+                    "Worker 5120 is working on tamale/rate-limits",
+                    "",
+                    "",
+                );
+                tokio::time::sleep(STEP * 2).await;
+                says(
+                    &shop,
+                    &ticket,
+                    "review",
+                    round,
+                    "",
+                    REVIEW,
+                    "Ready: the change, with tests",
+                );
+            }
+            "verdict" if message["go"].as_bool() == Some(true) => {
+                says(
+                    &shop,
+                    &ticket,
+                    "shipping",
+                    round,
+                    "Merge tamale/rate-limits into main",
+                    "",
+                    "",
+                );
+                tokio::time::sleep(STEP).await;
+                says(
+                    &shop,
+                    &ticket,
+                    "shipped",
+                    round,
+                    "",
+                    "",
+                    "Merged into main and pushed (4f9e2c1).",
+                );
+            }
+            "verdict" => {
+                round += 1;
+                says(
+                    &shop,
+                    &ticket,
+                    "working",
+                    round,
+                    "Worker 5377 is working on tamale/rate-limits-2",
+                    "",
+                    "",
+                );
+                tokio::time::sleep(STEP * 2).await;
+                says(
+                    &shop,
+                    &ticket,
+                    "review",
+                    round,
+                    "",
+                    SECOND_REVIEW,
+                    "Round 2: the limit is configurable",
+                );
+            }
+            "ask" => {
+                tokio::time::sleep(STEP).await;
+                shop.heard(
+                    &id,
+                    Heard::Answer {
+                        id: message["id"].as_str().unwrap_or("").to_string(),
+                        text: "It's in `src/limit.rs`: the bucket is keyed by the client's API key, and falls back to its address when there's none.".into(),
+                        error: false,
+                    },
+                );
+            }
+            "interrupt" => says(&shop, &ticket, "idle", round, "", "", ""),
+            _ => {}
+        }
+    }
+}

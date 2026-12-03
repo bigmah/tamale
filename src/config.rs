@@ -267,8 +267,7 @@ impl Settings {
             reasoning: self.model.reasoning(),
             limits: self.agent,
             web_ui: false,
-            chef: false,
-            worker: false,
+            role: agent::Role::Coder,
         }
     }
 }

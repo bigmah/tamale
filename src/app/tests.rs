@@ -2626,6 +2626,8 @@ fn startup_mentions_only_sessions_there_are_to_go_back_to() {
         since: 0,
         sid: String::new(),
         chef: false,
+        dev: false,
+        factory: false,
     };
     let note = |sessions: &[Status]| {
         background::open_sessions_note(sessions, std::path::Path::new("/project"))
@@ -2682,6 +2684,8 @@ async fn sessions_picker_joins_stops_and_keeps_its_place() {
         since: 0,
         sid: format!("sid{id}"),
         chef: false,
+        dev: false,
+        factory: false,
     };
     let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
@@ -2798,6 +2802,8 @@ async fn sessions_tab_lists_both_kinds_and_drives_a_remote_one() {
         since: 0,
         sid: "aa".into(),
         chef: false,
+        dev: false,
+        factory: false,
     }];
     app.on_app_event(AppEvent::HubSessions(Ok(vec![
         hub_session("aa", "this-box", "local one"),
@@ -3207,7 +3213,10 @@ async fn a_chef_shows_its_kitchen_beside_a_welcome() {
     // Its turns use the chef's tools.
     let ctx = app.begin_turn("what's everyone doing?".into());
     assert!(ctx.chef.is_some());
-    assert!(app.backend_turn(String::new()).config.chef);
+    assert_eq!(
+        app.backend_turn(String::new()).config.role,
+        crate::agent::Role::Chef
+    );
 }
 
 #[tokio::test]
@@ -3782,4 +3791,299 @@ async fn mcp_picker_turns_servers_on_and_off_and_saves_them() {
             .contains("claude mcp list")
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
+    use crate::dev::Note;
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut app, _rx) = App::new_with_channel(
+        client,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    assert_eq!(
+        app.backend_turn(String::new()).config.role,
+        crate::agent::Role::Dev
+    );
+    assert!(app.web_view().status.dev);
+    assert!(app.dev_view().is_some_and(|dev| dev.phase == "idle"));
+    assert!(screen_lines(&mut app, 100, 20).join("\n").contains("dev"));
+
+    // A factory's ticket, while something else is going on: it's next, and the dev is on it.
+    app.task = Some(tokio::spawn(std::future::pending()));
+    app.take_ticket(
+        "T-7".into(),
+        "Rate limits".into(),
+        "# Ticket T-7: Rate limits".into(),
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!(
+        (dev.ticket.as_str(), dev.phase.as_str(), dev.round),
+        ("T-7", "working", 0)
+    );
+    assert_eq!(app.queued_messages(), ["# Ticket T-7: Rate limits"]);
+    assert!(app.writes_for_web(), "a factory shows its review in a page");
+    // It takes one at a time.
+    app.take_ticket("T-8".into(), "Dark mode".into(), "# Ticket T-8".into());
+    assert!(matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("still on T-7")));
+    assert_eq!(app.dev_view().unwrap().ticket, "T-7");
+    app.queued.lock().unwrap().clear();
+
+    // Its worker starts: round one, from where the ticket's work begins.
+    let worktree = std::env::temp_dir();
+    app.on_agent(
+        app.turn,
+        AgentEvent::WorkerStarted {
+            branch: "tamale/rate-limits".into(),
+            worktree: worktree.clone(),
+            base: "abc123".into(),
+        },
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!((dev.round, dev.base.as_str()), (1, "abc123"));
+    // The code view reads the change while the ticket is open.
+    assert!(
+        app.web_view().reviews
+            == [crate::web::ReviewRoot {
+                ticket: String::new(),
+                root: worktree.clone(),
+                base: "abc123".into()
+            }]
+    );
+
+    // Up for review: the reply that ends the turn is the review.
+    app.on_agent(
+        app.turn,
+        AgentEvent::Dev(Note::Review {
+            headline: "Ready, with tests".into(),
+        }),
+    );
+    app.on_agent(
+        app.turn,
+        AgentEvent::TextDelta("## Review\n\nA bucket.".into()),
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!((dev.phase.as_str(), dev.review.as_str()), ("review", ""));
+    app.on_agent(app.turn, AgentEvent::Done);
+    let dev = app.dev_view().unwrap();
+    assert_eq!(dev.review, "## Review\n\nA bucket.");
+    let screen = screen_lines(&mut app, 120, 30).join("\n");
+    assert!(
+        screen.contains("T-7") && screen.contains("up for review"),
+        "{screen}"
+    );
+    assert!(screen.contains("/go ships it"), "{screen}");
+
+    // A no go: back to work, with what should change (queued here, as a turn is running).
+    app.task = Some(tokio::spawn(std::future::pending()));
+    app.verdict(false, "Use a token bucket");
+    assert_eq!(app.dev_view().unwrap().phase, "working");
+    assert!(app.queued_messages()[0].contains("Use a token bucket"));
+    app.queued.lock().unwrap().clear();
+    // The fresh worker is round two, and the change is still since the ticket began.
+    app.on_agent(
+        app.turn,
+        AgentEvent::WorkerStarted {
+            branch: "tamale/rate-limits-2".into(),
+            worktree: worktree.clone(),
+            base: "def456".into(),
+        },
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!(
+        (dev.round, dev.base.as_str(), dev.branch.as_str()),
+        (2, "abc123", "tamale/rate-limits-2")
+    );
+    assert_eq!(dev.review, "", "the first round's review isn't this one's");
+
+    // A go: it ships, and says how that went.
+    app.on_agent(
+        app.turn,
+        AgentEvent::Dev(Note::Review {
+            headline: "Round 2".into(),
+        }),
+    );
+    app.verdict(true, "");
+    assert_eq!(app.dev_view().unwrap().phase, "shipping");
+    assert_eq!(app.queued_messages(), [crate::dev::GO_PROMPT]);
+    app.queued.lock().unwrap().clear();
+    app.on_agent(
+        app.turn,
+        AgentEvent::Dev(Note::Finished {
+            shipped: true,
+            notes: "Merged into main".into(),
+        }),
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!(
+        (dev.phase.as_str(), dev.headline.as_str()),
+        ("shipped", "Merged into main")
+    );
+    assert!(app.web_view().reviews.is_empty(), "the ticket is closed");
+    assert!(!app.writes_for_web());
+    // With nothing up for review there's nothing to give a verdict on.
+    app.verdict(true, "");
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("Nothing is up for review"))
+    );
+    assert_eq!(app.dev_view().unwrap().phase, "shipped");
+    // Saved with the session, a ticket comes back where it was.
+    let saved = app.saved_dev().unwrap();
+    app.set_dev();
+    app.restore_dev(Some(saved));
+    assert_eq!(app.dev_view().unwrap().ticket, "T-7");
+}
+
+#[tokio::test]
+async fn work_typed_into_a_dev_is_a_ticket_of_its_own() {
+    use crate::dev::Note;
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut app, _rx) = App::new_with_channel(
+        client,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    app.entries
+        .push(Entry::User("Add a --json flag to ls\nwith tests".into()));
+    app.task = Some(tokio::spawn(std::future::pending()));
+    app.on_agent(
+        app.turn,
+        AgentEvent::WorkerStarted {
+            branch: "tamale/json-flag".into(),
+            worktree: std::env::temp_dir(),
+            base: "abc123".into(),
+        },
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!(
+        (
+            dev.ticket.as_str(),
+            dev.title.as_str(),
+            dev.phase.as_str(),
+            dev.round
+        ),
+        ("", "Add a --json flag to ls", "working", 1)
+    );
+    assert!(!app.writes_for_web(), "no factory is showing it in a page");
+    app.on_agent(
+        app.turn,
+        AgentEvent::Dev(Note::Finished {
+            shipped: false,
+            notes: "The flag clashes with --long".into(),
+        }),
+    );
+    assert_eq!(app.dev_view().unwrap().phase, "failed");
+    // A session that isn't a dev hears of a worker and keeps no ticket.
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut plain, _rx) = App::new_with_channel(
+        client,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    plain.task = Some(tokio::spawn(std::future::pending()));
+    plain.on_agent(
+        plain.turn,
+        AgentEvent::WorkerStarted {
+            branch: "tamale/x".into(),
+            worktree: std::env::temp_dir(),
+            base: "abc".into(),
+        },
+    );
+    assert!(plain.dev_view().is_none() && plain.web_view().dev.is_none());
+    plain.take_ticket("T-1".into(), "x".into(), "# Ticket T-1".into());
+    assert!(matches!(plain.entries.last(), Some(Entry::Error(e)) if e.contains("isn't a dev")));
+}
+
+#[tokio::test]
+async fn a_factory_shows_its_board_beside_a_welcome() {
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut app, _rx) = App::new_with_channel(
+        client,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    let dir = std::env::temp_dir().join(format!("tamale-app-factory-{}", session::new_id()));
+    let worktree = std::env::temp_dir();
+    let shop = crate::factory::Shop::stand_in(&dir, &worktree, &"a".repeat(40), |_| {});
+    app.set_factory_shop(shop);
+    let text = screen_lines(&mut app, 130, 46).join("\n");
+    for shown in [
+        "f a c t o r y",
+        "Board",
+        "REVIEW",
+        "T-1 Rate limits on search",
+        "IN PROGRESS",
+        "T-7 Cache avatars at the edge",
+        "BACKLOG",
+        "DONE",
+        "DEVS",
+        "dev-1 api",
+        "7 tickets",
+        "1 in review",
+    ] {
+        assert!(text.contains(shown), "no {shown:?} in:\n{text}");
+    }
+    // Too narrow for the panel: the chat keeps the width.
+    let narrow = screen_lines(&mut app, 100, 30).join("\n");
+    assert!(!narrow.contains("REVIEW"), "{narrow}");
+
+    // Its turns use the factory's tools, and its page has the board and what can be read
+    // of each change in review.
+    let ctx = app.begin_turn("what needs me?".into());
+    assert!(ctx.factory.is_some() && !ctx.workers);
+    assert_eq!(
+        app.backend_turn(String::new()).config.role,
+        crate::agent::Role::Factory
+    );
+    let view = app.web_view();
+    assert!(view.status.factory);
+    assert_eq!(view.factory.as_ref().unwrap().tickets.len(), 7);
+    assert_eq!(view.reviews.len(), 1);
+    assert_eq!(view.reviews[0].ticket, "T-1");
+    drop(view);
+    // What the page's board asks is answered, and done.
+    let reply = app
+        .factory_op(
+            7,
+            serde_json::json!({ "op": "move", "ticket": "T-4", "status": "ready" }),
+        )
+        .await;
+    assert_eq!(
+        (&reply["seq"], &reply["ok"]),
+        (&serde_json::json!(7), &serde_json::json!(true))
+    );
+    let refused = app
+        .factory_op(
+            8,
+            serde_json::json!({ "op": "move", "ticket": "T-1", "status": "done" }),
+        )
+        .await;
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("moves as the dev works")
+    );
+    let view = app.web_view();
+    let ticket = |id: &str| {
+        view.factory
+            .as_ref()
+            .unwrap()
+            .tickets
+            .iter()
+            .find(|t| t.id == id)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(
+        (ticket("T-4"), ticket("T-1")),
+        ("ready".into(), "review".into())
+    );
+    drop(view);
+    let _ = std::fs::remove_dir_all(&dir);
 }

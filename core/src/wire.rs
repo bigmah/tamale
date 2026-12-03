@@ -50,6 +50,18 @@ pub struct Status {
     pub chef: bool,
     /// Whether it answers a chef's side questions (`ask`); older tamales don't.
     pub asks: bool,
+    /// Whether it's a dev, which takes tickets and sees them through (its [`Dev`] says how
+    /// the one it has is going).
+    #[serde(skip_serializing_if = "is_false")]
+    pub dev: bool,
+    /// Whether it's the tamale factory, which hands tickets to devs (its [`Factory`] is the
+    /// board).
+    #[serde(skip_serializing_if = "is_false")]
+    pub factory: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A tool call waiting for an answer.
@@ -215,6 +227,129 @@ pub struct KitchenSession {
     /// `working`, `approval`, `idle` or `offline`.
     pub state: String,
     pub viewers: usize,
+}
+
+/// Where a dev is with its ticket (see tamale's `docs/factory.md`): what its own page
+/// shows above the prompt, and what a factory moves the ticket's card by.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Dev {
+    /// The ticket's id on the factory's board; empty for work typed into the dev itself.
+    pub ticket: String,
+    pub title: String,
+    /// `idle`, `working`, `review`, `shipping`, `shipped` or `failed`.
+    pub phase: String,
+    /// Which attempt this is: 1 for the first worker, one more for each one after a no go.
+    pub round: u32,
+    /// The latest worker's branch and worktree, and the commit the ticket's work began at.
+    pub branch: String,
+    pub worktree: String,
+    pub base: String,
+    /// One line on what's up for review, or on how shipping went.
+    pub headline: String,
+    /// The review as the dev wrote it (markdown, its artifact in it), once it has.
+    pub review: String,
+}
+
+/// A factory's board (see tamale's `docs/factory.md`): its tickets, the devs it hands them
+/// to, and the dev sessions it could take on.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Factory {
+    pub tickets: Vec<Ticket>,
+    pub devs: Vec<FactoryDev>,
+    /// Dev sessions running that aren't on the board yet.
+    pub available: Vec<FactoryDev>,
+    /// Why devs on other machines can't be reached (no key, the hub's down), if they can't.
+    pub problem: Option<String>,
+}
+
+/// A piece of work on the board.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Ticket {
+    /// What it's called by, like `T-12`.
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    /// The repositories (or directories) it touches.
+    pub repos: Vec<String>,
+    /// How big it is: `S`, `M`, `L`, or whatever was written.
+    pub effort: String,
+    pub description: String,
+    /// How it ships once it's a go: a merge and a push, a deploy command, a pull request.
+    pub ship_plan: String,
+    /// What has to be true for it to be done.
+    pub acceptance: String,
+    /// `backlog`, `ready`, `working`, `review`, `shipping`, `done` or `failed`.
+    pub status: String,
+    /// The dev it's assigned to, by its id on the board; empty if none.
+    pub dev: String,
+    /// Which attempt the dev is on.
+    pub round: u32,
+    /// The latest word on it: what's up for review, how shipping went, why it failed.
+    pub note: String,
+    /// Unix seconds.
+    pub created: u64,
+    pub updated: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+}
+
+/// What a dev put up for a go or a no go.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Review {
+    pub round: u32,
+    pub headline: String,
+    /// The dev's review as it wrote it, and as a page shows it (its artifacts to ask this
+    /// session for).
+    pub md: String,
+    pub html: String,
+    pub branch: String,
+    /// Whether the change can be read here: its worktree is on the factory's machine.
+    pub code: bool,
+    /// What was asked of the dev about it, and what it said.
+    pub asked: Vec<Asked>,
+    /// The no goes so far, oldest first.
+    pub feedback: Vec<String>,
+}
+
+/// A question put to a dev about its review. The dev answers from its whole conversation,
+/// without the question joining it.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Asked {
+    pub question: String,
+    /// `None` until it has answered.
+    pub answer: Option<String>,
+    /// The answer as a page shows it.
+    pub html: String,
+    pub error: bool,
+}
+
+/// A dev on the board, or one that could be.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct FactoryDev {
+    /// What the board calls it by, like `dev-2`; for one that isn't on it yet, its session's
+    /// short id.
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub cwd: String,
+    pub model: String,
+    /// `working`, `approval`, `idle` or `offline`, as in a [`KitchenSession`].
+    pub state: String,
+    /// What it's doing now, while it works.
+    pub step: String,
+    /// The ticket it has, and where it is with it (a [`Dev`]'s `phase`).
+    pub ticket: String,
+    pub phase: String,
+    /// Whether it runs on the factory's machine.
+    pub here: bool,
+    /// Why it can't be reached, if it can't.
+    pub problem: Option<String>,
 }
 
 /// A model a picker lists.

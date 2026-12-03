@@ -53,6 +53,10 @@ pub struct Session {
     /// The `/goal` that was being worked toward, restored (paused) on `/resume`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
+    /// A dev's ticket and where it was with it (see `crate::dev`), restored when a dev
+    /// resumes the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<tamale_core::wire::Dev>,
 }
 
 /// A `/goal` as saved with its session.
@@ -392,6 +396,7 @@ mod tests {
             ],
             checkpoints: Vec::new(),
             goal: None,
+            dev: None,
             entries: vec![
                 Entry::User("hi".into()),
                 Entry::Tool {
@@ -426,6 +431,7 @@ mod tests {
             entries: Vec::new(),
             checkpoints: Vec::new(),
             goal: None,
+            dev: None,
         };
         save_in(&dir, &session).unwrap();
         assert_eq!(mode(&dir), 0o700);
@@ -524,6 +530,7 @@ mod perf_tests {
             entries: vec![Entry::User("y".repeat(1_000_000))],
             checkpoints: Vec::new(),
             goal: None,
+            dev: None,
         };
         for i in 0..30 {
             saved.id = format!("session-{i}");

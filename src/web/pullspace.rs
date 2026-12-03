@@ -203,6 +203,78 @@ pub fn snapshot(roots: &[PathBuf]) -> Value {
     }
 }
 
+/// The same for a change under review (see `ReviewRoot`): the commit it began at (`base`),
+/// and what the branch checked out in `root` has committed since, which is what a go ships.
+/// What sits uncommitted in that worktree isn't part of it: a worker commits its work, and
+/// whoever checks it there leaves build output behind.
+pub fn snapshot_from(root: &Path, base: &str) -> Value {
+    match load_change(root, base) {
+        Ok(body) => json!({ "t": "ps_snapshot", "body": body }),
+        Err(e) => json!({ "t": "ps_snapshot", "error": format!("{e:#}") }),
+    }
+}
+
+/// The files of commit `rev` in the repository at `root`: the commit, and its tree.
+fn tree_of(root: &Path, rev: &str) -> Result<Option<(String, Vec<Entry>)>> {
+    let commit = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )?;
+    if !commit.status.success() {
+        return Ok(None);
+    }
+    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    let out = git(root, &["ls-tree", "-r", "-l", "-z", "--full-tree", &commit])?;
+    if !out.status.success() {
+        bail!(
+            "git ls-tree failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(Some((commit, parse_ls_tree(&out.stdout))))
+}
+
+fn load_change(root: &Path, base: &str) -> Result<Value> {
+    let root = toplevel(&[root.to_path_buf()])?;
+    if !is_sha(base) {
+        bail!("{base} isn't a commit to compare with");
+    }
+    let Some((base, before)) = tree_of(&root, base)? else {
+        bail!("the commit this change began at isn't in the repository any more");
+    };
+    let Some((tip, after)) = tree_of(&root, "HEAD")? else {
+        bail!("the branch under review has no commits");
+    };
+    let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let snapshot = protocol::Snapshot {
+        name,
+        base: protocol::Side {
+            label: base[..base.len().min(10)].to_string(),
+            commit: base,
+            files: before,
+        },
+        head: protocol::Side {
+            label: match branch.as_str() {
+                "" | "HEAD" => "the change".to_string(),
+                _ => branch,
+            },
+            commit: tip,
+            files: after,
+        },
+    };
+    Ok(serde_json::to_value(snapshot)?)
+}
+
 fn load_snapshot(roots: &[PathBuf]) -> Result<Value> {
     let root = toplevel(roots)?;
     let head = git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;

@@ -4,6 +4,10 @@
 //! `Authorization: Bearer`, then open `<sid>.<hub>/ws`, where tamale starts a Noise handshake
 //! and every `/web` message after it travels sealed. Anything unsealed drops the connection,
 //! so a hub can't forge a session's output or talk this end into plaintext.
+//!
+//! A session on this machine is reached without a hub ([`Connection::local`]): over the
+//! socket its own page uses, which it opens when asked (as for `tamale web`). A factory
+//! talks to its devs here that way (see [`crate::factory`]).
 
 use std::time::Duration;
 
@@ -54,6 +58,10 @@ pub enum Incoming {
     },
     Status(Box<Status>),
     Approval(Option<Approval>),
+    /// Whether the agent has questions waiting for answers.
+    Asking(bool),
+    /// Where a dev is with its ticket (see [`crate::dev`]).
+    Dev(Box<wire::Dev>),
     /// The answer to a side question asked with `{"t":"ask"}`, by its id.
     Answer {
         id: String,
@@ -85,6 +93,10 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
         "approval" => Some(Incoming::Approval(
             serde_json::from_value(message["approval"].take()).ok()?,
         )),
+        "question" => Some(Incoming::Asking(!message["question"].is_null())),
+        "dev" => Some(Incoming::Dev(Box::new(
+            serde_json::from_value(message["dev"].take()).ok()?,
+        ))),
         "answer" => Some(Incoming::Answer {
             id: message["id"].as_str()?.to_string(),
             text: message["text"].as_str().unwrap_or("").to_string(),
@@ -136,6 +148,15 @@ impl Connection {
     ) -> Self {
         let (out, rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(run(url, auth, keys, sid, rx, events));
+        Self { out, task }
+    }
+
+    /// Connects to session `id` on this machine, which serves its page's socket for it if
+    /// it wasn't already. Nothing is sealed: it never leaves the machine, and the address
+    /// carries the token only this user's processes can ask for.
+    pub fn local(id: u32, events: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let (out, rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run_local(id, rx, events));
         Self { out, task }
     }
 
@@ -342,6 +363,134 @@ async fn connection(
     }
 }
 
+/// A local session's socket and the origin its page has, from the page's address
+/// (`http://127.0.0.1:53124/?t=…`, as `tamale web` prints it).
+fn local_socket(page: &str) -> Option<(String, String)> {
+    let rest = page.strip_prefix("http://")?;
+    let (host, query) = rest.split_once("/?")?;
+    let token = query.split('&').find_map(|pair| pair.strip_prefix("t="))?;
+    (!host.is_empty() && !token.is_empty()).then(|| {
+        (
+            format!("ws://{host}/ws?t={token}"),
+            format!("http://{host}"),
+        )
+    })
+}
+
+async fn run_local(
+    id: u32,
+    mut rx: mpsc::UnboundedReceiver<String>,
+    events: impl Fn(Event) + Send + Sync,
+) {
+    let mut failures = 0;
+    events(Event::Connecting(None));
+    loop {
+        let mut went_live = false;
+        let ended = local_connection(id, &mut rx, &events, &mut went_live).await;
+        if went_live {
+            failures = 0;
+        }
+        let why = match ended {
+            Ended::Stop(why) => {
+                events(Event::Stopped(why));
+                return;
+            }
+            Ended::Retry(why) => why,
+        };
+        events(Event::Connecting(Some(why)));
+        let delay = Duration::from_millis(250 * (1u64 << failures.min(8))).min(MAX_RETRY);
+        failures += 1;
+        tokio::time::sleep(delay).await;
+    }
+}
+
+async fn local_connection(
+    id: u32,
+    rx: &mut mpsc::UnboundedReceiver<String>,
+    events: &(impl Fn(Event) + Sync),
+    went_live: &mut bool,
+) -> Ended {
+    // Asked each time: a session that stopped serving its page serves it again at another
+    // address.
+    let page = match crate::background::client::web_address(id).await {
+        Ok(page) => page,
+        Err(_) if crate::background::status_of(id).is_none() => {
+            return Ended::Stop("That session has ended.".into());
+        }
+        Err(e) => return Ended::Retry(format!("{e:#}")),
+    };
+    let Some((url, origin)) = local_socket(&page) else {
+        return Ended::Stop(format!(
+            "It answered with an address that doesn't read: {page}"
+        ));
+    };
+    let request = url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| anyhow!(e))
+        .and_then(|mut request| {
+            request
+                .headers_mut()
+                .insert("origin", origin.parse().context("a bad address")?);
+            Ok(request)
+        });
+    let request = match request {
+        Ok(request) => request,
+        Err(e) => return Ended::Stop(format!("Can't connect to it: {e:#}")),
+    };
+    let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
+    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+    let mut socket = match tokio::time::timeout(TIMEOUT, connect).await {
+        Ok(Ok((socket, _))) => socket,
+        Ok(Err(e)) => return Ended::Retry(format!("Couldn't connect: {e}")),
+        Err(_) => return Ended::Retry("Timed out connecting.".into()),
+    };
+    // Says replies shouldn't be written for the web UI (see `web::handle`).
+    let hello = json!({ "t": "terminal" }).to_string();
+    if socket.send(Message::text(hello)).await.is_err() {
+        return Ended::Retry("The connection dropped.".into());
+    }
+    *went_live = true;
+    events(Event::Live);
+    let mut ping = tokio::time::interval(PING);
+    ping.tick().await;
+    loop {
+        tokio::select! {
+            frame = socket.next() => match frame {
+                Some(Ok(Message::Text(text))) => {
+                    if let Some(incoming) = parse_incoming(&text) {
+                        events(Event::Message(incoming));
+                    }
+                }
+                Some(Ok(Message::Close(close))) => {
+                    let stopped = close.as_ref().is_some_and(|c| u16::from(c.code) == 4000);
+                    let reason = close.map(|c| c.reason.to_string()).unwrap_or_default();
+                    return if stopped && crate::background::status_of(id).is_none() {
+                        Ended::Stop(explain(&reason))
+                    } else {
+                        // It stopped serving its page (`/web off`), which it does again
+                        // when asked.
+                        Ended::Retry("The connection dropped.".into())
+                    };
+                }
+                Some(Ok(_)) => {}
+                Some(Err(e)) => return Ended::Retry(format!("The connection dropped: {e}")),
+                None => return Ended::Retry("The connection dropped.".into()),
+            },
+            Some(message) = rx.recv() => {
+                if socket.send(Message::text(message)).await.is_err() {
+                    return Ended::Retry("The connection dropped.".into());
+                }
+            }
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Default::default())).await.is_err() {
+                    return Ended::Retry("The connection dropped.".into());
+                }
+            }
+        }
+    }
+}
+
 async fn send_sealed<S>(socket: &mut S, channel: &mut e2e::Channel, message: &str) -> Result<(), ()>
 where
     S: futures::Sink<Message> + Unpin,
@@ -398,6 +547,42 @@ mod tests {
             parse_incoming(r#"{"t":"approval","approval":null}"#),
             Some(Incoming::Approval(None))
         ));
+    }
+
+    #[test]
+    fn a_devs_ticket_and_the_agents_questions_read_too() {
+        let dev = json!({ "t": "dev", "dev": { "ticket": "T-3", "phase": "review", "round": 2 } });
+        let Some(Incoming::Dev(dev)) = parse_incoming(&dev.to_string()) else {
+            panic!("not a dev's ticket");
+        };
+        assert_eq!(
+            (dev.ticket.as_str(), dev.phase.as_str(), dev.round),
+            ("T-3", "review", 2)
+        );
+        let asking =
+            json!({ "t": "question", "question": { "description": "d", "questions": [] } });
+        assert!(matches!(
+            parse_incoming(&asking.to_string()),
+            Some(Incoming::Asking(true))
+        ));
+        assert!(matches!(
+            parse_incoming(r#"{"t":"question","question":null}"#),
+            Some(Incoming::Asking(false))
+        ));
+    }
+
+    #[test]
+    fn a_session_on_this_machine_is_reached_at_its_pages_socket() {
+        assert_eq!(
+            local_socket("http://127.0.0.1:53124/?t=abc123"),
+            Some((
+                "ws://127.0.0.1:53124/ws?t=abc123".to_string(),
+                "http://127.0.0.1:53124".to_string()
+            ))
+        );
+        // A hub's address, or one without its token, isn't one.
+        assert_eq!(local_socket("https://ab12.tamale-hub.com/"), None);
+        assert_eq!(local_socket("http://127.0.0.1:53124/"), None);
     }
 
     /// A stand-in for the hub and the session behind it, doing the session's side.

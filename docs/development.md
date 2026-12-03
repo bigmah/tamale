@@ -115,6 +115,13 @@ The agent:
 - `src/chef.rs`, `src/chef/hub.rs`, `src/app/chef.rs` – the tamale chef: its tools and prompt,
   reaching sessions through the hub, its kitchen panel and every session's side of a side
   question
+- `src/dev.rs`, `src/app/dev.rs` – devs: a dev's two tools and its instructions, and where it
+  is with its ticket (its phase), which its tool calls and the verdicts it's sent move
+- `src/factory.rs`, `src/factory/`, `src/app/factory.rs` – the tamale factory: the board and
+  the devs (`Shop`, shared by the agent's tools, the page and the terminal's panel), the
+  board on disk (`board.rs`), a connection to each dev, on this machine or through the hub
+  (`reach.rs`), and a factory with made-up devs for looking at its page (`stand_in.rs`, with
+  `fake_factory_page` and `fake_dev_page` in `src/web/tests.rs`)
 
 In a browser:
 
@@ -125,7 +132,9 @@ In a browser:
 - `browser/client` – the browser client (Rust, compiled to WebAssembly by `build.rs`)
 - `src/web.rs`, `src/web/` – `/web`: the server and its requests, the page's HTML and CSS,
 - `web/` – the `/web` app (Rust and Dioxus, with pullspace, the code view, drawn by it from
-  the `pullspace` crate). One crate, two targets: compiled to WebAssembly by `build.rs` it's
+  the `pullspace` crate). A factory's board is `web/src/board.rs` (its state and what it
+  asks of the factory) and `web/src/ui/factory.rs` (the columns, the dialogs, and a dev's
+  verdict card). One crate, two targets: compiled to WebAssembly by `build.rs` it's
   the page; compiled for this machine (`cd web && cargo run --release`, or
   `web/bundle-desktop.sh`) it's the desktop app, the same components in a window, with the
   list of sessions a hub's page has beside them (`web/src/rail.rs`, with the hub's rules in

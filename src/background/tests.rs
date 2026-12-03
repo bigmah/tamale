@@ -302,10 +302,23 @@ async fn switching_sends_the_client_on_even_if_the_server_exits_right_after() {
 #[test]
 fn a_machine_has_one_chef_lock_until_its_chef_ends() {
     let dir = temp_dir();
-    let held = hold_chef_lock_in(&dir).unwrap();
-    let refused = hold_chef_lock_in(&dir).unwrap_err().to_string();
-    assert!(refused.contains("already running"), "{refused}");
-    drop(held);
-    hold_chef_lock_in(&dir).unwrap();
+    let held = hold_lock_in(&dir, "chef").unwrap();
+    let refused = hold_lock_in(&dir, "chef").unwrap_err().to_string();
+    assert!(refused.contains("chef is already running"), "{refused}");
+    // A factory is another thing to be the only one of.
+    let factory = hold_lock_in(&dir, "factory").unwrap();
+    let refused = hold_lock_in(&dir, "factory").unwrap_err().to_string();
+    assert!(refused.contains("`tamale factory` goes to it"), "{refused}");
+    drop((held, factory));
+    // A process another test started holds a copy of the lock until it execs, so the lock
+    // may take a moment to come free.
+    let again = (0..100).find_map(|_| {
+        let lock = hold_lock_in(&dir, "chef").ok();
+        if lock.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        lock
+    });
+    assert!(again.is_some(), "the lock outlived the chef that held it");
     let _ = std::fs::remove_dir_all(&dir);
 }

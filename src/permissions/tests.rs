@@ -316,6 +316,60 @@ fn a_chef_asks_before_it_messages_a_session_but_never_to_look() {
 }
 
 #[test]
+fn a_factory_asks_before_it_makes_a_dev_act_but_not_to_look_or_to_write_a_ticket() {
+    let looking = [
+        "list_tickets",
+        "read_ticket",
+        "list_devs",
+        "ask_dev",
+        "read_dev",
+    ];
+    for mode in [Mode::Ask, Mode::AcceptEdits] {
+        let policy = policy(mode, &[], &[]);
+        for tool in crate::factory::ACTING {
+            assert!(
+                matches!(policy.check(tool, &json!({})), Decision::Ask { .. }),
+                "{tool}"
+            );
+        }
+        // The board is the factory's own; a dev's notes on its ticket change nothing.
+        let own = [
+            "write_ticket",
+            "delete_ticket",
+            "add_dev",
+            "submit_review",
+            "finish_ticket",
+        ];
+        for tool in looking.iter().chain(&own) {
+            assert_eq!(policy.check(tool, &json!({})), Decision::Allow, "{tool}");
+        }
+    }
+    let read_only = policy(Mode::ReadOnly, &[], &[]);
+    for tool in looking {
+        assert_eq!(read_only.check(tool, &json!({})), Decision::Allow, "{tool}");
+    }
+    for tool in ["write_ticket", "start_ticket", "send_verdict", "start_dev"] {
+        assert_eq!(
+            read_only.check(tool, &json!({})),
+            Decision::ReadOnly,
+            "{tool}"
+        );
+    }
+    let auto = policy(Mode::Auto, &[], &["send_verdict"]);
+    assert_eq!(auto.check("start_ticket", &json!({})), Decision::Allow);
+    // A deny rule switches one off, and workers too.
+    assert!(matches!(
+        auto.check("send_verdict", &json!({})),
+        Decision::Deny(_)
+    ));
+    let no_workers = policy(Mode::Auto, &[], &["worker"]);
+    assert!(matches!(
+        no_workers.check("worker", &json!({ "spec": "x" })),
+        Decision::Deny(_)
+    ));
+}
+
+#[test]
 fn mcp_tools_ask_unless_a_rule_or_auto_says_otherwise() {
     let search = "mcp__slack__search";
     let args = json!({ "query": "lunch" });

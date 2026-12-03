@@ -484,6 +484,7 @@ impl App {
                 self.thread = None;
                 self.checkpoints.clear();
                 self.goal = None;
+                self.forget_ticket();
                 self.permissions.lock().unwrap().clear_session();
                 self.context_tokens = 0;
                 self.entries.clear();
@@ -502,6 +503,10 @@ impl App {
                     .entries
                     .push(Entry::Error("Usage: /chef [on|off]".into())),
             },
+            "/factory" => self.factory_command(),
+            "/dev" => self.dev_command(cmd["/dev".len()..].trim()),
+            "/go" => self.verdict_command(true, ""),
+            "/nogo" => self.verdict_command(false, cmd["/nogo".len()..].trim()),
             "/resume" | "/continue" => self.resume_command(cmd.split_whitespace().nth(1)),
             "/add-dir" => self.add_dir(cmd["/add-dir".len()..].trim()),
             "/goal" => self.goal_command(cmd["/goal".len()..].trim()),

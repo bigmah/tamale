@@ -45,6 +45,12 @@ pub struct Status {
     /// Whether it's a tamale chef (`tamale chef`), which `/chef` goes to.
     #[serde(default)]
     pub chef: bool,
+    /// Whether it's a dev (`tamale dev`), which takes tickets.
+    #[serde(default)]
+    pub dev: bool,
+    /// Whether it's the tamale factory (`tamale factory`), which `/factory` goes to.
+    #[serde(default)]
+    pub factory: bool,
 }
 
 #[cfg(test)]
@@ -63,15 +69,18 @@ mod tests {
             since: 1_700_000_000,
             sid: "ab12".into(),
             chef: false,
+            dev: true,
+            factory: false,
         };
         let written = serde_json::to_string(&status).unwrap();
         assert!(written.contains(r#""state":"NeedsApproval""#));
         assert_eq!(serde_json::from_str::<Status>(&written).unwrap(), status);
-        // One from before hubs and chefs still reads.
+        // One from before hubs, chefs and factories still reads.
         let old: Status = serde_json::from_str(
             r#"{"id":1,"cwd":"/x","session_id":"s","title":"","state":"Idle","attached":false,"since":0}"#,
         )
         .unwrap();
         assert_eq!((old.sid.as_str(), old.chef), ("", false));
+        assert!(!old.dev && !old.factory);
     }
 }

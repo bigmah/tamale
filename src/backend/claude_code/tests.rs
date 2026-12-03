@@ -232,8 +232,7 @@ async fn bridge_serves_tamale_tools_over_mcp() {
             additional_dirs: vec![],
         },
         tx,
-        chef: false,
-        worker: false,
+        role: crate::agent::Role::Coder,
         results: None,
         external: Vec::new(),
     })
@@ -345,8 +344,7 @@ async fn bridge_refuses_calls_without_a_turn() {
         ctx: None,
         workspace: Workspace::current().unwrap(),
         tx,
-        chef: false,
-        worker: false,
+        role: crate::agent::Role::Coder,
         results: None,
         external: Vec::new(),
     })
@@ -586,8 +584,7 @@ async fn the_bridge_approves_listed_servers_by_the_rules_and_the_user() {
         ctx: Some(Mutex::new(TurnCtx::new(policy.shared(), None))),
         workspace: Workspace::current().unwrap(),
         tx,
-        chef: false,
-        worker: false,
+        role: crate::agent::Role::Coder,
         results: None,
         external: vec!["slack".into()],
     })
@@ -651,8 +648,7 @@ async fn without_listed_servers_there_is_no_approve_tool() {
         ctx: None,
         workspace: Workspace::current().unwrap(),
         tx,
-        chef: false,
-        worker: false,
+        role: crate::agent::Role::Coder,
         results: None,
         external,
     };

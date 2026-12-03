@@ -36,6 +36,14 @@ pub fn diff_stat(roots: &[PathBuf]) -> Value {
     diff_stat_reply(&files)
 }
 
+/// The same for a change under review: what the branch checked out in `root` has committed
+/// since `base`, the commit it began at.
+pub fn diff_stat_from(root: &std::path::Path, base: &str) -> Value {
+    let target = crate::diff::Target::parse(&format!("{base} HEAD"));
+    let files = crate::diff::load(root, &target).unwrap_or_default();
+    diff_stat_reply(&files)
+}
+
 fn diff_stat_reply(files: &[crate::diff::FileDiff]) -> Value {
     json!({
         "t": "diff_stat",

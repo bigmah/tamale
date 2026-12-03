@@ -74,7 +74,9 @@ subagent investigates and reports, a worker makes a change for the caller to rev
 
 1. tamale makes the branch `tamale/<name>` from `HEAD` (so the worker doesn't get uncommitted
    changes) and its worktree in `.tamale/worktrees/<name>` under the repository's root. That
-   path is added to `.git/info/exclude`, so it stays out of `git status`.
+   path is added to `.git/info/exclude`, so it stays out of `git status`. With `base`, the
+   branch starts from that branch or commit instead: an earlier worker's branch, say, to
+   build on its work.
 2. It starts a background session there, on the caller's backend, login, model, effort and
    permission mode, with the spec as its first prompt. The worker's instructions differ from a
    normal session's: it can't ask questions (it makes assumptions and notes them), it stays in
@@ -94,6 +96,11 @@ subagent investigates and reports, a worker makes a change for the caller to rev
   worker itself hands back what it has so far, and leaves it open for whoever took over.
 - Worktrees and branches aren't removed for you: `git worktree remove` and `git branch -D` do
   that once you've merged or dropped them.
+
+A [dev](factory.md) is a session built around this tool: it turns a ticket into a spec, has
+a worker carry it out, reads the result, and ships it on your go. It has two tools of its
+own besides a coding agent's: `submit_review` puts the work up for your verdict, and
+`finish_ticket` records how the ticket ended.
 
 ## Questions
 

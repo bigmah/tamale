@@ -150,6 +150,8 @@ have it next time."
             queued: self.queued_messages(),
             chef: self.is_chef(),
             asks: true,
+            dev: self.is_dev(),
+            factory: self.is_factory(),
         };
         let approval = self.approval.as_ref().map(|p| web::Approval {
             name: p.name.clone(),
@@ -163,6 +165,20 @@ have it next time."
         });
         let mut roots = vec![self.workspace.cwd.clone()];
         roots.extend(self.workspace.additional_dirs.iter().cloned());
+        // The changes the code view reads instead of the workspace's: a dev's own, while
+        // it's on a ticket, and for a factory each ticket's in review.
+        let mut reviews: Vec<web::ReviewRoot> = self
+            .factory_reviews()
+            .into_iter()
+            .map(|(ticket, root, base)| web::ReviewRoot { ticket, root, base })
+            .collect();
+        if let Some((root, base)) = self.dev_review_root() {
+            reviews.push(web::ReviewRoot {
+                ticket: String::new(),
+                root,
+                base,
+            });
+        }
         web::View {
             status,
             entries: &self.entries,
@@ -171,6 +187,9 @@ have it next time."
             roots,
             artifact_dir: web::artifact_dir(&self.session_id),
             kitchen: self.kitchen_view(),
+            dev: self.dev_view(),
+            factory: self.factory_view(),
+            reviews,
         }
     }
 
@@ -212,11 +231,14 @@ have it next time."
         self.web_session
     }
 
-    /// Whether prompts ask for replies written for the web UI: during a web session, or
-    /// while a browser or phone is watching through the hub from behind the TUI.
+    /// Whether prompts ask for replies written for the web UI: during a web session, while
+    /// a browser or phone is watching through the hub from behind the TUI, or in a dev on a
+    /// factory's ticket, whose review the factory shows in a page.
     pub(super) fn writes_for_web(&self) -> bool {
         !self.plain_prompts
-            && (self.web_session || (self.hub_viewers.is_some() && self.web_viewers > 0))
+            && (self.web_session
+                || (self.hub_viewers.is_some() && self.web_viewers > 0)
+                || self.writes_for_factory())
     }
 
     /// What the footer's hub indicator shows: `None` when not connected to a hub.
@@ -255,6 +277,8 @@ have it next time."
             cwd,
             model: self.backend.model_label(&self.settings.model.name),
             chef: self.is_chef(),
+            dev: self.is_dev(),
+            factory: self.is_factory(),
         }
     }
 

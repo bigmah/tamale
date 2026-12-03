@@ -1,0 +1,514 @@
+//! The factory's board: its tickets and the devs it knows, as they're kept on disk.
+//!
+//! One JSON file, `factory/board.json` beside the saved sessions, rewritten whole whenever
+//! the board changes. The factory is its only writer (a machine has one, see
+//! `background::hold_factory_lock`), so nothing here locks the file.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+/// Where a ticket is on the board.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// Written, not yet picked up.
+    #[default]
+    Backlog,
+    /// Picked up: waiting for a dev, or for the word to start.
+    Ready,
+    /// A dev is on it.
+    Working,
+    /// The dev put it up for a go or a no go.
+    Review,
+    /// It was a go, and the dev is shipping it.
+    Shipping,
+    Done,
+    /// The dev couldn't do it, or couldn't ship it.
+    Failed,
+}
+
+impl Status {
+    pub const ALL: [Status; 7] = [
+        Status::Backlog,
+        Status::Ready,
+        Status::Working,
+        Status::Review,
+        Status::Shipping,
+        Status::Done,
+        Status::Failed,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Backlog => "backlog",
+            Self::Ready => "ready",
+            Self::Working => "working",
+            Self::Review => "review",
+            Self::Shipping => "shipping",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|s| s.as_str() == text)
+            .or(match text.as_str() {
+                "todo" => Some(Self::Backlog),
+                "in progress" | "in-progress" | "in_progress" => Some(Self::Ready),
+                "shipped" => Some(Self::Done),
+                _ => None,
+            })
+    }
+
+    /// Whether a dev has it: its card moves by what the dev does, not by hand.
+    pub fn with_dev(self) -> bool {
+        matches!(self, Self::Working | Self::Review | Self::Shipping)
+    }
+}
+
+/// A piece of work.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ticket {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub repos: Vec<String>,
+    pub effort: String,
+    pub description: String,
+    pub ship_plan: String,
+    pub acceptance: String,
+    pub status: Status,
+    /// The dev it's assigned to, by its id here; empty if none.
+    pub dev: String,
+    pub round: u32,
+    pub note: String,
+    pub created: u64,
+    pub updated: u64,
+    /// Whether the dev has said it took the ticket, since it was last started: until then
+    /// what the dev says of an earlier run of it doesn't count.
+    pub taken: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+}
+
+/// What a dev put up for a go or a no go.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Review {
+    pub round: u32,
+    pub headline: String,
+    /// The review as the dev wrote it: markdown, with its artifact.
+    pub text: String,
+    pub branch: String,
+    /// Where the change is, on the dev's machine, and the commit it's a change from.
+    pub worktree: String,
+    pub base: String,
+    pub asked: Vec<Asked>,
+    /// The no goes so far, oldest first.
+    pub feedback: Vec<String>,
+}
+
+/// A question put to the dev about its review.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    pub question: String,
+    pub answer: Option<String>,
+    pub error: bool,
+}
+
+/// A dev the factory hands tickets to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevEntry {
+    /// What the board calls it by, like `dev-2`.
+    pub id: String,
+    pub name: String,
+    /// Its session's id on a hub, which a listing of this machine's sessions has too. A dev
+    /// that's restarted gets another.
+    pub sid: String,
+    /// Its conversation, which a dev started again with `--continue` still has: how one on
+    /// this machine is found after that.
+    pub session_id: String,
+    pub host: String,
+    pub cwd: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Board {
+    pub tickets: Vec<Ticket>,
+    pub devs: Vec<DevEntry>,
+    /// The numbers the next ticket and the next dev get.
+    next_ticket: u32,
+    next_dev: u32,
+}
+
+/// What a ticket is written with: each field given replaces what's there.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Fields {
+    pub title: Option<String>,
+    pub project: Option<String>,
+    pub repos: Option<Vec<String>>,
+    pub effort: Option<String>,
+    pub description: Option<String>,
+    pub ship_plan: Option<String>,
+    pub acceptance: Option<String>,
+}
+
+impl Fields {
+    fn apply(self, ticket: &mut Ticket) {
+        let set = |slot: &mut String, value: Option<String>| {
+            if let Some(value) = value {
+                *slot = value.trim().to_string();
+            }
+        };
+        set(&mut ticket.title, self.title);
+        set(&mut ticket.project, self.project);
+        set(&mut ticket.effort, self.effort);
+        set(&mut ticket.description, self.description);
+        set(&mut ticket.ship_plan, self.ship_plan);
+        set(&mut ticket.acceptance, self.acceptance);
+        if let Some(repos) = self.repos {
+            ticket.repos = repos
+                .iter()
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .collect();
+        }
+    }
+}
+
+impl Board {
+    /// The board in `path`, or an empty one if there's none yet.
+    pub fn load(path: &Path) -> Result<Self> {
+        match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("reading {}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Written whole, then moved into place, so a reader never sees half of it.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            crate::secure::private_dir(dir)
+                .with_context(|| format!("securing {}", dir.display()))?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        crate::secure::write_private(&tmp, serde_json::to_vec_pretty(self)?)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn ticket(&self, id: &str) -> Option<&Ticket> {
+        let id = ticket_id(id);
+        self.tickets.iter().find(|t| t.id.eq_ignore_ascii_case(&id))
+    }
+
+    pub fn ticket_mut(&mut self, id: &str) -> Option<&mut Ticket> {
+        let id = ticket_id(id);
+        self.tickets
+            .iter_mut()
+            .find(|t| t.id.eq_ignore_ascii_case(&id))
+    }
+
+    /// The dev `key` names: its id, or else its name, its folder or its session.
+    pub fn dev(&self, key: &str) -> Option<&DevEntry> {
+        let key = key.trim().to_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        self.devs
+            .iter()
+            .find(|d| d.id == key)
+            .or_else(|| self.devs.iter().find(|d| d.name.to_lowercase() == key))
+            .or_else(|| {
+                let mut found = self
+                    .devs
+                    .iter()
+                    .filter(|d| d.sid.starts_with(&key) || d.cwd.to_lowercase().ends_with(&key));
+                let first = found.next()?;
+                found.next().is_none().then_some(first)
+            })
+    }
+
+    /// Adds a ticket in the backlog. `None` if it has no title.
+    pub fn add_ticket(&mut self, fields: Fields, now: u64) -> Option<&Ticket> {
+        let mut ticket = Ticket::default();
+        fields.apply(&mut ticket);
+        if ticket.title.is_empty() {
+            return None;
+        }
+        self.next_ticket += 1;
+        ticket.id = format!("T-{}", self.next_ticket);
+        ticket.created = now;
+        ticket.updated = now;
+        self.tickets.push(ticket);
+        self.tickets.last()
+    }
+
+    /// Rewrites the fields given of ticket `id`. Whether there was one.
+    pub fn edit_ticket(&mut self, id: &str, fields: Fields, now: u64) -> bool {
+        let Some(ticket) = self.ticket_mut(id) else {
+            return false;
+        };
+        let title = ticket.title.clone();
+        fields.apply(ticket);
+        if ticket.title.is_empty() {
+            ticket.title = title;
+        }
+        ticket.updated = now;
+        true
+    }
+
+    /// Takes on a dev, under a name of its own on the board. One that's here already (the
+    /// same session, or the same conversation started again) is brought up to date instead.
+    pub fn add_dev(&mut self, mut dev: DevEntry) -> &DevEntry {
+        let known = self.devs.iter().position(|d| {
+            (!dev.sid.is_empty() && d.sid == dev.sid)
+                || (!dev.session_id.is_empty() && d.session_id == dev.session_id)
+        });
+        if let Some(at) = known {
+            let entry = &mut self.devs[at];
+            entry.sid = dev.sid;
+            if !dev.session_id.is_empty() {
+                entry.session_id = dev.session_id;
+            }
+            entry.host = dev.host;
+            entry.cwd = dev.cwd;
+            return &self.devs[at];
+        }
+        self.next_dev += 1;
+        dev.id = format!("dev-{}", self.next_dev);
+        if dev.name.trim().is_empty() {
+            dev.name = folder(&dev.cwd).unwrap_or(&dev.id).to_string();
+        }
+        self.devs.push(dev);
+        self.devs.last().expect("just added")
+    }
+}
+
+/// A ticket's id as the board writes it: `7`, `t7` and `T-7` all name `T-7`.
+pub fn ticket_id(key: &str) -> String {
+    let key = key.trim().trim_start_matches('#');
+    let digits = key
+        .strip_prefix(['T', 't'])
+        .map(|rest| rest.trim_start_matches('-'))
+        .unwrap_or(key);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        format!("T-{digits}")
+    } else {
+        key.to_string()
+    }
+}
+
+/// The last part of a path.
+fn folder(path: &str) -> Option<&str> {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty() && *name != "~")
+}
+
+/// Where the board is kept.
+pub fn path() -> Result<PathBuf> {
+    Ok(crate::session::dir()
+        .context("couldn't find a data directory (HOME isn't set)")?
+        .join("factory")
+        .join("board.json"))
+}
+
+impl Ticket {
+    /// The ticket as a dev is given it.
+    pub fn prompt(&self) -> String {
+        let mut out = format!("# Ticket {}: {}\n", self.id, self.title);
+        let mut line = |label: &str, value: &str| {
+            if !value.trim().is_empty() {
+                out.push_str(&format!("\n- {label}: {}", value.trim()));
+            }
+        };
+        line("Project", &self.project);
+        line("Repositories", &self.repos.join(", "));
+        line("Effort", &self.effort);
+        out.push('\n');
+        let mut section = |heading: &str, body: &str, missing: &str| {
+            let body = body.trim();
+            out.push_str(&format!(
+                "\n## {heading}\n\n{}\n",
+                if body.is_empty() { missing } else { body }
+            ));
+        };
+        section(
+            "Description",
+            &self.description,
+            "(none written: go by the title)",
+        );
+        section(
+            "Acceptance",
+            &self.acceptance,
+            "(none written: it works, and what's there still does)",
+        );
+        section(
+            "Ship plan",
+            &self.ship_plan,
+            "(none written: merge the worker's branch into the branch this repository is on, \
+             and nothing more)",
+        );
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(title: &str) -> Fields {
+        Fields {
+            title: Some(title.into()),
+            ..Fields::default()
+        }
+    }
+
+    #[test]
+    fn tickets_are_numbered_and_found_however_their_id_is_written() {
+        let mut board = Board::default();
+        assert_eq!(
+            board.add_ticket(fields("Rate limits"), 10).unwrap().id,
+            "T-1"
+        );
+        assert_eq!(board.add_ticket(fields("Dark mode"), 11).unwrap().id, "T-2");
+        assert!(board.add_ticket(fields("  "), 12).is_none());
+        for key in ["T-2", "t2", "2", "#2", " t-2 "] {
+            assert_eq!(board.ticket(key).unwrap().title, "Dark mode", "{key}");
+        }
+        assert!(board.ticket("3").is_none());
+        // A number isn't used again once its ticket is gone.
+        board.tickets.clear();
+        assert_eq!(board.add_ticket(fields("Again"), 13).unwrap().id, "T-3");
+    }
+
+    #[test]
+    fn an_edit_replaces_only_what_it_gives() {
+        let mut board = Board::default();
+        board.add_ticket(
+            Fields {
+                title: Some("Rate limits".into()),
+                acceptance: Some("429 past 10 requests a second".into()),
+                repos: Some(vec!["~/dev/api".into(), " ".into()]),
+                ..Fields::default()
+            },
+            10,
+        );
+        let edit = Fields {
+            title: Some(" ".into()),
+            ship_plan: Some("Merge and push".into()),
+            ..Fields::default()
+        };
+        assert!(board.edit_ticket("1", edit, 20));
+        let ticket = board.ticket("1").unwrap();
+        assert_eq!(ticket.title, "Rate limits", "a blank title doesn't take");
+        assert_eq!(ticket.acceptance, "429 past 10 requests a second");
+        assert_eq!(ticket.ship_plan, "Merge and push");
+        assert_eq!(ticket.repos, ["~/dev/api"]);
+        assert_eq!((ticket.created, ticket.updated), (10, 20));
+        assert!(!board.edit_ticket("9", Fields::default(), 20));
+    }
+
+    #[test]
+    fn a_dev_is_named_after_its_folder_and_known_again_when_it_comes_back() {
+        let mut board = Board::default();
+        let dev = |sid: &str, session: &str, cwd: &str| DevEntry {
+            sid: sid.into(),
+            session_id: session.into(),
+            cwd: cwd.into(),
+            host: "laptop".into(),
+            ..DevEntry::default()
+        };
+        let first = board.add_dev(dev("aaaa", "s1", "~/dev/api")).clone();
+        assert_eq!((first.id.as_str(), first.name.as_str()), ("dev-1", "api"));
+        assert_eq!(board.add_dev(dev("bbbb", "s2", "~/dev/web")).id, "dev-2");
+        // The same conversation, started again: another session id, the same dev.
+        assert_eq!(board.add_dev(dev("cccc", "s1", "~/dev/api")).id, "dev-1");
+        assert_eq!(board.devs.len(), 2);
+        assert_eq!(board.devs[0].sid, "cccc");
+        for key in ["dev-1", "API", "cc", "dev/api"] {
+            assert_eq!(
+                board.dev(key).map(|d| d.id.as_str()),
+                Some("dev-1"),
+                "{key}"
+            );
+        }
+        assert!(board.dev("nothing").is_none());
+        // A folder two of them are in names neither.
+        board.add_dev(dev("dddd", "s3", "~/work/web"));
+        assert!(board.dev("/web").is_none());
+        assert_eq!(board.dev("dev/web").map(|d| d.id.as_str()), Some("dev-2"));
+    }
+
+    #[test]
+    fn a_board_reads_back_as_it_was_saved() {
+        let dir = std::env::temp_dir().join(format!("tamale-board-{}", crate::session::new_id()));
+        let path = dir.join("factory").join("board.json");
+        assert_eq!(Board::load(&path).unwrap(), Board::default());
+        let mut board = Board::default();
+        board.add_ticket(fields("Rate limits"), 10);
+        board.tickets[0].status = Status::Review;
+        board.tickets[0].review = Some(Review {
+            round: 2,
+            headline: "Ready".into(),
+            asked: vec![Asked {
+                question: "Why a bucket?".into(),
+                answer: None,
+                error: false,
+            }],
+            ..Review::default()
+        });
+        board.save(&path).unwrap();
+        let read = Board::load(&path).unwrap();
+        assert_eq!(read, board);
+        // The next ticket still gets the next number.
+        let mut read = read;
+        assert_eq!(read.add_ticket(fields("Next"), 11).unwrap().id, "T-2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn statuses_read_in_the_words_people_use() {
+        for status in Status::ALL {
+            assert_eq!(Status::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(Status::parse("In Progress"), Some(Status::Ready));
+        assert_eq!(Status::parse("todo"), Some(Status::Backlog));
+        assert_eq!(Status::parse("nowhere"), None);
+    }
+
+    #[test]
+    fn a_ticket_reads_to_a_dev_with_what_to_do_when_a_part_is_missing() {
+        let ticket = Ticket {
+            id: "T-4".into(),
+            title: "Rate limits".into(),
+            project: "api".into(),
+            description: "Limit /search.".into(),
+            ..Ticket::default()
+        };
+        let prompt = ticket.prompt();
+        assert!(
+            prompt.starts_with("# Ticket T-4: Rate limits\n"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("- Project: api"));
+        assert!(!prompt.contains("Effort"), "{prompt}");
+        assert!(prompt.contains("## Description\n\nLimit /search."));
+        assert!(prompt.contains("## Ship plan\n\n(none written: merge"));
+    }
+}

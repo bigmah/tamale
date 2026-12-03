@@ -8,8 +8,10 @@ mod backends;
 mod background;
 mod chef;
 mod commands;
+mod dev;
 mod diff;
 mod dir_browser;
+mod factory;
 mod goal;
 mod help;
 mod input;
@@ -102,6 +104,11 @@ pub enum AppEvent {
     /// `/chef off` finished: what stopped (`None` if no chef was running), or why it couldn't.
     #[cfg(unix)]
     ChefStopped(Result<Option<String>, String>),
+    /// A factory's board changed (`None`), or has something to say.
+    Factory(Option<Result<String, String>>),
+    /// The session `/factory` or `/dev` started (its server's id), or why it couldn't.
+    #[cfg(unix)]
+    Started(Result<u32, String>),
 }
 
 /// What `/browser` and `/web` ask the event loop to do.
@@ -341,6 +348,10 @@ pub struct App {
     chef: Option<chef::ChefState>,
     /// Set when this session is a worker another session started (see `crate::worker`).
     worker_job: Option<worker::WorkerJob>,
+    /// Set when this session is a dev, which sees tickets through (see `crate::dev`).
+    dev: Option<dev::DevState>,
+    /// Set when this session is the tamale factory (see `crate::factory`).
+    factory: Option<factory::FactoryState>,
     /// Whether `/chef` is starting one, or looking for one first.
     chef_starting: bool,
     /// Whether the key's chef is running (here or elsewhere), as last looked; `None` until
@@ -462,6 +473,8 @@ impl App {
             detach_requested: false,
             chef: None,
             worker_job: None,
+            dev: None,
+            factory: None,
             chef_starting: false,
             chef_running: None,
             chef_checking: false,
@@ -640,11 +653,25 @@ impl App {
             thread: self.thread.clone(),
             config: agent::TurnConfig {
                 web_ui: self.writes_for_web(),
-                chef: self.is_chef(),
-                worker: self.is_worker(),
+                role: self.role(),
                 ..self.settings.turn_config(self.context_tokens)
             },
             workspace: self.workspace.clone(),
+        }
+    }
+
+    /// What this session's agent is there for.
+    fn role(&self) -> agent::Role {
+        if self.is_chef() {
+            agent::Role::Chef
+        } else if self.is_factory() {
+            agent::Role::Factory
+        } else if self.is_worker() {
+            agent::Role::Worker
+        } else if self.is_dev() {
+            agent::Role::Dev
+        } else {
+            agent::Role::Coder
         }
     }
 
@@ -684,11 +711,17 @@ impl App {
             config: self.settings.turn_config(0),
         })
         .with_steering(self.queued.clone());
-        match self.kitchen_tools() {
-            Some(kitchen) => ctx.with_chef(kitchen).interactive(),
+        if let Some(kitchen) = self.kitchen_tools() {
+            return ctx.with_chef(kitchen).interactive();
+        }
+        if let Some(shop) = self.factory_tools() {
+            return ctx.with_factory(shop).interactive();
+        }
+        match self.role() {
             // No one is there to answer a worker's questions, and workers don't nest.
-            None if self.is_worker() => ctx,
-            None => ctx.interactive().with_workers(),
+            agent::Role::Worker => ctx,
+            agent::Role::Dev => ctx.interactive().with_workers().for_dev(),
+            _ => ctx.interactive().with_workers(),
         }
     }
 
@@ -740,6 +773,7 @@ impl App {
             task.abort();
             self.entries.push(Entry::Info("Interrupted.".into()));
             self.pause_goal("interrupted");
+            self.dev_turn_ended();
             self.save_session();
             self.worker_interrupted();
         }
@@ -792,6 +826,9 @@ impl App {
             }
             #[cfg(unix)]
             AppEvent::ChefStopped(result) => self.on_chef_stopped(result),
+            AppEvent::Factory(said) => self.on_factory(said),
+            #[cfg(unix)]
+            AppEvent::Started(started) => self.on_started(started),
             AppEvent::ClipboardPasted(Ok(text)) => self.on_paste(&text),
             AppEvent::ClipboardCopied(Ok(())) => self
                 .entries
@@ -846,7 +883,11 @@ impl App {
             AgentEvent::TextDelta(_) => {
                 self.joining.is_none() && !matches!(self.entries.last(), Some(Entry::Assistant(_)))
             }
-            AgentEvent::History(_) | AgentEvent::Usage(_) | AgentEvent::SubagentUsage(_) => false,
+            AgentEvent::History(_)
+            | AgentEvent::Usage(_)
+            | AgentEvent::SubagentUsage(_)
+            | AgentEvent::WorkerStarted { .. }
+            | AgentEvent::Dev(_) => false,
             _ => true,
         };
         if new_step {
@@ -999,6 +1040,12 @@ impl App {
                 self.entries.push(Entry::Error(e))
             }
             AgentEvent::Thread(_) | AgentEvent::Steered(_) => {}
+            AgentEvent::WorkerStarted {
+                branch,
+                worktree,
+                base,
+            } => self.on_worker_started(branch, worktree, base),
+            AgentEvent::Dev(note) => self.on_dev_note(note),
             AgentEvent::GoalChecked { answer, failed } => {
                 self.on_goal_checked(answer, failed);
                 self.save_session();
@@ -1012,6 +1059,7 @@ impl App {
                 self.approval = None;
                 self.question = None;
                 self.compacting = false;
+                self.dev_turn_ended();
                 self.save_session();
                 self.reload_diff();
                 self.send_queued();

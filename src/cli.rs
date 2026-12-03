@@ -12,6 +12,8 @@ mod tests;
 
 pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--config <path>] [--model <id>] [--effort <level>] [--thinking <mode>] [-c | -r] [--foreground] [-p <prompt> [--yes]]
        tamale chef [off]
+       tamale factory
+       tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
        tamale web <id> | web new
        tamale update
@@ -19,6 +21,10 @@ pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--c
 chef              Talk to the tamale chef, which looks after all your sessions, on every
                   machine with your hub key (or go back to it if it's running).
 chef off          Stop the chef, wherever it runs (it stays saved).
+factory           Run the tamale factory: a board of tickets and the devs that work them
+                  (or go back to it if it's running).
+dev               Start a dev here: a session that takes a ticket, has a worker do it in a
+                  git worktree, and ships it on your go.
 ls                List the sessions running in the background.
 attach [<id>]     Go back to a session running in the background.
 kill <id>         End a session running in the background.
@@ -88,6 +94,10 @@ pub struct Cli {
     pub chef: bool,
     /// `tamale chef off`: stop the chef, wherever it runs.
     pub chef_off: bool,
+    /// Be (or go back to) the tamale factory, which hands tickets to devs.
+    pub factory: bool,
+    /// Be a dev, which takes tickets and sees them through.
+    pub dev: bool,
     /// Approve every call that would prompt in `-p` mode (deny rules still apply).
     pub yes: bool,
     pub help: bool,
@@ -143,6 +153,14 @@ impl Cli {
                 } else {
                     cli.chef = true;
                 }
+            }
+            Some("factory") => {
+                args.next();
+                cli.factory = true;
+            }
+            Some("dev") => {
+                args.next();
+                cli.dev = true;
             }
             _ => {}
         }

@@ -1,0 +1,467 @@
+//! The tamale factory in the app (see [`crate::factory`]): the board it shows beside the
+//! chat and in the web UI, what the page's board asks of it, and `/factory` and `/dev` to
+//! go to one or start the other.
+
+use std::sync::Arc;
+
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use serde_json::{Value, json};
+use unicode_width::UnicodeWidthStr;
+
+use super::view::truncate_chars;
+use super::{App, AppEvent};
+use crate::factory::Shop;
+use crate::session::Entry;
+use crate::web::wire;
+
+/// The board panel's width, and the narrowest terminal that has room for it.
+const PANEL_WIDTH: u16 = 44;
+const PANEL_MIN_TERMINAL: u16 = 110;
+/// The factory's colour.
+pub(super) const FACTORY: Color = Color::LightBlue;
+
+/// A factory's board and devs.
+pub(super) struct FactoryState {
+    shop: Arc<Shop>,
+}
+
+/// The columns, in the order the panel lists them: what needs the user first.
+const COLUMNS: [(&str, &[&str]); 4] = [
+    ("REVIEW", &["review"]),
+    ("IN PROGRESS", &["working", "shipping", "failed", "ready"]),
+    ("BACKLOG", &["backlog"]),
+    ("DONE", &["done"]),
+];
+
+impl App {
+    /// Makes this session the tamale factory: opens the board, and starts watching its devs.
+    pub fn set_factory(&mut self) -> Result<(), String> {
+        let tx = self.tx.clone();
+        let shop = Shop::open(self.settings.hub.clone(), move |said| {
+            let _ = tx.send(AppEvent::Factory(said));
+        })?;
+        self.factory = Some(FactoryState { shop });
+        Ok(())
+    }
+
+    /// Makes this session a factory over `shop`: a board somewhere of its own.
+    #[cfg(test)]
+    pub(super) fn set_factory_shop(&mut self, shop: Arc<Shop>) {
+        self.factory = Some(FactoryState { shop });
+    }
+
+    pub fn is_factory(&self) -> bool {
+        self.factory.is_some()
+    }
+
+    /// What the factory's tools work on.
+    pub(super) fn factory_tools(&self) -> Option<Arc<Shop>> {
+        self.factory.as_ref().map(|factory| factory.shop.clone())
+    }
+
+    /// The board as the web UI shows it.
+    pub(super) fn factory_view(&self) -> Option<wire::Factory> {
+        self.factory.as_ref().map(|factory| factory.shop.view())
+    }
+
+    /// Where each change in review can be read from this machine, for the code view.
+    pub(super) fn factory_reviews(&self) -> Vec<(String, std::path::PathBuf, String)> {
+        self.factory
+            .as_ref()
+            .map(|factory| factory.shop.reviews())
+            .unwrap_or_default()
+    }
+
+    /// The board has something to say (`None` when it only changed, which a redraw shows).
+    pub(super) fn on_factory(&mut self, said: Option<Result<String, String>>) {
+        match said {
+            Some(Ok(text)) => self.entries.push(Entry::Info(text)),
+            Some(Err(text)) => self.entries.push(Entry::Error(text)),
+            None => {}
+        }
+    }
+
+    /// One thing the page's board asked for (see [`Shop::op`]). Resolves to the reply.
+    pub fn factory_op(&self, seq: u64, request: Value) -> BoxFuture<'static, Value> {
+        let Some(shop) = self.factory_tools() else {
+            return async move {
+                json!({ "t": "factory_op", "seq": seq, "ok": false,
+                        "error": "This session isn't the factory." })
+            }
+            .boxed();
+        };
+        async move {
+            match shop.op(&request).await {
+                Ok(message) => {
+                    json!({ "t": "factory_op", "seq": seq, "ok": true, "message": message })
+                }
+                Err(error) => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error }),
+            }
+        }
+        .boxed()
+    }
+
+    /// `/factory`: goes to this machine's factory, starting it if it isn't running.
+    pub(super) fn factory_command(&mut self) {
+        if self.is_factory() {
+            self.entries.push(Entry::Info(
+                "This is the factory. Ask it to write tickets or start work; /sessions goes \
+                 back to a session."
+                    .into(),
+            ));
+            return;
+        }
+        #[cfg(unix)]
+        {
+            if !self.detachable {
+                self.entries.push(Entry::Error(
+                    "This session runs in this terminal (--foreground), so it can't switch. \
+                     Leave it and run: tamale factory"
+                        .into(),
+                ));
+                return;
+            }
+            if let Some(factory) = crate::background::running_factory() {
+                self.switch_request = Some(factory);
+                return;
+            }
+            self.entries
+                .push(Entry::Info("🏭 Starting the tamale factory…".into()));
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let started = crate::background::client::start_factory(["factory"])
+                    .await
+                    .map_err(|e| format!("Couldn't start the factory: {e:#}"));
+                let _ = tx.send(AppEvent::Started(started));
+            });
+        }
+        #[cfg(not(unix))]
+        self.entries.push(Entry::Error(
+            "The factory needs background sessions, which this platform doesn't have.".into(),
+        ));
+    }
+
+    /// `/dev [dir]`: starts a dev in `dir` (or here) and goes to it.
+    pub(super) fn dev_command(&mut self, dir: &str) {
+        #[cfg(unix)]
+        {
+            let dir = dir.trim();
+            let dir = if dir.is_empty() {
+                self.workspace.cwd.clone()
+            } else {
+                match std::env::var("HOME") {
+                    Ok(home) if dir == "~" || dir.starts_with("~/") => {
+                        std::path::PathBuf::from(format!("{home}{}", &dir[1..]))
+                    }
+                    _ => self.workspace.cwd.join(dir),
+                }
+            };
+            if !dir.is_dir() {
+                self.entries.push(Entry::Error(format!(
+                    "There's no directory {}.",
+                    dir.display()
+                )));
+                return;
+            }
+            self.entries.push(Entry::Info(format!(
+                "Starting a dev in {}…",
+                crate::factory::tilde(&dir)
+            )));
+            let tx = self.tx.clone();
+            let detachable = self.detachable;
+            tokio::spawn(async move {
+                let started = crate::background::client::start_server_in(["dev"], Some(&dir), &[])
+                    .await
+                    .map_err(|e| format!("Couldn't start a dev: {e:#}"));
+                let _ = tx.send(match started {
+                    // A session that can't leave its terminal says where the dev is.
+                    Ok(id) if !detachable => AppEvent::Factory(Some(Ok(format!(
+                        "Started a dev in {} (session {id}). `tamale attach {id}` opens it.",
+                        crate::factory::tilde(&dir)
+                    )))),
+                    started => AppEvent::Started(started),
+                });
+            });
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dir;
+            self.entries.push(Entry::Error(
+                "Devs need background sessions, which this platform doesn't have.".into(),
+            ));
+        }
+    }
+
+    /// A session `/factory` or `/dev` started (its server's id), which the terminal goes
+    /// to, or why it couldn't start.
+    #[cfg(unix)]
+    pub(super) fn on_started(&mut self, started: Result<u32, String>) {
+        match started {
+            Ok(id) => {
+                // For whoever asked from a page, which doesn't go anywhere: where it is.
+                self.entries.push(Entry::Info(format!(
+                    "Started session {id}. It's in /sessions, and `tamale attach {id}` opens it."
+                )));
+                self.switch_request = Some(id);
+            }
+            Err(e) => self.entries.push(Entry::Error(e)),
+        }
+    }
+
+    /// The factory's welcome, above an empty conversation.
+    pub(super) fn factory_banner_height(&self, area: Rect) -> u16 {
+        let started = self.entries.iter().any(|e| matches!(e, Entry::User(_)));
+        if self.factory.is_none() || started || area.height < 20 {
+            0
+        } else {
+            BANNER_HEIGHT.min(area.height / 2 + 4)
+        }
+    }
+
+    pub(super) fn draw_factory_banner(&self, frame: &mut Frame, area: Rect) {
+        let Some(view) = self.factory_view().filter(|_| !area.is_empty()) else {
+            return;
+        };
+        let dim = Style::new().fg(Color::DarkGray);
+        let wall = Style::new().fg(FACTORY);
+        let mut lines = vec![
+            Line::default(),
+            Line::from(Span::styled("  ▄   ▄   ▄ ", dim)),
+            Line::from(Span::styled("█▄█▄▄▄█▄▄▄█▄█", wall)),
+            Line::from(Span::styled("█ ▪ ▪ ▪ ▪ ▪ █", wall)),
+            Line::from(Span::styled("▀▀▀▀▀▀▀▀▀▀▀▀▀", wall)),
+            Line::default(),
+            Line::from(vec![
+                Span::styled("t a m a l e", Style::new().fg(Color::White).bold()),
+                Span::raw("   "),
+                Span::styled("f a c t o r y", Style::new().fg(FACTORY).bold()),
+            ]),
+            Line::from(Span::styled(
+                "Write tickets, hand them to devs, and give the go or the no go.",
+                dim,
+            )),
+            Line::default(),
+            Line::from(board_summary(&view)),
+            Line::default(),
+        ];
+        let widest = IDEAS.iter().map(|idea| idea.width() + 2).max().unwrap_or(0);
+        for (i, idea) in IDEAS.iter().enumerate() {
+            let idea = format!("“{idea}”");
+            let pad = widest - idea.width();
+            lines.push(Line::from(vec![
+                Span::styled(if i == 0 { "try  " } else { "     " }, dim),
+                Span::styled(idea, Style::new().fg(Color::Gray).italic()),
+                Span::raw(" ".repeat(pad)),
+            ]));
+        }
+        let lines: Vec<Line> = lines.into_iter().map(Line::centered).collect();
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    /// Splits the chat's area for the board panel, on a terminal wide enough for it.
+    pub(super) fn factory_panel_split(&self, area: Rect, full_width: u16) -> (Rect, Option<Rect>) {
+        if self.factory.is_none() || full_width < PANEL_MIN_TERMINAL {
+            return (area, None);
+        }
+        let [chat, _gap, panel] = Layout::horizontal([
+            Constraint::Min(40),
+            Constraint::Length(1),
+            Constraint::Length(PANEL_WIDTH),
+        ])
+        .areas(area);
+        (chat, Some(panel))
+    }
+
+    pub(super) fn draw_board(&self, frame: &mut Frame, area: Rect) {
+        let Some(view) = self.factory_view() else {
+            return;
+        };
+        let n = view.tickets.len();
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(Color::DarkGray))
+            .title(Line::from(vec![
+                Span::raw(" 🏭 "),
+                Span::styled("Board ", Style::new().fg(FACTORY).bold()),
+            ]))
+            .title_bottom(
+                Line::from(Span::styled(
+                    format!(
+                        " {n} ticket{} · {} dev{} ",
+                        if n == 1 { "" } else { "s" },
+                        view.devs.len(),
+                        if view.devs.len() == 1 { "" } else { "s" }
+                    ),
+                    Style::new().fg(Color::DarkGray),
+                ))
+                .right_aligned(),
+            );
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let width = inner.width.saturating_sub(1) as usize;
+        let dim = Style::new().fg(Color::DarkGray);
+        let mut lines: Vec<Line> = Vec::new();
+        if view.tickets.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled(
+                " No tickets yet. Ask for some, or open",
+                dim,
+            )));
+            lines.push(Line::from(Span::styled(" /web for the board itself.", dim)));
+        }
+        for (heading, statuses) in &COLUMNS {
+            let tickets: Vec<&wire::Ticket> = statuses
+                .iter()
+                .flat_map(|status| view.tickets.iter().filter(move |t| t.status == *status))
+                .collect();
+            if tickets.is_empty() {
+                continue;
+            }
+            lines.push(Line::from(vec![
+                Span::styled(format!(" {heading} "), dim.add_modifier(Modifier::BOLD)),
+                Span::styled(tickets.len().to_string(), dim),
+            ]));
+            // The done pile only shows its latest.
+            let shown = if *heading == "DONE" { 3 } else { tickets.len() };
+            for ticket in tickets.iter().rev().take(shown).rev() {
+                let (mark, color) = match ticket.status.as_str() {
+                    "review" => ("◆", Color::LightRed),
+                    "working" => ("◉", Color::Yellow),
+                    "shipping" => ("▲", Color::Cyan),
+                    "failed" => ("✗", Color::Red),
+                    "done" => ("✓", Color::Green),
+                    "ready" => ("○", Color::White),
+                    _ => ("·", Color::DarkGray),
+                };
+                let head = format!(" {mark} {} ", ticket.id);
+                lines.push(Line::from(vec![
+                    Span::styled(head.clone(), Style::new().fg(color)),
+                    Span::styled(
+                        truncate_chars(&ticket.title, width.saturating_sub(head.width())),
+                        Style::new().fg(Color::White),
+                    ),
+                ]));
+                let who = match ticket.dev.as_str() {
+                    "" => "unassigned".to_string(),
+                    dev => dev.to_string(),
+                };
+                let round = if ticket.round > 1 {
+                    format!(" · round {}", ticket.round)
+                } else {
+                    String::new()
+                };
+                let note = if ticket.note.is_empty() || ticket.status == "backlog" {
+                    String::new()
+                } else {
+                    format!(" · {}", ticket.note.lines().next().unwrap_or(""))
+                };
+                if ticket.status != "backlog" && ticket.status != "done" {
+                    lines.push(Line::from(Span::styled(
+                        truncate_chars(&format!("     {who}{round}{note}"), width),
+                        dim,
+                    )));
+                }
+            }
+            if tickets.len() > shown {
+                lines.push(Line::from(Span::styled(
+                    format!("     and {} earlier", tickets.len() - shown),
+                    dim,
+                )));
+            }
+            lines.push(Line::default());
+        }
+        if !view.devs.is_empty() {
+            lines.push(Line::from(Span::styled(
+                " DEVS ",
+                dim.add_modifier(Modifier::BOLD),
+            )));
+        }
+        for dev in &view.devs {
+            let (mark, color) = match dev.state.as_str() {
+                "working" => ("◉", Color::Yellow),
+                "approval" => ("◆", Color::LightRed),
+                "idle" => ("●", Color::Green),
+                _ => ("○", Color::DarkGray),
+            };
+            let doing = match (dev.state.as_str(), dev.ticket.as_str()) {
+                ("offline", _) => "offline".to_string(),
+                ("approval", _) => "needs you".to_string(),
+                (_, "") => "free".to_string(),
+                (_, ticket) => format!("{ticket} {}", dev.phase),
+            };
+            let head = format!(" {mark} {} ", dev.id);
+            let rest = format!("{} · {doing}", dev.name);
+            lines.push(Line::from(vec![
+                Span::styled(head.clone(), Style::new().fg(color)),
+                Span::styled(
+                    truncate_chars(&rest, width.saturating_sub(head.width())),
+                    Style::new().fg(Color::Gray),
+                ),
+            ]));
+        }
+        if !view.available.is_empty() {
+            let n = view.available.len();
+            lines.push(Line::from(Span::styled(
+                format!(
+                    " {n} dev session{} could join the board",
+                    if n == 1 { "" } else { "s" }
+                ),
+                dim,
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
+
+    /// The input box's title in a factory.
+    pub(super) fn factory_input_title(&self) -> Option<Line<'static>> {
+        self.factory.as_ref().map(|_| {
+            Line::from(vec![
+                Span::raw(" 🏭 "),
+                Span::styled("factory ", Style::new().fg(FACTORY).bold()),
+            ])
+        })
+    }
+}
+
+const BANNER_HEIGHT: u16 = 16;
+
+/// What the welcome suggests asking.
+const IDEAS: [&str; 3] = [
+    "Write tickets for adding rate limits to the search API",
+    "What needs me right now?",
+    "Start a dev in ~/dev/api and give it T-1",
+];
+
+fn board_summary(view: &wire::Factory) -> Vec<Span<'static>> {
+    let count = |status: &str| view.tickets.iter().filter(|t| t.status == status).count();
+    let n = view.tickets.len();
+    let dim = Style::new().fg(Color::DarkGray);
+    if n == 0 {
+        return vec![Span::styled("No tickets on the board yet.", dim)];
+    }
+    let mut spans = vec![Span::styled(
+        format!("{n} ticket{}", if n == 1 { "" } else { "s" }),
+        Style::new().fg(Color::White).bold(),
+    )];
+    for (status, label, color) in [
+        ("review", "in review", Color::LightRed),
+        ("working", "working", Color::Yellow),
+        ("shipping", "shipping", Color::Cyan),
+        ("failed", "failed", Color::Red),
+        ("ready", "ready", Color::White),
+        ("done", "done", Color::Green),
+    ] {
+        let k = count(status);
+        if k > 0 {
+            spans.push(Span::styled("  ·  ", dim));
+            spans.push(Span::styled(format!("{k} {label}"), Style::new().fg(color)));
+        }
+    }
+    spans
+}

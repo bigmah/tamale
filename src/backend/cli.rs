@@ -97,8 +97,7 @@ pub(super) fn tools(
         ctx: ctx.map(Mutex::new),
         workspace: turn.workspace.clone(),
         tx: tx.clone(),
-        chef: turn.config.chef,
-        worker: turn.config.worker,
+        role: turn.config.role,
         results: None,
         external: Vec::new(),
     }

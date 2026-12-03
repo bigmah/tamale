@@ -93,10 +93,12 @@ pub struct Host {
 
 impl Host {
     /// Starts listening as this process, and ends the session on SIGTERM.
-    pub fn bind(chef: bool) -> Result<Self> {
+    pub fn bind(kind: super::Kind) -> Result<Self> {
         let mut host = Self::bind_in(&super::dir()?, std::process::id())?;
-        if chef {
-            host.status.chef = true;
+        if kind != super::Kind::default() {
+            host.status.chef = kind.chef;
+            host.status.dev = kind.dev;
+            host.status.factory = kind.factory;
             host.write_status();
         }
         let mut terminate =
@@ -143,6 +145,8 @@ impl Host {
                 since: crate::session::now(),
                 sid: crate::web::sid().to_string(),
                 chef: false,
+                dev: false,
+                factory: false,
             },
             idle_since: None,
             quit: false,
@@ -281,6 +285,8 @@ impl Host {
             since,
             sid: self.status.sid.clone(),
             chef: self.status.chef,
+            dev: self.status.dev,
+            factory: self.status.factory,
         };
         if status != self.status {
             self.status = status;

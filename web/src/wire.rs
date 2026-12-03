@@ -1,7 +1,7 @@
 //! The messages tamale's server sends this app and the ones it takes back (see `src/web.rs`
-//! in tamale). The session's status, its entries, approvals, questions and a chef's kitchen
-//! are `tamale_core::wire`'s types, the same ones the server writes; what's here besides are
-//! the replies only this app asks for. Reading is lenient, as there: the session may be an
+//! in tamale). The session's status, its entries, approvals, questions, a chef's kitchen, a
+//! dev's ticket and a factory's board are `tamale_core::wire`'s types, the same ones the
+//! server writes; what's here besides are the replies only this app asks for. Reading is lenient, as there: the session may be an
 //! older or a newer tamale, so a missing field takes its default and an unknown one is
 //! ignored.
 
@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub use tamale_core::wire::{
-    Answer, Approval, Artifact, Entry, Kitchen, KitchenSession, Model, Questions, Status,
+    Answer, Approval, Artifact, Dev, Entry, Factory, FactoryDev, Kitchen, KitchenSession, Model,
+    Questions, Status, Ticket,
 };
 
 /// Saved artifacts of one session, for the gallery.

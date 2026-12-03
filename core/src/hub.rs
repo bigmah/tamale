@@ -22,6 +22,9 @@ pub struct Session {
     pub viewers: usize,
     /// A tamale chef, looking after the others rather than working in a project.
     pub chef: bool,
+    /// A dev, which takes tickets, or the factory that hands them out.
+    pub dev: bool,
+    pub factory: bool,
     /// How long ago it last did something, in seconds.
     pub idle: u64,
 }
@@ -91,6 +94,8 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 online: s["online"].as_bool().unwrap_or(false),
                 viewers: s["viewers"].as_u64().unwrap_or(0) as usize,
                 chef: s["chef"].as_bool().unwrap_or(false),
+                dev: s["dev"].as_bool().unwrap_or(false),
+                factory: s["factory"].as_bool().unwrap_or(false),
                 idle: s["idle"].as_u64().unwrap_or(0),
                 sid,
             };
@@ -105,6 +110,8 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 session.cwd = text(&label, "cwd");
                 session.model = text(&label, "model");
                 session.chef = label["chef"].as_bool().unwrap_or(false);
+                session.dev = label["dev"].as_bool().unwrap_or(false);
+                session.factory = label["factory"].as_bool().unwrap_or(false);
             }
             if let Some(status) = status {
                 session.title = text(&status, "title");

@@ -84,6 +84,15 @@ pub enum AgentEvent {
     Error(String),
     /// Queued user messages were delivered to the model with a tool result.
     Steered(Vec<String>),
+    /// The `worker` tool started a worker: its branch, its worktree and the commit it
+    /// began at. A dev keeps them for the review (see [`crate::dev`]).
+    WorkerStarted {
+        branch: String,
+        worktree: std::path::PathBuf,
+        base: String,
+    },
+    /// One of a dev's own tools ran: where its ticket stands now.
+    Dev(crate::dev::Note),
     /// The `/goal` checker's final answer, sent instead of `Done` when it finishes.
     GoalChecked {
         answer: String,
@@ -112,6 +121,11 @@ pub struct TurnCtx {
     /// Whether the turn may start a worker (see [`crate::worker`]): not in workers,
     /// subagents, `-p` runs or a chef.
     pub workers: bool,
+    /// Whether it's a dev's turn, which has a dev's tools (see [`crate::dev`]).
+    pub dev: bool,
+    /// In a tamale factory's turns, the board and the devs its tools work on (see
+    /// [`crate::factory`]).
+    pub factory: Option<Arc<crate::factory::Shop>>,
 }
 
 /// Messages queued by the user during a turn, shared between the UI and the running turn.
@@ -143,7 +157,21 @@ impl TurnCtx {
             interactive: false,
             chef: None,
             workers: false,
+            dev: false,
+            factory: None,
         }
+    }
+
+    /// Makes the turn a dev's: it has a dev's tools as well as a coding agent's.
+    pub fn for_dev(mut self) -> Self {
+        self.dev = true;
+        self
+    }
+
+    /// Makes the turn a factory's: its tools work on the board in `shop`.
+    pub fn with_factory(mut self, shop: Arc<crate::factory::Shop>) -> Self {
+        self.factory = Some(shop);
+        self
     }
 
     /// Makes the turn a chef's: its tools reach the sessions through `kitchen`.
@@ -293,6 +321,34 @@ the user how to proceed."
             }
             (None, false) => {}
         }
+        // A factory has only its own tools too, and they're only a factory's.
+        match (&self.factory, crate::factory::is_tool(name)) {
+            (Some(shop), true) => {
+                let shop = shop.clone();
+                return match self.authorize(name, &args, tx).await {
+                    Err(denied) => (denied, true),
+                    Ok(()) => shop.call(name, &args).await,
+                };
+            }
+            (Some(_), false) => {
+                return (
+                    format!(
+                        "Error: {name} isn't available to the tamale factory. A dev does the work: write a ticket and start it."
+                    ),
+                    true,
+                );
+            }
+            (None, true) => {
+                return (
+                    format!("Error: {name} is only available to the tamale factory."),
+                    true,
+                );
+            }
+            (None, false) => {}
+        }
+        if crate::dev::is_tool(name) {
+            return self.run_dev_tool(name, &args, tx).await;
+        }
         if name == crate::worker::TOOL {
             return self.run_worker(args, workspace, tx).await;
         }
@@ -337,8 +393,33 @@ the user how to proceed."
             interactive: false,
             chef: None,
             workers: false,
+            dev: false,
+            factory: None,
         };
         subagent.run(&args, ctx, workspace, tx).await
+    }
+
+    /// Runs one of a dev's own tools, which only say where its ticket stands: the app
+    /// keeps that, and hears of it through `tx`.
+    async fn run_dev_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> (String, bool) {
+        if !self.dev {
+            return (format!("Error: {name} is only available to a dev."), true);
+        }
+        if let Err(denied) = self.authorize(name, args, tx).await {
+            return (denied, true);
+        }
+        match crate::dev::note(name, args) {
+            Ok((note, answer)) => {
+                let _ = tx.send(AgentEvent::Dev(note));
+                (answer.to_string(), false)
+            }
+            Err(problem) => (problem, true),
+        }
     }
 
     /// Runs the `worker` tool: a session of its own, in a worktree, that this call waits for.
@@ -429,21 +510,46 @@ pub struct TurnConfig {
     pub limits: AgentSettings,
     /// Whether replies are for the `/web` UI, so the system prompt carries the artifact guide.
     pub web_ui: bool,
-    /// Whether this is a tamale chef's turn, with the chef's instructions and tools.
-    pub chef: bool,
-    /// Whether this is a worker's turn (see [`crate::worker`]), with a worker's instructions
-    /// and without questions or workers.
-    pub worker: bool,
+    /// What the session's agent is there for, which decides its instructions and tools.
+    pub role: Role,
 }
 
-/// The system prompt for a turn: a chef's, a worker's or a coding agent's.
+/// What a session's agent is there for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// A coding agent in a project.
+    #[default]
+    Coder,
+    /// The tamale chef, which looks after the other sessions (see [`crate::chef`]): it has
+    /// only its own tools.
+    Chef,
+    /// A worker, carrying out a spec on its own (see [`crate::worker`]): a coding agent
+    /// without questions or workers.
+    Worker,
+    /// A dev, which sees a ticket through (see [`crate::dev`]): a coding agent with a dev's
+    /// tools as well.
+    Dev,
+    /// The tamale factory, which hands tickets to devs (see [`crate::factory`]): it has
+    /// only its own tools.
+    Factory,
+}
+
+impl Role {
+    /// Whether the role comes with tools of its own in place of a coding agent's, so the
+    /// tools of a CLI backend's own MCP servers have no place in it either.
+    pub fn own_tools_only(self) -> bool {
+        matches!(self, Self::Chef | Self::Factory)
+    }
+}
+
+/// The system prompt for a turn, by the role it's in.
 pub fn instructions(workspace: &Workspace, config: &TurnConfig) -> String {
-    if config.chef {
-        crate::chef::system_prompt(workspace, config.web_ui)
-    } else if config.worker {
-        crate::worker::system_prompt(workspace)
-    } else {
-        system_prompt(workspace, config.web_ui)
+    match config.role {
+        Role::Chef => crate::chef::system_prompt(workspace, config.web_ui),
+        Role::Worker => crate::worker::system_prompt(workspace),
+        Role::Dev => crate::dev::system_prompt(workspace, config.web_ui),
+        Role::Factory => crate::factory::system_prompt(workspace, config.web_ui),
+        Role::Coder => system_prompt(workspace, config.web_ui),
     }
 }
 
@@ -490,7 +596,7 @@ pub async fn compact<M>(
         let history = compact_history(
             &model,
             &self::instructions(&workspace, &config),
-            &tools::definitions_for(config.chef, config.worker),
+            &tools::definitions_for(config.role),
             &history,
             instructions.as_deref(),
             config,
@@ -519,7 +625,7 @@ where
     M: CompletionModel + Clone,
 {
     let preamble = instructions(workspace, &config);
-    let tool_defs = tools::definitions_for(config.chef, config.worker);
+    let tool_defs = tools::definitions_for(config.role);
     let mut force_compact = false;
     let mut empty_responses = 0;
 

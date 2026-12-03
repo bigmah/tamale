@@ -176,6 +176,12 @@ pub struct Label {
     /// working in a project (see tamale's `docs/chef.md`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub chef: bool,
+    /// Whether it's a dev, which takes tickets from a factory (see tamale's
+    /// `docs/factory.md`), or the factory itself.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dev: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub factory: bool,
 }
 
 fn is_false(value: &bool) -> bool {

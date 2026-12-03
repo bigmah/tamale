@@ -2,6 +2,7 @@
 //! overlays.
 
 mod dock;
+mod factory;
 mod panels;
 mod thread;
 mod voice;
@@ -127,11 +128,15 @@ fn on_key(app: App, key: &Key) -> bool {
     if key.in_code {
         return false;
     }
+    let board = app.board.peek().clone();
     let overlay = app.ending.peek().open
         || *app.help.peek()
         || app.gallery.peek().open
         || app.picker.peek().open
-        || app.mcp.peek().open;
+        || app.mcp.peek().open
+        || board.open.is_some()
+        || board.draft.is_some()
+        || board.devs;
     if key.key == "Escape" {
         let (mut ending, mut help) = (app.ending, app.help);
         if app.full.peek().is_some() {
@@ -146,6 +151,12 @@ fn on_key(app: App, key: &Key) -> bool {
             app.close_models();
         } else if app.mcp.peek().open {
             app.close_mcp();
+        } else if board.draft.is_some() {
+            app.close_editor();
+        } else if board.devs {
+            app.close_devs();
+        } else if board.open.is_some() {
+            app.close_ticket();
         } else if app.running() {
             app.send(json!({ "t": "interrupt" }), false);
             return true;
@@ -213,6 +224,7 @@ fn Page() -> Element {
     let app = use_context::<App>();
     let view = *app.view.read();
     let chef = *app.chef.read();
+    let factory = *app.is_factory.read();
     let kitchen_open = *app.kitchen_open.read();
     let drawer = *app.kitchen_drawer.read();
     let main_class = match view {
@@ -265,19 +277,26 @@ fn Page() -> Element {
                     dock::Dock {}
                 }
                 panels::Seam { which: panels::Which::Chat, hidden: view != View::Split }
-                section {
-                    class: if review.shown { "review shown" } else { "review" },
-                    id: "review",
-                    "aria-label": "Code",
-                    hidden: view == View::Chat,
-                    div { class: "review-wait", id: "review-wait",
-                        {icon(I::Code)}
-                        span { class: "review-wait-bar" }
-                        span { id: "review-wait-note", "{review.note}" }
+                if factory {
+                    // A factory has its board where a session has its code.
+                    section { class: "board", id: "board", "aria-label": "Board", hidden: view == View::Chat,
+                        factory::Board {}
                     }
-                    if let Some(link) = link {
-                        div { class: "review-pane",
-                            pullspace::Embedded { link }
+                } else {
+                    section {
+                        class: if review.shown { "review shown" } else { "review" },
+                        id: "review",
+                        "aria-label": "Code",
+                        hidden: view == View::Chat,
+                        div { class: "review-wait", id: "review-wait",
+                            {icon(I::Code)}
+                            span { class: "review-wait-bar" }
+                            span { id: "review-wait-note", "{review.note}" }
+                        }
+                        if let Some(link) = link {
+                            div { class: "review-pane",
+                                pullspace::Embedded { link }
+                            }
                         }
                     }
                 }
@@ -292,6 +311,11 @@ fn Page() -> Element {
             // Where the toast goes while the chat, and the dock it lives in, is out of sight.
             div { class: "toast float", id: "toast-float", hidden: toast.is_none(),
                 dangerous_inner_html: crate::html::inline(toast.as_deref().unwrap_or("")),
+            }
+            if factory {
+                factory::TicketDialog {}
+                factory::EditorDialog {}
+                factory::DevsDialog {}
             }
             panels::GalleryDialog {}
             panels::ModelsDialog {}
@@ -319,6 +343,13 @@ fn Topbar() -> Element {
     let app = use_context::<App>();
     let status = app.status.read().clone().unwrap_or_default();
     let chef = *app.chef.read();
+    let factory = *app.is_factory.read();
+    // A dev's ticket, while it has one.
+    let ticket = app
+        .dev
+        .read()
+        .clone()
+        .filter(|dev| status.dev && dev.phase != "idle");
     let view = *app.view.read();
     let changes = *app.changes.read();
     let conn = app.conn_view.read().clone();
@@ -362,7 +393,9 @@ fn Topbar() -> Element {
         },
         status.thinking
     );
-    let code_title = if changes.files > 0 {
+    let code_title = if factory {
+        "Board  ⌘B".to_string()
+    } else if changes.files > 0 {
         format!(
             "Code · {} file{} changed, +{} −{}  ⌘B",
             changes.files,
@@ -400,6 +433,8 @@ fn Topbar() -> Element {
                 span { class: "brand-name",
                     "tamale"
                     if chef { " " span { class: "brand-chef", "chef" } }
+                    if factory { " " span { class: "brand-chef", "factory" } }
+                    if status.dev { " " span { class: "brand-dev", "dev" } }
                 }
             }
             div { class: "wschip", id: "project", title: "{[status.cwd.clone()].into_iter().chain(status.dirs.iter().cloned()).collect::<Vec<_>>().join(\"\\n\")}",
@@ -407,13 +442,24 @@ fn Topbar() -> Element {
                 span { id: "project-name", if status.project.is_empty() { "…" } else { "{status.project}" } }
                 span { class: "wschip-dirs", id: "project-dirs", if !status.dirs.is_empty() { "+{status.dirs.len()}" } }
             }
-            // What's on screen: the chat, the code (pullspace) or both.
+            // A dev's ticket, and where it is with it.
+            if let Some(ticket) = ticket {
+                div { class: "devchip st-{ticket.phase}", id: "dev-ticket", title: "{ticket.title}
+    {ticket.headline}",
+                    span { class: "tk-dot" }
+                    if !ticket.ticket.is_empty() { span { class: "devchip-id", "{ticket.ticket}" } }
+                    span { class: "devchip-phase", if ticket.phase == "review" { "up for review" } else { "{ticket.phase}" } }
+                    if ticket.round > 1 { span { class: "devchip-round", "round {ticket.round}" } }
+                }
+            }
+            // What's on screen: the chat, the code (pullspace) or both. In a factory, the
+            // board is where the code would be.
             div { class: "viewsw", id: "viewsw", role: "group", "aria-label": "Layout",
                 button { id: "view-chat", class: if view == View::Chat { "on" }, title: "Chat", "aria-label": "Chat", "aria-pressed": "{view == View::Chat}", onclick: switch(View::Chat), {icon(I::Chat)} }
-                button { id: "view-split", class: if view == View::Split { "on" }, title: "Chat and code, side by side", "aria-label": "Chat and code, side by side", "aria-pressed": "{view == View::Split}", onclick: switch(View::Split), {icon(I::Split)} }
-                button { id: "view-code", class: if view == View::Code { "on" }, title: "{code_title}", "aria-label": "Code", "aria-pressed": "{view == View::Code}", onclick: switch(View::Code),
-                    {icon(I::Code)}
-                    span { class: "viewsw-n", id: "changes-n", hidden: changes.files == 0, "{count}" }
+                button { id: "view-split", class: if view == View::Split { "on" }, title: if factory { "Chat and board, side by side" } else { "Chat and code, side by side" }, "aria-label": if factory { "Chat and board, side by side" } else { "Chat and code, side by side" }, "aria-pressed": "{view == View::Split}", onclick: switch(View::Split), {icon(I::Split)} }
+                button { id: "view-code", class: if view == View::Code { "on" }, title: "{code_title}", "aria-label": if factory { "Board" } else { "Code" }, "aria-pressed": "{view == View::Code}", onclick: switch(View::Code),
+                    if factory { {icon(I::Board)} } else { {icon(I::Code)} }
+                    span { class: "viewsw-n", id: "changes-n", hidden: changes.files == 0 || factory, "{count}" }
                 }
             }
             div { class: "spacer" }
@@ -469,8 +515,8 @@ fn Topbar() -> Element {
             button {
                 class: "iconbtn endbtn",
                 id: "end-session",
-                title: if chef { "Stop the chef  /quit" } else { "Close this session  /quit" },
-                "aria-label": if chef { "Stop the chef" } else { "Close this session" },
+                title: if chef { "Stop the chef  /quit" } else if factory { "Stop the factory  /quit" } else { "Close this session  /quit" },
+                "aria-label": if chef { "Stop the chef" } else if factory { "Stop the factory" } else { "Close this session" },
                 disabled: ending.sent,
                 onclick: move |_| app.open_end_dialog(),
                 {icon(I::Power)}

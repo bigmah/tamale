@@ -111,15 +111,29 @@ pub fn dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// What a server's session is besides a session in a project, as its listing says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind {
+    pub chef: bool,
+    pub dev: bool,
+    pub factory: bool,
+}
+
 /// What makes a machine's chef its only one: held for as long as the chef runs, so one
 /// started alongside it can't take it. Two starting at once both find no chef in
 /// [`list`]; this decides which goes on.
 pub fn hold_chef_lock() -> Result<std::fs::File> {
-    hold_chef_lock_in(&dir()?)
+    hold_lock_in(&dir()?, "chef")
 }
 
-fn hold_chef_lock_in(dir: &Path) -> Result<std::fs::File> {
-    let path = dir.join("chef.lock");
+/// The same for a machine's factory, which is the only writer of its board.
+pub fn hold_factory_lock() -> Result<std::fs::File> {
+    hold_lock_in(&dir()?, "factory")
+}
+
+/// Takes the lock that makes a machine's `what` (`chef` or `factory`) its only one.
+fn hold_lock_in(dir: &Path, what: &str) -> Result<std::fs::File> {
+    let path = dir.join(format!("{what}.lock"));
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -129,7 +143,7 @@ fn hold_chef_lock_in(dir: &Path) -> Result<std::fs::File> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => {
-            bail!("a tamale chef is already running on this machine; `tamale chef` goes to it")
+            bail!("a tamale {what} is already running on this machine; `tamale {what}` goes to it")
         }
         Err(std::fs::TryLockError::Error(e)) => {
             Err(e).with_context(|| format!("couldn't lock {}", path.display()))
@@ -142,6 +156,14 @@ pub fn running_chef() -> Option<u32> {
     list()
         .into_iter()
         .find(|s| s.chef && s.id != std::process::id())
+        .map(|s| s.id)
+}
+
+/// The factory running here, other than this process.
+pub fn running_factory() -> Option<u32> {
+    list()
+        .into_iter()
+        .find(|s| s.factory && s.id != std::process::id())
         .map(|s| s.id)
 }
 

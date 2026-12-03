@@ -117,6 +117,18 @@ const COMMANDS: &[(&str, &str)] = &[
         "Talk to the tamale chef, an agent that looks after every session on your hub key: what each is doing, side questions they answer without it touching their conversation, and messages into them (the Chef tab and `tamale chef` do the same); /chef off stops it wherever it runs (it stays saved), as x on the Chef tab and `tamale chef off` do. The Chef tab shows on/off",
     ),
     (
+        "/factory",
+        "Go to the tamale factory, starting it if it isn't running: a board of tickets, and devs that work them (`tamale factory` does the same). Ask it to write tickets, take on devs and start work; its board is in /web",
+    ),
+    (
+        "/dev [dir]",
+        "Start a dev here, or in dir, and go to it (`tamale dev` does the same): a session that takes a ticket, has a worker do it in a git worktree, puts the result up for review, and ships it on your go",
+    ),
+    (
+        "/go, /nogo <feedback>",
+        "In a dev with work up for review: /go ships it by the ticket's ship plan; /nogo sends it back for a fresh worker with your feedback",
+    ),
+    (
         "/detach",
         "Leave this session running in the background (tamale attach comes back)",
     ),

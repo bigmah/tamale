@@ -187,3 +187,18 @@ fn parses_update_and_version() {
     assert!(parse(&["--version"]).unwrap().version);
     assert!(parse(&["-V"]).unwrap().version);
 }
+
+#[test]
+fn factory_and_dev_are_kinds_of_session_that_still_take_the_flags() {
+    let cli = parse(&["factory"]).unwrap();
+    assert!(cli.factory && !cli.dev && !cli.chef && cli.command.is_none());
+    let cli = parse(&["dev", "-c", "--model", "claude-haiku-5-5", "--server"]).unwrap();
+    assert!(cli.dev && cli.server && !cli.factory);
+    assert_eq!(cli.resume, Some(Resume::Latest));
+    let mut settings = Settings::default();
+    cli.apply(&mut settings).unwrap();
+    assert_eq!(settings.model.name, "claude-haiku-5-5");
+    // Only as the first word: after a flag it's that flag's value, or an error.
+    assert!(parse(&["--foreground", "factory"]).is_err());
+    assert!(HELP.contains("tamale factory") && HELP.contains("tamale dev"));
+}

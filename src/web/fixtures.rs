@@ -196,6 +196,8 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
         queued: vec!["then run the tests".into()],
         chef: false,
         asks: true,
+        dev: false,
+        factory: false,
     };
     v.approval = Some(Approval {
         name: "bash".into(),
@@ -330,6 +332,9 @@ fn view(entries: &[Entry]) -> View<'_> {
         roots: Vec::new(),
         artifact_dir: None,
         kitchen: None,
+        dev: None,
+        factory: None,
+        reviews: Vec::new(),
     }
 }
 
