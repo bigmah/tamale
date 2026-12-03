@@ -1,4 +1,4 @@
-use super::view::{render_entry, render_quiet};
+use super::view::{USER_BG, fill_user_bands, render_entry, render_quiet};
 use super::*;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use ratatui::text::Line;
@@ -4086,4 +4086,63 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
     );
     drop(view);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn user_messages_get_a_full_width_background_band() {
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
+
+    let user = Entry::User(format!("first {}\n\nlast", "word ".repeat(12)));
+    let mut lines = Vec::new();
+    render_entry(&user, false, 30, &mut lines);
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert_eq!(line.style.bg, Some(USER_BG));
+    }
+    assert_eq!(lines[0].spans[0].content, "› ");
+    assert_eq!(lines[1].spans[0].content, "  ");
+
+    // Wrapped continuation rows and the empty line get the band across the whole width,
+    // without any padding characters; the surrounding entries don't.
+    let entries = [
+        Entry::Assistant("before".into()),
+        user,
+        Entry::Assistant("after".into()),
+    ];
+    let mut lines = Vec::new();
+    render_quiet(&entries, 30, &mut lines);
+    let area = Rect::new(0, 0, 30, 12);
+    let mut buf = Buffer::empty(area);
+    for scroll in [0u16, 3] {
+        buf.reset();
+        ratatui::widgets::Paragraph::new(lines.clone())
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .scroll((scroll, 0))
+            .render(area, &mut buf);
+        fill_user_bands(&lines, scroll, area, &mut buf);
+        let rows: Vec<(String, bool)> = (0..area.height)
+            .map(|y| {
+                let text: String = (0..area.width).map(|x| buf[(x, y)].symbol()).collect();
+                let banded = (0..area.width).all(|x| buf[(x, y)].bg == USER_BG);
+                let untouched = (0..area.width).all(|x| buf[(x, y)].bg == Color::Reset);
+                assert!(banded || untouched, "partial band on row {y}: {text:?}");
+                (text, banded)
+            })
+            .collect();
+        let banded: Vec<&str> = rows
+            .iter()
+            .filter(|(_, b)| *b)
+            .map(|(t, _)| t.trim_end())
+            .collect();
+        let expected = [
+            "› first word word word word",
+            "word word word word word word",
+            "word word",
+            "",
+            "  last",
+        ];
+        let skip = (scroll as usize).saturating_sub(2);
+        assert_eq!(banded, expected[skip..], "scroll {scroll}");
+        assert!(rows.iter().any(|(t, b)| !b && t.contains("after")));
+    }
 }

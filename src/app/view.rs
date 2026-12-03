@@ -1,4 +1,5 @@
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -470,11 +471,12 @@ impl App {
             local_offset
         };
         frame.render_widget(
-            Paragraph::new(lines)
+            Paragraph::new(lines.clone())
                 .wrap(Wrap { trim: false })
                 .scroll((local_offset, 0)),
             area,
         );
+        fill_user_bands(&lines, local_offset, area, frame.buffer_mut());
         if self.scroll_back > 0 {
             let mut state = ScrollbarState::new(max_scroll).position(offset);
             frame.render_stateful_widget(
@@ -1033,6 +1035,40 @@ pub(super) fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// The background band behind the user's own messages in the transcript. Lines carrying it
+/// as their line style get the band across the full width (see [`fill_user_bands`]).
+pub(super) const USER_BG: Color = Color::Rgb(36, 40, 52);
+
+/// Extends the [`USER_BG`] band of user-message lines across every row they occupy in
+/// `area`, including wrapped continuation rows. `lines` and `scroll` are what was rendered
+/// into `area` as a wrapping [`Paragraph`]. Only the background changes, so no padding
+/// characters end up in the transcript.
+pub(super) fn fill_user_bands(lines: &[Line<'_>], scroll: u16, area: Rect, buf: &mut Buffer) {
+    let mut row = -(scroll as isize);
+    for line in lines {
+        if row >= area.height as isize {
+            break;
+        }
+        let height = Paragraph::new(line.clone())
+            .wrap(Wrap { trim: false })
+            .line_count(area.width) as isize;
+        if line.style.bg == Some(USER_BG) {
+            let top = row.max(0);
+            let bottom = (row + height).min(area.height as isize);
+            if bottom > top {
+                let band = Rect::new(
+                    area.x,
+                    area.y + top as u16,
+                    area.width,
+                    (bottom - top) as u16,
+                );
+                buf.set_style(band, Style::new().bg(USER_BG));
+            }
+        }
+        row += height;
+    }
+}
+
 pub(super) fn render_entry<'a>(
     entry: &'a Entry,
     verbose: bool,
@@ -1043,10 +1079,13 @@ pub(super) fn render_entry<'a>(
         Entry::User(text) => {
             for (i, l) in text.lines().enumerate() {
                 let prefix = if i == 0 { "› " } else { "  " };
-                lines.push(Line::from(vec![
-                    Span::from(prefix).fg(Color::Cyan).bold(),
-                    Span::from(l).bold(),
-                ]));
+                lines.push(
+                    Line::from(vec![
+                        Span::from(prefix).fg(Color::Cyan).bold(),
+                        Span::from(l).bold(),
+                    ])
+                    .bg(USER_BG),
+                );
             }
         }
         Entry::Assistant(text) | Entry::Note(text) => {
