@@ -338,6 +338,8 @@ pub struct Rail {
     ending: Signal<HashSet<Which>>,
     asking: Signal<Option<Ask>>,
     new: Signal<New>,
+    /// Whether this machine's factory is being started.
+    starting_factory: Signal<bool>,
     /// The list's width, if it was dragged, and whether it's put away.
     width: Signal<Option<f64>>,
     off: Signal<bool>,
@@ -359,6 +361,7 @@ impl Rail {
             ending: Signal::new(HashSet::new()),
             asking: Signal::new(None),
             new: Signal::new(New::default()),
+            starting_factory: Signal::new(false),
             width: Signal::new(host::store_get("rail").and_then(|v| v.as_f64())),
             off: Signal::new(host::store_get("railOff").and_then(|v| v.as_bool()) == Some(true)),
             drag: Signal::new(None),
@@ -730,6 +733,40 @@ impl Rail {
         });
     }
 
+    // ------------------------------------------------------------ the factory
+
+    /// This machine's factory, if the list has it.
+    fn factory(self) -> Option<Session> {
+        self.sessions
+            .peek()
+            .iter()
+            .flatten()
+            .find(|s| s.factory)
+            .cloned()
+    }
+
+    /// Goes to this machine's factory, starting it if it isn't running: the menu's, and
+    /// the button under the list.
+    pub fn open_factory(mut self) {
+        if *self.starting_factory.peek() {
+            return;
+        }
+        if let Some(factory) = self.factory() {
+            return self.open(Listed::Here(factory));
+        }
+        self.problem.set(None);
+        self.starting_factory.set(true);
+        self.run(async move {
+            let started = host::start_factory().await;
+            // Listed before the button says it's running.
+            self.list().await;
+            self.starting_factory.set(false);
+            if let Err(why) = started {
+                self.problem.set(Some(why));
+            }
+        });
+    }
+
     // ------------------------------------------------------------ ending one
 
     /// Ends `session`, which was asked about first. It stays saved, on its machine.
@@ -863,6 +900,16 @@ fn short_path(path: &str) -> String {
         parts[parts.len() - 2..].join("/")
     } else {
         path.to_string()
+    }
+}
+
+/// What the factory's button says: whether the factory is being started, or is running
+/// already (`listed`) and only to be gone to.
+fn factory_label(listed: bool, starting: bool) -> &'static str {
+    match (starting, listed) {
+        (true, _) => "Starting…",
+        (false, true) => "Open factory",
+        (false, false) => "Start factory",
     }
 }
 
@@ -1014,6 +1061,7 @@ fn List() -> Element {
     // Read here so the row that's marked follows the session on screen.
     let _ = rail.stage.read();
     let on_screen = rail.on_screen();
+    let factory = factory_label(rail.factory().is_some(), *rail.starting_factory.read());
     let rows = rail.rows();
     let groups = groups(&rows, &host::host_name());
     let machines = many_machines(&rows, &host::host_name());
@@ -1051,7 +1099,9 @@ fn List() -> Element {
                 p { class: "empty", id: "empty",
                     "No sessions are running on this machine. "
                     b { "New session" }
-                    " starts one in a folder you pick."
+                    " starts one in a folder you pick, "
+                    b { "Start factory" }
+                    " the tamale factory."
                 }
             }
             if let Some(problem) = hub_problem {
@@ -1072,6 +1122,15 @@ fn List() -> Element {
                 },
                 "Clear {offline.len()} offline"
             }
+        }
+        button {
+            r#type: "button",
+            class: "rail-keys",
+            id: "start-factory",
+            title: "Open the tamale factory: a board of tickets and the devs that work them  ⇧⌘F",
+            "aria-busy": if *rail.starting_factory.read() { "true" } else { "false" },
+            onclick: move |_| rail.open_factory(),
+            "{factory}"
         }
         button {
             r#type: "button",
@@ -1260,7 +1319,7 @@ fn Placeholder() -> Element {
             span { class: "placeholder-mark", "🫔" }
             if none {
                 p { "No sessions are running." }
-                p { class: "keys-hint", "New session, under the list, starts one in a folder you pick." }
+                p { class: "keys-hint", "New session, under the list, starts one in a folder you pick, Start factory the tamale factory." }
             } else {
                 p { "Pick a session." }
                 p { class: "keys-hint",
@@ -1759,6 +1818,14 @@ mod tests {
         assert_eq!(there(true, true, true), Doing::Approval);
         // Whatever it was doing when its tamale went.
         assert_eq!(there(false, true, true), Doing::Offline);
+    }
+
+    #[test]
+    fn the_factory_button_starts_the_factory_or_goes_to_it() {
+        assert_eq!(factory_label(false, false), "Start factory");
+        assert_eq!(factory_label(true, false), "Open factory");
+        assert_eq!(factory_label(false, true), "Starting…");
+        assert_eq!(factory_label(true, true), "Starting…");
     }
 
     #[test]

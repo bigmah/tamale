@@ -10,7 +10,10 @@ tamale factory
 
 That starts the factory, or goes back to it if it's running. Inside any session, `/factory`
 does the same. Its board is in the web UI: `/web` in the factory, or its row in the desktop
-app or on your hub.
+app or on your hub. In the desktop app, **Start factory** under the list (File → Open
+Factory, ⇧⌘F) starts it and shows its board, or goes to it if it's running (the button
+says **Open factory** then). `tamale web factory` does the same for a program: it starts
+the factory in the background if it isn't running and prints its page's address.
 
 Three kinds of session take part:
 

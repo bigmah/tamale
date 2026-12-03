@@ -1,8 +1,9 @@
 //! The sessions on this machine, for the desktop app: tamale's own background sessions,
 //! which it reaches by running `tamale` (`ls --json` lists them, `web <id>` asks one to
-//! serve the web UI's socket, `web new` starts one, `kill <id>` ends one). They aren't the
-//! app's: closing the window leaves them running, and `tamale attach` picks them up in a
-//! terminal. (Those on other machines come through a hub: `hub.rs`.)
+//! serve the web UI's socket, `web new` starts one, `web factory` the factory, `kill <id>`
+//! ends one). They aren't the app's: closing the window leaves them running, and
+//! `tamale attach` picks them up in a terminal. (Those on other machines come through a
+//! hub: `hub.rs`.)
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -217,6 +218,26 @@ pub async fn start_session(typed: &str) -> Result<(), String> {
     place.session = ids(sessions().await)
         .into_iter()
         .find(|id| !before.contains(id));
+    super::show(place);
+    Ok(())
+}
+
+/// Puts this machine's factory on screen, starting it first if it isn't running: a
+/// machine has one, and `tamale web factory` finds it or starts it.
+pub async fn start_factory() -> Result<(), String> {
+    let home = home_dir().filter(|home| home.is_dir());
+    let url = tamale(&["web", "factory"], home.clone()).await?;
+    let factory = sessions()
+        .await
+        .ok()
+        .and_then(|listed| listed.into_iter().find(|s| s.factory));
+    let cwd = factory
+        .as_ref()
+        .map(|s| s.cwd.clone())
+        .or(home)
+        .unwrap_or_default();
+    let mut place = place_at(&url, &cwd).ok_or_else(|| unread(&url))?;
+    place.session = factory.map(|s| s.id);
     super::show(place);
     Ok(())
 }

@@ -138,12 +138,18 @@ fn parses_background_subcommands() {
     );
     assert_eq!(
         parse(&["web", "7"]).unwrap().command,
-        Some(Command::Web(Some(7)))
+        Some(Command::Web(Web::Session(7)))
     );
     assert_eq!(
         parse(&["web", "new"]).unwrap().command,
-        Some(Command::Web(None))
+        Some(Command::Web(Web::New))
     );
+    assert_eq!(
+        parse(&["web", "factory"]).unwrap().command,
+        Some(Command::Web(Web::Factory))
+    );
+    assert!(parse(&["web", "factory", "now"]).is_err());
+    assert!(parse(&["web", "chef"]).is_err());
     assert!(parse(&["web"]).is_err());
     assert_eq!(
         parse(&["attach"]).unwrap().command,

@@ -15,7 +15,7 @@ pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--c
        tamale factory
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
-       tamale web <id> | web new
+       tamale web <id> | web new | web factory
        tamale --local [<address>]
        tamale update
 
@@ -31,6 +31,8 @@ attach [<id>]     Go back to a session running in the background.
 kill <id>         End a session running in the background.
 web <id>          Serve a background session's web page and print its address.
 web new           Start a session in the background here and print its page's address.
+web factory       Print the factory's page's address, starting the factory if it isn't
+                  running.
 update            Install the latest release of tamale, if this one is older.
 
 -b, --backend      api (ANTHROPIC_API_KEY), claude-code (your Claude Code sign-in),
@@ -67,6 +69,17 @@ pub enum Resume {
     Pick,
 }
 
+/// Which session's page `tamale web` gives the address of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Web {
+    /// A running one, by its id.
+    Session(u32),
+    /// A new one, started in the background here.
+    New,
+    /// The machine's factory, started if it isn't running.
+    Factory,
+}
+
 /// A subcommand, which works on sessions running in the background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -76,8 +89,8 @@ pub enum Command {
     },
     Attach(Option<u32>),
     Kill(u32),
-    /// `web <id>`, or with `None` `web new`: the address of a session's web page.
-    Web(Option<u32>),
+    /// `web <id>`, `web new` or `web factory`: the address of a session's web page.
+    Web(Web),
     /// Install the latest release (see `update`).
     Update,
 }
@@ -147,9 +160,13 @@ impl Cli {
                 args.next();
                 let target = args
                     .next()
-                    .context("web needs a session id (`tamale ls` lists them), or new")?;
-                let id = (target != "new").then(|| session_id(&target)).transpose()?;
-                cli.command = Some(Command::Web(id));
+                    .context("web needs a session id (`tamale ls` lists them), new or factory")?;
+                let web = match target.as_str() {
+                    "new" => Web::New,
+                    "factory" => Web::Factory,
+                    id => Web::Session(session_id(id)?),
+                };
+                cli.command = Some(Command::Web(web));
             }
             Some("update" | "upgrade") => {
                 args.next();

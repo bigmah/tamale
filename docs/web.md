@@ -334,7 +334,10 @@ sessions, which work as before; without a key nothing changes.
 `~` or `/`), pick one with the system's dialog, or take one a session already runs in, and
 `tamale web new` runs there. An address `/web` printed, typed there or given as an argument,
 opens that session in the app instead; a hub's own address opens in your browser, for its
-keys and whatever other keys that browser holds. With no session on screen (none
+keys and whatever other keys that browser holds. **Start factory**, above it (File → Open
+Factory, ⇧⌘F), starts this machine's [factory](factory.md) with `tamale web factory` and
+shows its board; with the factory running already it says **Open factory** and goes to it.
+With no session on screen (none
 is running, or the one that was has ended) its side says so, as the hub's does. They're
 ordinary background sessions: closing the window leaves them running, and `tamale attach`
 picks them up in a terminal.
@@ -360,7 +363,7 @@ with its `TAMALE_HUB_URL` and a key made there.
 
 `tamale web <id>` asks a background session, over its socket, to serve its page if it isn't
 already and prints the address; `tamale web new` starts a session in the current directory
-first. Unlike `/web`, the session's terminal goes on showing the conversation, and no browser
+first, and `tamale web factory` the factory if it isn't running (a machine has one). Unlike `/web`, the session's terminal goes on showing the conversation, and no browser
 opens.
 
 **The code view** is pullspace, a Dioxus app too, drawn in the page by the same module:

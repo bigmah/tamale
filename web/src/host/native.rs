@@ -133,7 +133,7 @@ pub use super::hub::{
 };
 pub use super::local::{
     choose_folder, end_session, latest, open_address, open_session, place_at, sessions,
-    start_session, tilde,
+    start_factory, start_session, tilde,
 };
 
 /// Keys the window answers before the session on screen does: what's around the session

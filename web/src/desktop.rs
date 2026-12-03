@@ -66,8 +66,10 @@ fn index() -> String {
     )
 }
 
-/// The menu items that start a session, and show the list of them or put it away.
+/// The menu items that start a session, go to the factory (starting it if need be), and
+/// show the list of them or put it away.
 const NEW: &str = "new";
+const FACTORY: &str = "factory";
 const SESSIONS: &str = "sessions";
 
 /// The app's menu: without an Edit menu, macOS gives a webview no copy and paste keys.
@@ -94,6 +96,12 @@ fn menu() -> Menu {
                 "New Session…",
                 true,
                 "CmdOrCtrl+N".parse::<Accelerator>().ok(),
+            ),
+            &MenuItem::with_id(
+                FACTORY,
+                "Open Factory",
+                true,
+                "CmdOrCtrl+Shift+F".parse::<Accelerator>().ok(),
             ),
             &MenuItem::with_id(
                 SESSIONS,
@@ -177,6 +185,7 @@ fn Window() -> Element {
     });
     use_muda_event_handler(move |event| match event.id().0.as_str() {
         NEW => rail.ask_new(),
+        FACTORY => rail.open_factory(),
         SESSIONS => rail.toggle(),
         _ => {}
     });

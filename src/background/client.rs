@@ -20,7 +20,7 @@ use super::{
     Bye, LoginCommand, PROTOCOL, Status, ToClient, ToServer, list, log_path, read_message,
     socket_path, write_message,
 };
-use crate::cli::{Cli, Command, Resume};
+use crate::cli::{Cli, Command, Resume, Web};
 use crate::screen::{install_panic_hook, resume_terminal, suspend_terminal};
 
 /// How long a new server gets to start listening.
@@ -32,17 +32,22 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of a dead server's log to show.
 const LOG_LINES: usize = 20;
 
-/// `tamale ls`, `attach` and `kill`.
+/// `tamale ls`, `attach`, `kill` and `web`.
 pub async fn run_command(command: &Command) -> Result<()> {
     match command {
         Command::List { json: true } => {
             println!("{}", serde_json::to_string(&list())?);
             Ok(())
         }
-        Command::Web(id) => {
-            let id = match id {
-                Some(id) => *id,
-                None => start_server(std::iter::empty::<&str>()).await?,
+        Command::Web(web) => {
+            let id = match web {
+                Web::Session(id) => *id,
+                Web::New => start_server(std::iter::empty::<&str>()).await?,
+                // There's one to a machine: the one running, or a new one.
+                Web::Factory => match super::running_factory() {
+                    Some(id) => id,
+                    None => start_factory(["factory"]).await?,
+                },
             };
             println!("{}", web_address(id).await?);
             Ok(())
