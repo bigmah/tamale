@@ -1039,6 +1039,27 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 }
             }));
         }
+        // The repository picker: a directory's subdirectories, on this machine (the page
+        // may be on another). With `start`, `path` is the last one in the field, and the
+        // picker opens near it (see `dirs::start`).
+        "dirs" => {
+            let path = str_field("path");
+            let opening = request
+                .get("start")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            reply(Box::new(move |roots| {
+                let home = std::env::var_os("HOME")
+                    .filter(|home| !home.is_empty())
+                    .map(PathBuf::from);
+                let base = roots
+                    .first()
+                    .cloned()
+                    .or_else(|| home.clone())
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                crate::dirs::listing(&path, opening, &base, home.as_deref())
+            }));
+        }
         // A video a reply shows (a ```video block): from the workspace, or the temporary
         // directory a scratch render went to.
         "video" => {

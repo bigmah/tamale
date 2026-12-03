@@ -12,6 +12,7 @@ mod config;
 mod desktop;
 mod dev;
 mod diff;
+mod dirs;
 mod factory;
 mod permissions;
 #[cfg(unix)]

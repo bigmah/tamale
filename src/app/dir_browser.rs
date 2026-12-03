@@ -68,34 +68,16 @@ impl Browser {
     }
 
     fn load(&mut self) {
-        self.subdirs.clear();
         self.error = None;
-        match std::fs::read_dir(&self.dir) {
-            Ok(entries) => {
-                for entry in entries.flatten() {
-                    // `metadata` follows symlinks, so a link to a directory counts as one.
-                    if std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()) {
-                        self.subdirs
-                            .push(entry.file_name().to_string_lossy().into_owned());
-                    }
-                }
-                self.subdirs
-                    .sort_by_key(|name| (name.to_lowercase(), name.clone()));
-            }
-            Err(e) => self.error = Some(e.to_string()),
-        }
+        self.subdirs = crate::dirs::subdirs(&self.dir).unwrap_or_else(|e| {
+            self.error = Some(e.to_string());
+            Vec::new()
+        });
     }
 
     /// Subdirectories matching the filter (case-insensitive substring).
     pub(super) fn filtered(&self) -> Vec<&str> {
-        let filter = self.filter.to_lowercase();
-        let hidden = self.show_hidden || self.filter.starts_with('.');
-        self.subdirs
-            .iter()
-            .filter(|n| hidden || !n.starts_with('.'))
-            .filter(|n| n.to_lowercase().contains(&filter))
-            .map(String::as_str)
-            .collect()
+        crate::dirs::visible(&self.subdirs, &self.filter, self.show_hidden)
     }
 
     /// The directory on the highlighted row.
