@@ -60,22 +60,9 @@ pub fn sid() -> &'static str {
     })
 }
 
-/// The site of the hub whose agent socket is at `hub`
-/// (`wss://tamale-hub.com` → `https://tamale-hub.com`).
-fn site_url(hub: &str) -> String {
-    let base = hub.trim_end_matches('/');
-    if let Some(rest) = base.strip_prefix("wss://") {
-        format!("https://{rest}")
-    } else if let Some(rest) = base.strip_prefix("ws://") {
-        format!("http://{rest}")
-    } else {
-        base.to_string()
-    }
-}
-
 /// The link that opens session `sid` through the hub whose agent socket is at `hub`.
 pub fn open_url(hub: &str, sid: &str) -> String {
-    format!("{}/open/{sid}", site_url(hub))
+    format!("{}/open/{sid}", tamale_core::hub::site(hub))
 }
 
 /// This machine's name, for the session list.
@@ -188,7 +175,7 @@ impl Relay {
                 token: token.to_string(),
                 label,
                 open_url: open_url.clone(),
-                site: site_url(url),
+                site: tamale_core::hub::site(url),
                 keys,
                 end: end_rx,
             },

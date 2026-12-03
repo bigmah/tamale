@@ -1,0 +1,124 @@
+/* Around the session in the desktop app (rail.rs): the list of sessions beside the one
+   showing, as a tamale-hub's page has it. These are that page's rules (hub/static/hub.css,
+   "the session rail" and what's beside it), under .shell so that none of them reaches the
+   session's own page, whose rules share this document. Keep the two in step. */
+
+.shell { display: flex; height: 100vh; height: 100dvh; }
+/* The session's page keeps to its side, its dialogs and full-screen artifacts with it, as
+   it does in a hub's frame. */
+.shell .stage { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; contain: layout; }
+.shell .stage > .app { flex: 1; min-height: 0; width: 100%; }
+.shell .frames-note { padding: 24px; color: var(--fg-faint); font-size: 14px; }
+.shell .placeholder { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--fg-dim); font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.shell .placeholder p { margin: 0 0 6px; }
+.shell .placeholder-mark { font-size: 32px; margin-bottom: 8px; opacity: 0.8; }
+.shell .keys-hint { font-size: 12px; color: var(--fg-faint); }
+.shell .keys-hint kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--fg-dim); background: none; }
+
+/* ---------- the session rail ---------- */
+.rail {
+  width: var(--rail, 248px); flex: none; display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg-1);
+  font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-user-select: none; user-select: none; cursor: default;
+}
+/* The line between the list and the session: drags to resize the list. */
+.rail-seam {
+  position: relative; flex: none; width: 1px; z-index: 5; background: var(--border);
+  cursor: col-resize; touch-action: none; transition: background 110ms;
+}
+.rail-seam::after { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; }
+.rail-seam:hover, .rail-seam.on, .rail-seam:focus-visible { background: var(--accent); outline: none; }
+/* Put away: just the seam, a little wider to find, which a click opens again. */
+.rail-off .rail { display: none; }
+.rail-off .rail-seam { width: 5px; background: var(--bg-2); border-right: 1px solid var(--border); cursor: e-resize; }
+.rail-off .rail-seam:hover, .rail-off .rail-seam:focus-visible { background: var(--accent); }
+/* The put-away list's way back: a slim strip with a chevron at the top. */
+.rail-show {
+  display: none; flex: none; width: 28px; padding: 10px 0 0;
+  border-radius: 0; background: var(--bg-1); color: var(--fg-dim); align-items: flex-start; justify-content: center;
+}
+.rail-show svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rail-show:hover, .rail-show:focus-visible { color: var(--fg-bright); background: var(--bg-2); outline: none; }
+.rail-off .rail-show { display: flex; }
+.rail .brand { display: inline-flex; align-items: center; gap: 8px; color: inherit; padding: 9px 14px 7px; flex: none; font-weight: 400; font-size: 15px; letter-spacing: normal; }
+.rail .mark { font-size: 18px; line-height: 1; }
+.rail .name { font-weight: 600; font-size: 14px; color: var(--fg-bright); letter-spacing: -0.01em; }
+.rail-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 6px; }
+/* A machine's name, above its sessions: only with more than one machine in the list. */
+.rail .group { margin: 10px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .session {
+  display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; column-gap: 6px; align-items: center;
+  padding: 5px 8px; margin-bottom: 1px; border-radius: 7px; color: inherit; cursor: pointer;
+}
+.rail .session:hover { background: var(--bg-2); }
+.rail .session:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rail .session.active { background: var(--bg-3); }
+.rail .session.active .title { color: var(--fg-bright); }
+.rail .session.offline .title, .rail .session.offline .meta { color: var(--fg-faint); }
+.rail .title { font-size: 14px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .when { font-size: 12px; color: var(--fg-faint); white-space: nowrap; }
+.rail .meta { grid-column: 2 / -1; font-size: 12px; line-height: 1.4; color: var(--fg-faint);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .meta.approval { color: var(--modified); }
+.rail .meta.busy { color: var(--violet); }
+.rail .tag { font-size: 11px; color: var(--modified); }
+.rail .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; justify-self: center; background: var(--added); }
+.rail .dot.idle { background: var(--fg-faint); opacity: 0.6; }
+.rail .dot.busy { background: var(--violet); animation: rail-pulse 1.4s ease-in-out infinite; }
+.rail .dot.approval { background: var(--modified); }
+.rail .dot.offline { background: none; border: 1.5px solid var(--fg-faint); }
+/* A tamale chef, which looks after the others: pinned first, in amber. */
+.rail .session.chef { background: linear-gradient(90deg, rgba(242, 169, 59, 0.12), transparent 80%); margin-bottom: 6px; }
+.rail .session.chef .title { color: #f2a93b; font-weight: 600; }
+.rail .session.chef.active { background: linear-gradient(90deg, rgba(242, 169, 59, 0.22), var(--bg-3) 80%); }
+.rail .chef-mark { font-size: 13px; line-height: 1; justify-self: center; }
+/* A row: the session, and its close button beside it. */
+.rail .session-row { display: flex; align-items: center; gap: 2px; margin-bottom: 1px; border-radius: 7px; }
+.rail .session-row > .session { flex: 1; min-width: 0; margin-bottom: 0; }
+.rail .session-row.chef { margin-bottom: 6px; }
+.rail .session-row.chef > .session { margin-bottom: 0; }
+.rail .row-end {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  width: 32px; height: 32px; padding: 0; border-radius: 7px; background: none; color: var(--fg-faint);
+  font-size: 12px; font-weight: 600; touch-action: manipulation;
+}
+.rail .row-end svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.rail .row-end:hover:not(:disabled), .rail .row-end:focus-visible { color: var(--deleted); background: rgba(224, 108, 117, 0.12); }
+.rail .row-end:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rail .row-end:disabled { opacity: 0.6; cursor: default; }
+.rail .row-end.labelled { width: auto; padding: 0 10px; color: #f2a93b; border: 1px solid rgba(242, 169, 59, 0.35); }
+.rail .row-end.labelled:hover:not(:disabled) { border-color: rgba(224, 108, 117, 0.5); }
+/* With a mouse, a session's close button shows on its row's hover. */
+@media (hover: hover) and (pointer: fine) {
+  .rail .session-row:not(.chef) .row-end { opacity: 0; }
+  .rail .session-row:hover .row-end, .rail .row-end:focus-visible { opacity: 1; }
+}
+/* The chef's switch: on in amber, off in grey. */
+.rail .switch { justify-self: end; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  padding: 1px 7px; border-radius: 999px; line-height: 16px; }
+.rail .switch.on { color: #1f1a12; background: #f2a93b; }
+.rail .switch.off { color: var(--fg-dim); background: var(--bg-3); }
+/* The session's page, whose rules share this document, has things of its own by two of
+   these names: its approval card (.approval) and the chef's welcome (.chef-mark). What
+   those rules set is put back here, so a row is drawn as the hub's page draws it. */
+.rail .dot.approval, .rail .meta.approval { display: block; padding: 0; border: 0; gap: 0; }
+.rail .meta.approval { background: none; border-radius: 0; }
+.rail .chef-mark { position: static; width: auto; height: auto; margin: 0; }
+.rail .chef-mark::before { content: none; }
+@keyframes rail-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .rail .dot.busy { animation: none; } }
+.rail .empty { margin: 8px; font-size: 13px; color: var(--fg-faint); }
+.rail .empty.problem { color: #f0b8bd; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
+.rail-keys {
+  flex: none; margin: 0; padding: 8px 14px; border: 0; border-top: 1px solid var(--border-soft); border-radius: 0;
+  background: none; color: var(--fg-dim); font-size: 13px; font-weight: 500; text-align: left;
+}
+/* Takes the offline sessions off the hub's list. */
+.rail-clear {
+  flex: none; align-self: flex-start; margin: 0 8px 6px; padding: 4px 8px; border: 0; border-radius: 6px;
+  background: none; color: var(--fg-faint); font-size: 12px; font-weight: 500;
+}
+.rail-clear:hover, .rail-clear:focus-visible { color: var(--deleted); background: rgba(224, 108, 117, 0.12); }
+.rail-keys:hover { color: var(--fg-bright); background: var(--bg-2); }

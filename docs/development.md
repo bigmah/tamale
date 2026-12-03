@@ -49,9 +49,9 @@ What every front end shares:
 - `core/` (`tamale-core`) – what tamale, its terminal UI, the web UI and the desktop app
   all use, so none of them has a copy of its own: the messages a session and whatever looks
   at it exchange (`wire`), the end-to-end encryption between them across a hub, both ends
-  of it (`e2e`), and the list of sessions running on this machine as `tamale ls --json`
-  prints it (`local`). It touches no terminal, browser or machine, so it builds for
-  WebAssembly as well
+  of it (`e2e`), the list of sessions running on this machine as `tamale ls --json`
+  prints it (`local`), and a key's sessions on every machine as a hub lists them (`hub`).
+  It touches no terminal, browser or machine, so it builds for WebAssembly as well
 
 Starting up and the terminal:
 
@@ -127,9 +127,12 @@ In a browser:
 - `web/` – the `/web` app (Rust and Dioxus, with pullspace, the code view, drawn by it from
   the `pullspace` crate). One crate, two targets: compiled to WebAssembly by `build.rs` it's
   the page; compiled for this machine (`cd web && cargo run --release`, or
-  `web/bundle-desktop.sh`) it's the desktop app, which lists your sessions and shows them
-  with the same components. `web/src/host/` is what differs: `web.rs` reaches the browser,
-  `native.rs` this machine, and `web/src/desktop.rs` is the app's window and its list
+  `web/bundle-desktop.sh`) it's the desktop app, the same components in a window, with the
+  list of sessions a hub's page has beside them (`web/src/rail.rs`, with the hub's rules in
+  `rail.css`). `web/src/host/` is what differs: `web.rs` reaches the browser, `native.rs`
+  this machine (with `local.rs`, its background sessions, and `hub.rs`, your other
+  machines' through a hub: that list is of both), and `web/src/desktop.rs` is the app's
+  window and menu
 - `src/web/{mirror,render,artifacts}.rs` – what each tab was last sent, markdown and code as
   HTML, and the artifacts a reply ends in
 - `openui/` – OpenUI Lang, the language artifacts are written in: its parser, evaluator and
@@ -146,7 +149,8 @@ Remote access:
 
 - `src/web/relay.rs`, `src/web/e2e.rs` – `/remote`: the session's connection to a tamale-hub,
   and the end-to-end encryption over it (`core/`'s, with what's tamale's own beside it)
-- `src/remote.rs` – driving a session on another machine through the hub
+- `src/remote.rs` – driving a session on another machine through the hub (the hub's list of
+  them is read by `core/`'s `hub`, which the desktop app reads it with too)
 - `hub/` – tamale-hub: `src/main.rs` is its command line, `src/state.rs` its keys,
   `src/serve.rs` and `src/serve/` the relay, and `static/` its page
 - `hub/protocol` – the frames tamale and tamale-hub exchange, and what's derived from a key

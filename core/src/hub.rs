@@ -1,0 +1,189 @@
+//! A key's sessions as a tamale-hub lists them (`GET /api/sessions`, with the key's auth
+//! value as a bearer), and where each of them is. tamale's `/sessions` reads this to drive a
+//! session on another machine, and so does the desktop app's list; the hub's own page reads
+//! the same answer in `hub/static/hub.js`.
+
+use serde_json::Value;
+
+use crate::e2e::Keys;
+
+/// A session in the hub's list, with its sealed labels opened.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub sid: String,
+    pub host: String,
+    pub cwd: String,
+    pub model: String,
+    pub title: String,
+    pub e2e: bool,
+    pub busy: bool,
+    pub approval: bool,
+    pub online: bool,
+    pub viewers: usize,
+    /// A tamale chef, looking after the others rather than working in a project.
+    pub chef: bool,
+    /// How long ago it last did something, in seconds.
+    pub idle: u64,
+}
+
+/// The hub's site, from its agent socket's base (`wss://tamale-hub.com` →
+/// `https://tamale-hub.com`).
+pub fn site(hub: &str) -> String {
+    let base = hub.trim_end_matches('/');
+    if let Some(rest) = base.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = base.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        base.to_string()
+    }
+}
+
+/// `wss://<sid>.<hub>/ws`, from the hub's agent socket base: a session's own socket.
+pub fn socket_url(hub: &str, sid: &str) -> String {
+    let base = hub.trim_end_matches('/');
+    match base.split_once("://") {
+        Some((scheme, host)) => format!("{scheme}://{sid}.{host}/ws"),
+        None => format!("wss://{sid}.{base}/ws"),
+    }
+}
+
+/// Reads the hub's answer to `GET /api/sessions`: the sessions `keys` can reach, in the
+/// hub's order (waiting for approval first), or why there's no list.
+pub fn read(status: u16, body: &str, keys: &Keys) -> Result<Vec<Session>, String> {
+    match status {
+        200 => {}
+        401 => return Err("The hub doesn't know TAMALE_HUB_KEY; it may have been rotated.".into()),
+        429 => return Err("Too many failed attempts at the hub; try again later.".into()),
+        code => return Err(format!("The hub answered {code}.")),
+    }
+    let list: Value =
+        serde_json::from_str(body).map_err(|_| "The hub sent something unexpected.".to_string())?;
+    // A hub from before bearer keys looks for a cookie, finds none, and lists no keys.
+    if list["keys"].as_array().is_none_or(Vec::is_empty) {
+        return Err("This hub needs upgrading to list sessions here.".into());
+    }
+    Ok(sessions(&list, keys))
+}
+
+/// The sessions in the hub's list, each label opened with `keys` where it's sealed.
+pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
+    let text = |value: &Value, name: &str| value[name].as_str().unwrap_or("").to_string();
+    let empty = Vec::new();
+    list["sessions"]
+        .as_array()
+        .unwrap_or(&empty)
+        .iter()
+        .filter_map(|s| {
+            let sid = text(s, "sid");
+            // It goes into a hostname that gets the key's auth value, so it must be one.
+            if !tamale_hub_protocol::valid_sid(&sid) {
+                return None;
+            }
+            let mut session = Session {
+                host: text(s, "host"),
+                cwd: text(s, "cwd"),
+                model: text(s, "model"),
+                title: text(s, "title"),
+                e2e: s["e2e"].as_bool().unwrap_or(false),
+                busy: s["busy"].as_bool().unwrap_or(false),
+                approval: s["approval"].as_bool().unwrap_or(false),
+                online: s["online"].as_bool().unwrap_or(false),
+                viewers: s["viewers"].as_u64().unwrap_or(0) as usize,
+                chef: s["chef"].as_bool().unwrap_or(false),
+                idle: s["idle"].as_u64().unwrap_or(0),
+                sid,
+            };
+            let open = |name: &str, kind: &str| -> Option<Value> {
+                let sealed = s[name].as_str()?;
+                serde_json::from_str(&keys.open(&session.sid, kind, sealed).ok()?).ok()
+            };
+            let label = open("sealed_label", "label");
+            let status = open("sealed_status", "status");
+            if let Some(label) = label {
+                session.host = text(&label, "host");
+                session.cwd = text(&label, "cwd");
+                session.model = text(&label, "model");
+                session.chef = label["chef"].as_bool().unwrap_or(false);
+            }
+            if let Some(status) = status {
+                session.title = text(&status, "title");
+                let model = text(&status, "model");
+                if !model.is_empty() {
+                    session.model = model;
+                }
+            }
+            Some(session)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn keys() -> Keys {
+        Keys::from_psk([7; 32])
+    }
+
+    #[test]
+    fn the_list_opens_sealed_labels_and_refuses_a_hostile_sid() {
+        let keys = keys();
+        let sid = "0123456789abcdef0123456789abcdef";
+        let list = json!({ "sessions": [
+            {
+                "sid": sid, "e2e": true, "online": true, "busy": true, "viewers": 2,
+                "host": "", "title": "", "idle": 90,
+                "sealed_label": keys.seal(sid, "label",
+                    r#"{"host":"box","cwd":"~/x","model":"m1"}"#).unwrap(),
+                "sealed_status": keys.seal(sid, "status",
+                    r#"{"title":"fix it","model":"m2"}"#).unwrap(),
+            },
+            { "sid": "evil.example/#", "online": true },
+        ]});
+        let sessions = sessions(&list, &keys);
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let session = &sessions[0];
+        assert_eq!(
+            (
+                &*session.host,
+                &*session.cwd,
+                &*session.title,
+                &*session.model
+            ),
+            ("box", "~/x", "fix it", "m2")
+        );
+        assert!(session.busy && session.online && session.e2e);
+        assert_eq!((session.viewers, session.idle), (2, 90));
+    }
+
+    #[test]
+    fn an_answer_that_isnt_a_list_says_why() {
+        let keys = keys();
+        let listed = json!({ "keys": [{ "name": "mine" }], "sessions": [] }).to_string();
+        assert_eq!(read(200, &listed, &keys), Ok(Vec::new()));
+        let why = |status, body: &str| read(status, body, &keys).unwrap_err();
+        assert!(why(401, "").contains("TAMALE_HUB_KEY"));
+        assert!(why(429, "").contains("later"));
+        assert!(why(502, "").contains("502"));
+        assert!(why(200, "<html>").contains("unexpected"));
+        // A hub from before bearer keys knows no key of this caller's.
+        assert!(why(200, r#"{"keys":[],"sessions":[]}"#).contains("upgrading"));
+    }
+
+    #[test]
+    fn a_hub_has_a_site_and_each_session_a_host_of_its_own() {
+        assert_eq!(site("wss://hub.example/"), "https://hub.example");
+        assert_eq!(site("ws://hub.localhost:8787"), "http://hub.localhost:8787");
+        assert_eq!(
+            socket_url("wss://hub.example/", "ab"),
+            "wss://ab.hub.example/ws"
+        );
+        assert_eq!(
+            socket_url("ws://hub.localhost:8787", "ab"),
+            "ws://ab.hub.localhost:8787/ws"
+        );
+    }
+}

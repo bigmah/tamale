@@ -256,16 +256,48 @@ window's size and focus, where the panes are, how far the chat is from its end, 
 prompt's selection) and hands it the keys it answers anywhere while they can still be
 stopped. pullspace is compiled in the same way, from the same crate.
 
-It opens on a list of the sessions running in the background on this machine
-(`tamale ls --json`), with what each is doing; clicking one asks it to serve the web UI's
-socket (`tamale web <id>`, below) and shows it. **New session** starts one in a folder you
-pick (`tamale web new` there). They're ordinary background sessions: closing the window
-leaves them running, and `tamale attach` picks them up in a terminal. In a session, 🫔 in
-the top bar (or ⌘O) goes back to the list; one session is on screen at a time, and leaving
-it ends everything the window was doing for it. **Somewhere else** takes an address `/web`
-printed (which opens that session in the app, as does one given as an argument) or a
-hub's, which opens in your browser: a hub lists its sessions in a page of its own, with
-the key that page holds.
+Around the session is what a [hub's page](remote-access.md) puts around one: **the list of
+sessions**, in a pane on the left, beside the one showing. First come the sessions running
+in the background on this machine (`tamale ls --json`), each with what it was first asked
+(or its folder), where it is, and a dot for what it's doing: grey for idle with how long,
+violet while it works, amber when it needs an approval; a chef comes first, in amber. Click
+one to go to it, which asks it to serve the web UI's socket (`tamale web <id>`, below);
+`Alt+↑`/`Alt+↓` moves between them and `Alt+1`–`9` jumps. One session is on screen at a
+time, and leaving it ends everything the window was doing for it. The app starts on the one
+it showed last if that's still running, else on the one here that did something last. ✕ on
+a row's hover closes that session, after asking. Drag the line beside the list to resize it,
+or all the way left to put it away; a click on the line (or ⌘O) brings it back, and a
+double-click resets it.
+
+**Sessions on your other machines** are in the list too, once `TAMALE_HUB_KEY` is set: the
+ones a [hub](remote-access.md) lists for that key, as its page and `/sessions` in a terminal
+show them. They follow this machine's, under each machine's name when there's more than
+one, with what each runs (its model) beside its folder, a hollow dot for one whose tamale
+is offline, and **not encrypted** on one that isn't. A session of this machine's that is on
+the hub as well is listed once and reached directly. Click one on another machine and its
+page opens here through the hub, end-to-end encrypted with the key, exactly as the hub's
+page shows it; ✕ closes it on its machine, after asking, and on an offline one takes it
+off the hub's list (**Clear offline**, under the list, takes them all). The app asks the
+hub as tamale's terminal does, with the key's bearer value and never a cookie, and like the
+terminal it doesn't take the hub's word for a session that isn't encrypted (`[hub] e2e =
+false` there): that one opens in your browser, on the hub's page. The key comes from the
+environment (opened from the Finder, your login shell's), and the hub is `TAMALE_HUB_URL`,
+else `[hub] url` in `~/.config/tamale/config.toml`, else tamale-hub.com. If the hub can't
+be asked (a key it doesn't know, no network), the list says why under this machine's
+sessions, which work as before; without a key nothing changes.
+
+**New session…** under the list (⌘N) asks where: type a folder (anything that starts with
+`~` or `/`), pick one with the system's dialog, or take one a session already runs in, and
+`tamale web new` runs there. An address `/web` printed, typed there or given as an argument,
+opens that session in the app instead; a hub's own address opens in your browser, for its
+keys and whatever other keys that browser holds. With no session on screen (none
+is running, or the one that was has ended) its side says so, as the hub's does. They're
+ordinary background sessions: closing the window leaves them running, and `tamale attach`
+picks them up in a terminal.
+
+The list is the hub page's, redrawn by the app (`web/src/rail.rs`) with the hub's own rules
+(`web/src/rail.css`, kept in step with `hub/static/hub.css`). The session beside it is the
+page exactly as a hub's frame holds it, its own name left to the list.
 
 It runs the `tamale` on your search path, or in `~/.cargo/bin`, `~/.local/bin`,
 `/opt/homebrew/bin` or `/usr/local/bin`, or `TAMALE_BIN`; opened from the Finder, it runs it
@@ -273,11 +305,14 @@ in your login shell's environment, so the session finds `claude` and your keys a
 a terminal. A session from a tamale older than `tamale web` can't be opened this way; `/web`
 in it still works. `TamaleWeb.app` may use the microphone to talk to tamale with Gemini; run
 bare, macOS doesn't let it, and the voice card takes typing. To see from a script that it
-works, `--check` prints what the window shows as JSON and quits (on a session: the chat,
-then the code view, then the list again); `--check-open=<id>` opens that session from the
-list first, `--check-again` opens the address it was given a second time, and
-`--check-run=<file>` runs a script of yours in the window and prints what it returns.
-`cd web && cargo test` runs the app's tests natively, the native host's among them.
+works, `--check` prints what the window shows as JSON and quits (the list of sessions, and
+on a session the chat, then the code view); `--check-open=<id>` goes to that session from
+the list first (one on another machine by its id on the hub), `--check-again` shows the
+address it was given a second time, and `--check-run=<file>` runs a script of yours in the
+window and prints what it returns. `cd web && cargo test` runs the app's tests natively,
+the native host's among them. To try the hub's side without touching your own, run a hub
+on this machine ([self-hosting](self-hosting.md#try-it-locally-first)) and start the app
+with its `TAMALE_HUB_URL` and a key made there.
 
 `tamale web <id>` asks a background session, over its socket, to serve its page if it isn't
 already and prints the address; `tamale web new` starts a session in the current directory

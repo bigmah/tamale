@@ -59,6 +59,11 @@ getrandom = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "process", "io-util", "macros"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The key's sessions on other machines, through a hub (src/host/hub.rs): what a key means
+# there, where your settings say the hub is, and what this machine is called.
+tamale-hub-protocol = { path = "../hub/protocol" }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+libc = "0.2"
 # The sockets' TLS provider is named at startup (see src/desktop.rs).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # Keeps the page's rules out of pullspace's box, as tamale's server does for the page.

@@ -94,6 +94,7 @@ pub fn place() -> Place {
         }),
         e2e,
         project: String::new(),
+        session: None,
     }
 }
 
@@ -480,15 +481,6 @@ pub async fn copy_text(text: &str) -> bool {
         .await
         .is_ok()
 }
-
-/// The desktop app is this same code built for the machine, with a host of its own
-/// (`native`): a page is never in it.
-pub fn desktop() -> bool {
-    false
-}
-
-/// Only the desktop app has a list of sessions to go back to.
-pub fn desktop_home() {}
 
 pub fn open_tab(url: &str) -> bool {
     window()

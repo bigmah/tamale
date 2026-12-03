@@ -7,6 +7,14 @@
 
 use std::rc::Rc;
 
+/// One of this machine's sessions, as tamale lists them, and what it's up to.
+#[cfg(not(target_arch = "wasm32"))]
+pub use tamale_core::local::{State as SessionState, Status as Session};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod hub;
+#[cfg(not(target_arch = "wasm32"))]
+mod local;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(target_arch = "wasm32")]
@@ -36,6 +44,11 @@ pub struct Place {
     /// session's already, so there it's empty.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub project: String,
+    /// Which of this machine's sessions it is, where the desktop app opened it from its
+    /// list of them: the one that list marks. (One on another machine is marked by its
+    /// `sid`, with `hub` saying it's reached through one.)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub session: Option<u32>,
 }
 
 /// What a socket says.
@@ -52,7 +65,7 @@ pub enum SocketEvent {
 pub struct Key {
     pub key: String,
     /// Which key it is on the keyboard (`Digit1`), whatever it types.
-    #[allow(dead_code)]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub code: String,
     pub meta: bool,
     pub ctrl: bool,

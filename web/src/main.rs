@@ -12,6 +12,8 @@ mod desktop;
 mod host;
 mod html;
 mod icons;
+#[cfg(not(target_arch = "wasm32"))]
+mod rail;
 mod review;
 mod ui;
 mod voice;

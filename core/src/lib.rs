@@ -7,10 +7,12 @@
 //!
 //! - [`wire`]: the messages a session sends its viewers, and the ones it takes back;
 //! - [`e2e`]: the end-to-end encryption over a hub, both ends of it;
+//! - [`hub`]: a key's sessions on every machine, as a hub lists them;
 //! - [`local`]: the sessions running on this machine, as they list themselves.
 //!
 //! Nothing here touches a machine, a terminal or a browser, so it builds for all of them.
 
 pub mod e2e;
+pub mod hub;
 pub mod local;
 pub mod wire;

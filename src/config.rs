@@ -68,10 +68,7 @@ impl HubSettings {
 
     /// The hub's site, from its agent socket's base.
     pub fn site(&self) -> String {
-        self.url
-            .trim_end_matches('/')
-            .replacen("wss://", "https://", 1)
-            .replacen("ws://", "http://", 1)
+        tamale_core::hub::site(&self.url)
     }
 }
 

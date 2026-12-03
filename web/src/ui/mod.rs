@@ -25,7 +25,7 @@ pub fn Root() -> Element {
         app
     });
     use_hook(move || start(app));
-    // Only the desktop app gets here, on the way back to its list of sessions.
+    // Only the desktop app gets here, when it leaves this session for another.
     use_drop(move || {
         host::uninstall();
         app.leave();
@@ -392,26 +392,14 @@ fn Topbar() -> Element {
         kitchen.sessions.len().to_string()
     };
     let switch = move |v: View| move |_| app.set_view(v, true);
-    let desktop = host::desktop();
     const MODES: [&str; 4] = ["ask", "accept-edits", "auto", "read-only"];
     rsx! {
         header { class: "topbar",
-            if desktop {
-                // In the desktop app, the way back to its list of sessions.
-                button { class: "brand", id: "to-sessions", title: "All sessions  ⌘O", onclick: move |_| host::desktop_home(),
-                    span { class: "brand-mark", "🫔" }
-                    span { class: "brand-name",
-                        "tamale"
-                        if chef { " " span { class: "brand-chef", "chef" } }
-                    }
-                }
-            } else {
-                div { class: "brand",
-                    span { class: "brand-mark", "🫔" }
-                    span { class: "brand-name",
-                        "tamale"
-                        if chef { " " span { class: "brand-chef", "chef" } }
-                    }
+            div { class: "brand",
+                span { class: "brand-mark", "🫔" }
+                span { class: "brand-name",
+                    "tamale"
+                    if chef { " " span { class: "brand-chef", "chef" } }
                 }
             }
             div { class: "wschip", id: "project", title: "{[status.cwd.clone()].into_iter().chain(status.dirs.iter().cloned()).collect::<Vec<_>>().join(\"\\n\")}",

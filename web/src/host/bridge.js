@@ -222,13 +222,15 @@
         artifact: text(".artifact .oui", 80),
         review: q("#review")?.className ?? null,
         pullspace: text("#review .pullspace", 120),
-        home: text("#sessions", 400),
-        problem: text("#home-problem", 200),
+        sessions: text("#sessions", 400),
+        stage: text("#placeholder", 200) ?? text("#frames-note", 200),
+        problem: text("#rail-problem", 200),
+        hub: text("#hub-problem", 200),
         voice: !!navigator.mediaDevices?.getUserMedia,
         secure: window.isSecureContext,
         window: [window.innerWidth, window.innerHeight],
         layout: Object.fromEntries(
-          [".topbar", ".chat", "#review", ".composer", ".artifact", "#review .pullspace", ".home"].map((s) => {
+          ["#rail", "#stage", ".topbar", ".chat", "#review", ".composer", ".artifact", "#review .pullspace"].map((s) => {
             const e = q(s);
             if (!e) return [s, null];
             const r = e.getBoundingClientRect();

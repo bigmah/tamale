@@ -27,21 +27,7 @@ const MAX_RETRY: Duration = Duration::from_secs(5);
 const MAX_MESSAGE: usize = 64 << 20;
 
 /// A session in the hub's list, with its sealed labels opened.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct HubSession {
-    pub sid: String,
-    pub host: String,
-    pub cwd: String,
-    pub model: String,
-    pub title: String,
-    pub e2e: bool,
-    pub busy: bool,
-    pub approval: bool,
-    pub online: bool,
-    pub viewers: usize,
-    /// A tamale chef, looking after the others rather than working in a project.
-    pub chef: bool,
-}
+pub use tamale_core::hub::Session as HubSession;
 
 /// The sessions this key can reach, in the hub's order: waiting for approval first.
 pub async fn sessions(hub: &HubSettings) -> Result<Vec<HubSession>, String> {
@@ -54,71 +40,9 @@ pub async fn sessions(hub: &HubSettings) -> Result<Vec<HubSession>, String> {
         .send()
         .await
         .map_err(|e| format!("Couldn't reach the hub: {}", e.without_url()))?;
-    match response.status().as_u16() {
-        200 => {}
-        401 => return Err("The hub doesn't know TAMALE_HUB_KEY; it may have been rotated.".into()),
-        429 => return Err("Too many failed attempts at the hub; try again later.".into()),
-        code => return Err(format!("The hub answered {code}.")),
-    }
-    let list: Value = response
-        .json()
-        .await
-        .map_err(|_| "The hub sent something unexpected.".to_string())?;
-    // A hub from before bearer keys looks for a cookie, finds none, and lists no keys.
-    if list["keys"].as_array().is_none_or(Vec::is_empty) {
-        return Err("This hub needs upgrading to list sessions here.".into());
-    }
-    Ok(parse_sessions(&list, &Keys::from_key(&key)))
-}
-
-fn parse_sessions(list: &Value, keys: &Keys) -> Vec<HubSession> {
-    let text = |value: &Value, name: &str| value[name].as_str().unwrap_or("").to_string();
-    let empty = Vec::new();
-    list["sessions"]
-        .as_array()
-        .unwrap_or(&empty)
-        .iter()
-        .filter_map(|s| {
-            let sid = text(s, "sid");
-            // It goes into a hostname that gets the key's auth value, so it must be one.
-            if !tamale_hub_protocol::valid_sid(&sid) {
-                return None;
-            }
-            let mut session = HubSession {
-                host: text(s, "host"),
-                cwd: text(s, "cwd"),
-                model: text(s, "model"),
-                title: text(s, "title"),
-                e2e: s["e2e"].as_bool().unwrap_or(false),
-                busy: s["busy"].as_bool().unwrap_or(false),
-                approval: s["approval"].as_bool().unwrap_or(false),
-                online: s["online"].as_bool().unwrap_or(false),
-                viewers: s["viewers"].as_u64().unwrap_or(0) as usize,
-                chef: s["chef"].as_bool().unwrap_or(false),
-                sid,
-            };
-            let open = |name: &str, kind: &str| -> Option<Value> {
-                let sealed = s[name].as_str()?;
-                serde_json::from_str(&keys.open(&session.sid, kind, sealed).ok()?).ok()
-            };
-            let label = open("sealed_label", "label");
-            let status = open("sealed_status", "status");
-            if let Some(label) = label {
-                session.host = text(&label, "host");
-                session.cwd = text(&label, "cwd");
-                session.model = text(&label, "model");
-                session.chef = label["chef"].as_bool().unwrap_or(false);
-            }
-            if let Some(status) = status {
-                session.title = text(&status, "title");
-                let model = text(&status, "model");
-                if !model.is_empty() {
-                    session.model = model;
-                }
-            }
-            Some(session)
-        })
-        .collect()
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap_or_default();
+    tamale_core::hub::read(status, &body, &Keys::from_key(&key))
 }
 
 /// A `/web` message this end acts on.
@@ -195,7 +119,7 @@ impl Connection {
     ) -> Result<Self, String> {
         let key = hub.key_bytes()?;
         Ok(Self::to(
-            socket_url(&hub.url, sid),
+            tamale_core::hub::socket_url(&hub.url, sid),
             format!("Bearer {}", tamale_hub_protocol::auth_value(&key)),
             Keys::from_key(&key),
             sid.to_string(),
@@ -258,15 +182,6 @@ async fn close_over(
     tokio::time::timeout(TIMEOUT, gone)
         .await
         .unwrap_or_else(|_| Err("It didn't answer in time.".into()))
-}
-
-/// `wss://<sid>.<hub>/ws`, from the hub's agent socket base.
-fn socket_url(hub: &str, sid: &str) -> String {
-    let base = hub.trim_end_matches('/');
-    match base.split_once("://") {
-        Some((scheme, host)) => format!("{scheme}://{sid}.{host}/ws"),
-        None => format!("wss://{sid}.{base}/ws"),
-    }
 }
 
 enum Ended {
@@ -455,49 +370,6 @@ mod tests {
 
     fn keys() -> Keys {
         Keys::from_psk([7; 32])
-    }
-
-    #[test]
-    fn the_list_opens_sealed_labels_and_refuses_a_hostile_sid() {
-        let keys = keys();
-        let sid = "0123456789abcdef0123456789abcdef";
-        let list = json!({ "sessions": [
-            {
-                "sid": sid, "e2e": true, "online": true, "busy": true, "viewers": 2,
-                "host": "", "title": "",
-                "sealed_label": keys.seal(sid, "label",
-                    r#"{"host":"box","cwd":"~/x","model":"m1"}"#).unwrap(),
-                "sealed_status": keys.seal(sid, "status",
-                    r#"{"title":"fix it","model":"m2"}"#).unwrap(),
-            },
-            { "sid": "evil.example/#", "online": true },
-        ]});
-        let sessions = parse_sessions(&list, &keys);
-        assert_eq!(sessions.len(), 1, "{sessions:?}");
-        let session = &sessions[0];
-        assert_eq!(
-            (
-                &*session.host,
-                &*session.cwd,
-                &*session.title,
-                &*session.model
-            ),
-            ("box", "~/x", "fix it", "m2")
-        );
-        assert!(session.busy && session.online && session.e2e);
-        assert_eq!(session.viewers, 2);
-    }
-
-    #[test]
-    fn socket_urls_go_to_the_sessions_own_host() {
-        assert_eq!(
-            socket_url("wss://hub.example/", "ab"),
-            "wss://ab.hub.example/ws"
-        );
-        assert_eq!(
-            socket_url("ws://hub.localhost:8787", "ab"),
-            "ws://ab.hub.localhost:8787/ws"
-        );
     }
 
     #[test]

@@ -1,0 +1,478 @@
+//! The sessions on your other machines, for the desktop app: what a tamale-hub lists for
+//! `TAMALE_HUB_KEY`, as the hub's own page and tamale's `/sessions` show them. The app is a
+//! native client of the hub's, as tamale's terminal and the iPhone app are: it lists the
+//! key's sessions with `Authorization: Bearer`, and opens `<sid>.<hub>/ws` the same way,
+//! where the session's page seals everything end to end with the key's secret
+//! (`conn.rs`). The key comes from the environment, as tamale's does, and never from a file.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tamale_core::e2e::{self, Keys};
+use tamale_core::hub;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::Request;
+use tokio_tungstenite::tungstenite::{self, Message};
+
+pub use tamale_core::hub::Session as HubSession;
+
+use super::{Place, local};
+
+/// Where tamale connects unless it's told otherwise.
+const DEFAULT: &str = "wss://tamale-hub.com";
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// The most of a session's message read while waiting for it to end.
+const MAX_MESSAGE: usize = 64 << 20;
+
+/// The hub and what the key gives there.
+struct Hub {
+    /// Its agent socket's base (`wss://tamale-hub.com`), which sessions' own sockets are
+    /// named after, and its site.
+    socket: String,
+    site: String,
+    /// What proves the key to the hub, which never sees the key itself.
+    auth: String,
+    /// What opens the list's sealed labels, and starts a session's handshake.
+    keys: Keys,
+    /// The handshake's secret, which a session's page takes as its key.
+    secret: [u8; 32],
+}
+
+static HUB: OnceLock<Result<Option<Hub>, String>> = OnceLock::new();
+
+/// The hub to ask, from the environment tamale reads: `None` without `TAMALE_HUB_KEY`,
+/// and an error for one that isn't a key. Looked up once; the first look may ask the login
+/// shell for its environment, so it's made away from the window's thread.
+fn hub() -> &'static Result<Option<Hub>, String> {
+    HUB.get_or_init(|| {
+        let Some(key) = local::env_var("TAMALE_HUB_KEY") else {
+            return Ok(None);
+        };
+        let socket = local::env_var("TAMALE_HUB_URL")
+            .or_else(configured_url)
+            .unwrap_or_else(|| DEFAULT.into());
+        read_hub(&key, &socket).map(Some)
+    })
+}
+
+fn read_hub(key: &str, socket: &str) -> Result<Hub, String> {
+    let site = hub::site(socket);
+    let key = tamale_hub_protocol::decode_key(key)
+        .ok_or_else(|| format!("TAMALE_HUB_KEY isn't a key (thk_…). Make one at {site}"))?;
+    Ok(Hub {
+        socket: socket.trim_end_matches('/').to_string(),
+        site,
+        auth: tamale_hub_protocol::auth_value(&key),
+        keys: Keys::from_key(&key),
+        secret: tamale_hub_protocol::e2e_secret(&key),
+    })
+}
+
+/// `[hub] url` in your own settings file, which tamale reads too. (A project's file can't
+/// set it.)
+fn configured_url() -> Option<String> {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let text = std::fs::read_to_string(dir.join("tamale").join("config.toml")).ok()?;
+    hub_url_in(&text)
+}
+
+fn hub_url_in(settings: &str) -> Option<String> {
+    let settings: toml::Table = settings.parse().ok()?;
+    let url = settings.get("hub")?.get("url")?.as_str()?.trim();
+    (!url.is_empty()).then(|| url.to_string())
+}
+
+/// The hub, once it's been looked up.
+fn known() -> Option<&'static Hub> {
+    HUB.get()?.as_ref().ok()?.as_ref()
+}
+
+async fn settled() -> Result<Option<&'static Hub>, String> {
+    let hub = match HUB.get() {
+        Some(hub) => hub,
+        None => tokio::task::spawn_blocking(hub)
+            .await
+            .map_err(|e| format!("Couldn't read the hub's settings: {e}"))?,
+    };
+    hub.as_ref().map(Option::as_ref).map_err(Clone::clone)
+}
+
+/// One client for every request, so the connection to the hub is kept between looks.
+fn client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(reqwest::Client::new)
+}
+
+/// Sends `request` and reads the answer: its status and body.
+async fn answered(request: reqwest::RequestBuilder) -> Result<(u16, String), String> {
+    // On tokio's own threads: its I/O belongs there.
+    let done = tokio::spawn(async move {
+        let response = request.timeout(TIMEOUT).send().await?;
+        let status = response.status().as_u16();
+        Ok::<_, reqwest::Error>((status, response.text().await.unwrap_or_default()))
+    })
+    .await;
+    match done {
+        Ok(Ok(answer)) => Ok(answer),
+        _ => Err("Couldn't reach the hub. Check the network.".into()),
+    }
+}
+
+/// The sessions the key can reach, on every machine that uses it: `None` without a key,
+/// which is nothing to say anything about.
+pub async fn hub_sessions() -> Result<Option<Vec<HubSession>>, String> {
+    let Some(hub) = settled().await? else {
+        return Ok(None);
+    };
+    let request = client()
+        .get(format!("{}/api/sessions", hub.site))
+        .bearer_auth(&hub.auth);
+    let (status, body) = answered(request).await?;
+    hub::read(status, &body, &hub.keys).map(Some)
+}
+
+impl Hub {
+    /// What a native client says to the hub in place of a browser's cookie.
+    fn bearer(&self) -> String {
+        format!("Bearer {}", self.auth)
+    }
+}
+
+/// What opens the socket of a session reached through the hub.
+pub(super) fn bearer() -> Option<String> {
+    known().map(Hub::bearer)
+}
+
+/// Where `session` is, through `hub`: its own host there, sealed with the key's secret.
+fn place_through(hub: &Hub, session: &HubSession) -> Place {
+    let ws_url = hub::socket_url(&hub.socket, &session.sid);
+    Place {
+        base: hub::site(ws_url.trim_end_matches("/ws")),
+        ws_url,
+        sid: session.sid.clone(),
+        hub: Some(hub.site.clone()),
+        e2e: Some(Some(hub.secret.to_vec())),
+        // What's remembered of a project is kept by where it is: there, not here.
+        project: format!("{}:{}", session.host, session.cwd),
+        session: None,
+    }
+}
+
+/// Where the session the hub lists as `session` is, for the app to show it.
+pub(super) fn hub_place(session: &HubSession) -> Option<Place> {
+    Some(place_through(known()?, session))
+}
+
+/// Puts a session on another machine on screen (`true`). One that isn't encrypted is only
+/// the hub's word, which the app doesn't take, as tamale's terminal doesn't: it opens in
+/// the browser, on the hub's page (`false`).
+pub fn open_hub_session(session: &HubSession) -> Result<bool, String> {
+    let hub = known().ok_or("The hub isn't set up here: set TAMALE_HUB_KEY.")?;
+    if session.e2e {
+        super::show(place_through(hub, session));
+        return Ok(true);
+    }
+    let page = format!("{}/open/{}", hub.site, session.sid);
+    if super::open_outside(&page) {
+        Ok(false)
+    } else {
+        Err(format!("Couldn't open {page} in your browser."))
+    }
+}
+
+/// Ends a session on whichever machine it runs, as `tamale kill` would there: asked over
+/// its own encrypted channel, as its page's ⏻ button asks. It stays saved. Waits until it
+/// has gone.
+pub async fn end_hub_session(sid: &str) -> Result<(), String> {
+    let hub = known().ok_or("The hub isn't set up here: set TAMALE_HUB_KEY.")?;
+    let mut request = hub::socket_url(&hub.socket, sid)
+        .into_client_request()
+        .map_err(|e| format!("Couldn't reach it: {e}"))?;
+    let auth = hub
+        .bearer()
+        .parse()
+        .map_err(|_| "The key can't be sent.".to_string())?;
+    request.headers_mut().insert("Authorization", auth);
+    let (keys, sid) = (hub.keys.clone(), sid.to_string());
+    let ending =
+        tokio::spawn(
+            async move { tokio::time::timeout(TIMEOUT, end_over(request, keys, sid)).await },
+        );
+    match ending.await {
+        Ok(Ok(ended)) => ended,
+        Ok(Err(_)) => Err("It didn't answer in time.".into()),
+        Err(e) => Err(format!("Couldn't reach it: {e}")),
+    }
+}
+
+/// Opens the session's socket, does the handshake, asks it to close, and waits for the
+/// connection to end: once it has had the message, that's the session ending.
+async fn end_over(request: Request<()>, keys: Keys, sid: String) -> Result<(), String> {
+    const BROKEN: &str = "The encrypted connection broke.";
+    const DROPPED: &str = "The connection to it dropped.";
+    let mut socket = match tokio_tungstenite::connect_async(request).await {
+        Ok((socket, _)) => socket,
+        Err(tungstenite::Error::Http(response)) => {
+            return Err(match response.status().as_u16() {
+                401 => "The hub doesn't know this key.".into(),
+                404 => "This key doesn't have that session, or it has ended.".into(),
+                503 => "tamale is offline there.".into(),
+                code => format!("The hub answered {code}."),
+            });
+        }
+        Err(e) => return Err(format!("Couldn't connect: {e}")),
+    };
+    let mut handshake: Option<e2e::Handshake> = None;
+    let mut channel: Option<e2e::Channel> = None;
+    while let Some(frame) = socket.next().await {
+        let text = match frame {
+            Ok(Message::Text(text)) => text,
+            Ok(Message::Close(close)) if channel.is_none() => {
+                let reason = close.map(|c| c.reason.to_string()).unwrap_or_default();
+                return Err(explain(&reason));
+            }
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(_) => continue,
+        };
+        let frame: Value = serde_json::from_str(&text).map_err(|_| BROKEN)?;
+        let field = |name: &str| frame[name].as_str().unwrap_or("");
+        match field("t") {
+            "hs0" if handshake.is_none() && channel.is_none() => {
+                let nonce = e2e::decode(field("n")).ok_or(BROKEN)?;
+                let (hs, first) = keys
+                    .initiate(&sid, &nonce, br#"{"v":1}"#)
+                    .map_err(|_| BROKEN)?;
+                handshake = Some(hs);
+                let hello = json!({ "t": "hs1", "m": first }).to_string();
+                socket
+                    .send(Message::text(hello))
+                    .await
+                    .map_err(|_| DROPPED)?;
+            }
+            "hs2" if handshake.is_some() => {
+                let hs = handshake.take().ok_or(BROKEN)?;
+                let mut opened = hs.finish(field("m")).map_err(|_| BROKEN)?;
+                for sealed in opened.seal(r#"{"t":"close"}"#).map_err(|_| BROKEN)? {
+                    let frame = json!({ "t": "box", "m": sealed }).to_string();
+                    socket
+                        .send(Message::text(frame))
+                        .await
+                        .map_err(|_| DROPPED)?;
+                }
+                channel = Some(opened);
+            }
+            // What it says meanwhile isn't for anyone, but is read in order: the channel's
+            // counters depend on it.
+            "box" => {
+                let channel = channel.as_mut().ok_or(BROKEN)?;
+                channel.open(field("m"), MAX_MESSAGE).map_err(|_| BROKEN)?;
+            }
+            // Plaintext, or a step out of order: nothing a session of ours sends.
+            _ => return Err(BROKEN.into()),
+        }
+    }
+    if channel.is_some() {
+        Ok(())
+    } else {
+        Err(DROPPED.into())
+    }
+}
+
+/// Why a session closed the connection before it was asked anything.
+fn explain(reason: &str) -> String {
+    match reason {
+        "" => "The connection to it ended.".into(),
+        "e2e: wrong key" => "This key doesn't fit that session.".into(),
+        _ => reason.strip_prefix("e2e: ").unwrap_or(reason).to_string(),
+    }
+}
+
+/// Takes offline sessions off the hub's list. One whose tamale comes back is listed again.
+pub async fn forget_hub_sessions(sids: &[String]) -> Result<(), String> {
+    let hub = known().ok_or("The hub isn't set up here: set TAMALE_HUB_KEY.")?;
+    let request = client()
+        .post(format!("{}/api/sessions/forget", hub.site))
+        .bearer_auth(&hub.auth)
+        .header("Content-Type", "application/json")
+        .body(json!({ "sids": sids }).to_string());
+    let (status, body) = answered(request).await?;
+    if status == 200 {
+        return Ok(());
+    }
+    let said = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|answer| answer["error"].as_str().map(String::from));
+    Err(said.unwrap_or_else(|| "Couldn't remove that.".into()))
+}
+
+/// This machine's name, as its sessions give it to a hub: what the list calls it by.
+pub fn host_name() -> String {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            let mut buf = [0u8; 256];
+            // SAFETY: the buffer is valid for its length; gethostname NUL-terminates or
+            // truncates within it.
+            if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                let name = String::from_utf8_lossy(&buf[..end]).into_owned();
+                if !name.is_empty() {
+                    return name;
+                }
+            }
+        }
+        std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "tamale".into())
+    })
+    .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn a_hub(socket: &str) -> Hub {
+        let key = tamale_hub_protocol::encode_key(&[0x37; 32]);
+        read_hub(&key, socket).unwrap()
+    }
+
+    #[test]
+    fn a_session_on_the_hub_is_at_its_own_host_sealed_with_the_keys_secret() {
+        let hub = a_hub("wss://tamale-hub.com/");
+        assert_eq!(hub.site, "https://tamale-hub.com");
+        let session = HubSession {
+            sid: SID.into(),
+            host: "vps-b".into(),
+            cwd: "~/api".into(),
+            e2e: true,
+            online: true,
+            ..HubSession::default()
+        };
+        let place = place_through(&hub, &session);
+        assert_eq!(place.ws_url, format!("wss://{SID}.tamale-hub.com/ws"));
+        assert_eq!(place.base, format!("https://{SID}.tamale-hub.com"));
+        assert_eq!(place.sid, SID);
+        assert_eq!(place.hub.as_deref(), Some("https://tamale-hub.com"));
+        // The page's key is the handshake's secret, not the key and not what the hub gets.
+        let secret = tamale_hub_protocol::e2e_secret(&[0x37; 32]);
+        assert_eq!(place.e2e, Some(Some(secret.to_vec())));
+        assert_ne!(hub.auth.as_bytes(), secret);
+        assert_eq!(place.project, "vps-b:~/api");
+        assert!(place.session.is_none());
+        // A hub of your own, without TLS.
+        let local = place_through(&a_hub("ws://hub.localhost:8787"), &session);
+        assert_eq!(local.ws_url, format!("ws://{SID}.hub.localhost:8787/ws"));
+        assert_eq!(local.base, format!("http://{SID}.hub.localhost:8787"));
+    }
+
+    #[test]
+    fn what_isnt_a_key_is_said_to_be_none() {
+        let why = read_hub("thk_nope", DEFAULT).err().unwrap();
+        assert!(why.contains("TAMALE_HUB_KEY") && why.contains("https://tamale-hub.com"));
+    }
+
+    #[test]
+    fn the_hubs_address_is_read_from_your_settings() {
+        assert_eq!(
+            hub_url_in("[model]\nname = \"x\"\n\n[hub]\nurl = \"wss://hub.example\"\n"),
+            Some("wss://hub.example".into())
+        );
+        assert_eq!(hub_url_in("[hub]\nconnect = \"auto\"\n"), None);
+        assert_eq!(hub_url_in("[hub]\nurl = \"\"\n"), None);
+        assert_eq!(hub_url_in("not toml ["), None);
+    }
+
+    #[test]
+    fn why_a_session_hung_up_is_put_in_words() {
+        assert_eq!(
+            explain("e2e: wrong key"),
+            "This key doesn't fit that session."
+        );
+        assert_eq!(explain("This session ended."), "This session ended.");
+        assert_eq!(explain(""), "The connection to it ended.");
+    }
+
+    /// A stand-in for the hub and the session behind it, doing the session's side.
+    #[tokio::test]
+    async fn ending_a_session_asks_it_over_the_sealed_channel_and_waits_for_it_to_go() {
+        use base64::Engine;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let keys = Keys::from_psk([7; 32]);
+        let theirs = keys.clone();
+        let session = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let nonce = [3u8; 16];
+            let n = base64::engine::general_purpose::STANDARD.encode(nonce);
+            ws.send(Message::text(json!({ "t": "hs0", "n": n }).to_string()))
+                .await
+                .unwrap();
+            let Some(Ok(Message::Text(hs1))) = ws.next().await else {
+                panic!()
+            };
+            let hs1: Value = serde_json::from_str(&hs1).unwrap();
+            let (mut channel, hs2) = theirs
+                .respond("ab", &nonce, hs1["m"].as_str().unwrap())
+                .unwrap();
+            ws.send(Message::text(json!({ "t": "hs2", "m": hs2 }).to_string()))
+                .await
+                .unwrap();
+            // Something of its own first, as a session sends its status on connecting.
+            for m in channel.seal(r#"{"t":"status"}"#).unwrap() {
+                ws.send(Message::text(json!({ "t": "box", "m": m }).to_string()))
+                    .await
+                    .unwrap();
+            }
+            let Some(Ok(Message::Text(frame))) = ws.next().await else {
+                panic!()
+            };
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let asked = channel
+                .open(frame["m"].as_str().unwrap(), 1 << 20)
+                .unwrap()
+                .unwrap();
+            // What the hub does when tamale says it has ended.
+            ws.close(Some(CloseFrame {
+                code: 4000.into(),
+                reason: "This session ended.".into(),
+            }))
+            .await
+            .unwrap();
+            asked
+        });
+        let request = url.into_client_request().unwrap();
+        assert_eq!(end_over(request, keys, "ab".into()).await, Ok(()));
+        assert_eq!(session.await.unwrap(), r#"{"t":"close"}"#);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_takes_another_key_says_so() {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.close(Some(CloseFrame {
+                code: 4000.into(),
+                reason: "e2e: wrong key".into(),
+            }))
+            .await
+            .unwrap();
+        });
+        let request = url.into_client_request().unwrap();
+        let ended = end_over(request, Keys::from_psk([7; 32]), "ab".into()).await;
+        assert_eq!(ended, Err("This key doesn't fit that session.".into()));
+    }
+}

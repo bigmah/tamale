@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use super::{HostEvent, Key, KeyHandler, Place, SocketEvent};
+use super::{HostEvent, Key, KeyHandler, Place, SocketEvent, hub, local};
 
 /// The script in the window (see the module's note).
 pub const BRIDGE: &str = include_str!("bridge.js");
@@ -67,8 +67,9 @@ struct State {
     seen: Seen,
     keys: Option<KeyHandler>,
     events: Option<UnboundedSender<HostEvent>>,
-    /// Goes back to the app's list of sessions.
-    home: Option<Rc<dyn Fn()>>,
+    /// Draws the session at `place` (see [`set_show`]).
+    show: Option<Rc<dyn Fn()>>,
+    around: Option<AroundKeys>,
     /// What `blob_url` handed out, by number.
     blobs: HashMap<u64, (Rc<Vec<u8>>, String)>,
     next_blob: u64,
@@ -96,7 +97,7 @@ fn lit(text: &str) -> String {
 
 // ---------------------------------------------------------------- the session
 
-/// The session to show next, set by the app's list before it's drawn.
+/// The session to show next, set before it's drawn.
 pub fn set_place(place: Place) {
     state(|s| s.place = place);
 }
@@ -108,20 +109,46 @@ pub fn place() -> Place {
 /// A page keeps the key it came with for its tab's reloads; this has none to forget.
 pub fn forget_key() {}
 
-/// What takes the app back to its list of sessions.
-pub fn set_home(home: Rc<dyn Fn()>) {
-    state(|s| s.home = Some(home));
+/// What draws the session at [`place`] in the window, in place of the one that's there:
+/// the window's own to say (see `desktop.rs`).
+pub fn set_show(show: Rc<dyn Fn()>) {
+    state(|s| s.show = Some(show));
 }
 
-/// In the desktop app.
-pub fn desktop() -> bool {
-    true
+/// Puts the session at `place` on screen, and remembers which it is for the next start.
+pub fn show(place: Place) {
+    if let Some(id) = place.session {
+        store_set(local::LAST, &json!(id));
+    } else if place.hub.is_some() {
+        store_set(local::LAST, &json!(place.sid));
+    }
+    set_place(place);
+    if let Some(show) = state(|s| s.show.clone()) {
+        show();
+    }
 }
 
-/// Back to the list of sessions.
-pub fn desktop_home() {
-    if let Some(home) = state(|s| s.home.clone()) {
-        home();
+pub use super::hub::{
+    HubSession, end_hub_session, forget_hub_sessions, host_name, hub_sessions, open_hub_session,
+};
+pub use super::local::{
+    choose_folder, end_session, latest, open_address, open_session, place_at, sessions,
+    start_session, tilde,
+};
+
+/// Keys the window answers before the session on screen does: what's around the session
+/// (see `rail.rs`) takes those that go between sessions, and all of them while it asks
+/// something. `None` leaves the key to the session.
+pub type AroundKeys = Rc<dyn Fn(&Key) -> Option<bool>>;
+
+pub fn set_around_keys(keys: AroundKeys) {
+    state(|s| s.around = Some(keys));
+}
+
+/// Tells the session on screen what happened in the window around it.
+fn tell(event: HostEvent) {
+    if let Some(events) = state(|s| s.events.clone()) {
+        let _ = events.unbounded_send(event);
     }
 }
 
@@ -141,10 +168,20 @@ impl Socket {
         let open = Arc::new(AtomicBool::new(false));
         let mut request = url.into_client_request().map_err(|e| e.to_string())?;
         // tamale only takes its own page's socket: one from the address the page is at.
-        // This is that page, drawn here instead.
-        let session = state(|s| (s.place.ws_url == url).then(|| s.place.base.clone()));
-        if let Some(origin) = session.and_then(|origin| origin.parse().ok()) {
-            request.headers_mut().insert("Origin", origin);
+        // This is that page, drawn here instead. A hub takes the key's word for it, as it
+        // does from tamale's terminal: a native client has no cookie to show.
+        let session = state(|s| {
+            (s.place.ws_url == url).then(|| (s.place.base.clone(), s.place.hub.is_some()))
+        });
+        let said = match session {
+            Some((_, true)) => hub::bearer().map(|bearer| ("Authorization", bearer)),
+            Some((origin, false)) => Some(("Origin", origin)),
+            None => None,
+        };
+        if let Some((name, value)) = said
+            && let Ok(value) = value.parse()
+        {
+            request.headers_mut().insert(name, value);
         }
         let is_open = open.clone();
         let task = tokio::spawn(async move {
@@ -600,9 +637,7 @@ pub fn download(name: &str, bytes: &[u8], _mime: &str) {
         ),
         None => "Couldn't save it in Downloads.".to_string(),
     };
-    if let Some(events) = state(|s| s.events.clone()) {
-        let _ = events.unbounded_send(HostEvent::Notice(note));
-    }
+    tell(HostEvent::Notice(note));
 }
 
 // ---------------------------------------------------------------- events
@@ -650,12 +685,14 @@ pub fn serve(request: AssetRequest, responder: RequestAsyncResponder) {
             json!({})
         }
         ("key", Some(told)) => {
-            // Not held while it runs: what it does asks the host things too.
-            let keys = state(|s| s.keys.clone());
-            let handled = match (keys, serde_json::from_value::<Key>(told)) {
-                (Some(keys), Ok(key)) => keys(&key),
-                _ => false,
-            };
+            // Not held while they run: what they do asks the host things too.
+            let (around, keys) = state(|s| (s.around.clone(), s.keys.clone()));
+            let handled = serde_json::from_value::<Key>(told).is_ok_and(|key| {
+                match around.and_then(|around| around(&key)) {
+                    Some(handled) => handled,
+                    None => keys.is_some_and(|keys| keys(&key)),
+                }
+            });
             json!({ "handled": handled })
         }
         ("event", Some(told)) => {

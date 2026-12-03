@@ -55,7 +55,8 @@ on the side without it touching their conversations.
 ## Driving a session from a terminal
 
 With `TAMALE_HUB_KEY` set, `/sessions` or the footer's **Sessions** tab also lists your sessions on
-other machines. `Enter` opens one in place of this session, which goes on behind it: its transcript,
+other machines. (So does [the desktop app](web.md)'s list, where one opens as the page the site
+shows.) `Enter` opens one in place of this session, which goes on behind it: its transcript,
 its approvals, and a prompt that sends there, slash commands included. `esc` interrupts it if it's
 working, and otherwise comes back; `ctrl+c` always comes back, leaving it running. `x` on one in the
 list stops it, as `tamale kill` would on its machine (twice if it's mid-turn): it stays saved there,
@@ -90,8 +91,8 @@ gets its own.** A browser can hold several, and the list merges them.
 Sessions are end-to-end encrypted between tamale and the browser, and the hub only moves opaque
 bytes: it can't read prompts, replies, tool output, files, artifacts, titles or directories, and
 can't forge messages, so it can't type a prompt or approve a tool. `[hub] e2e = false` turns this
-off, for debugging. Whether a session is encrypted is only the hub's word, so the terminal and the
-iPhone app refuse anything unsealed: such a session only opens in a browser.
+off, for debugging. Whether a session is encrypted is only the hub's word, so the terminal, the
+desktop app and the iPhone app refuse anything unsealed: such a session only opens in a browser.
 
 **What it doesn't cover:** the hub still serves the page code, so someone in control of it could
 change that code to steal a key the next time a page loads, or as one is made. It still sees
