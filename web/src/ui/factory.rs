@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::thread::Prose;
 use crate::app::{App, ago, spawn_session};
-use crate::board::{COLUMNS, Draft, column};
+use crate::board::{COLUMNS, Draft, column, visible_dirs};
 use crate::host;
 use crate::icons::{I, icon};
 use crate::wire::{Factory, FactoryDev, Ticket};
@@ -764,11 +764,22 @@ pub fn EditorDialog() -> Element {
                     }
                     label { class: "tk-field",
                         span { "Repositories" }
-                        input {
-                            id: "tk-repos",
-                            placeholder: "~/dev/api (several: commas between)",
-                            value: "{draft.repos.replace('\\n', \", \")}",
-                            oninput: move |ev| set(|d, v| d.repos = v, ev.value()),
+                        div { class: "tk-repos",
+                            input {
+                                id: "tk-repos",
+                                placeholder: "~/dev/api (several: commas between)",
+                                value: "{draft.repos.replace('\\n', \", \")}",
+                                oninput: move |ev| set(|d, v| d.repos = v, ev.value()),
+                            }
+                            button {
+                                class: "iconbtn sm",
+                                id: "tk-repos-browse",
+                                r#type: "button",
+                                title: "Browse for a repository",
+                                "aria-label": "Browse for a repository",
+                                onclick: move |_| app.open_repo_picker(),
+                                {icon(I::Folder)}
+                            }
                         }
                     }
                     label { class: "tk-field",
@@ -817,6 +828,116 @@ pub fn EditorDialog() -> Element {
                     div { class: "spacer" }
                     button { class: "btn", id: "tk-cancel", onclick: move |_| app.close_editor(), "Cancel" }
                     button { class: "btn primary", id: "tk-save", onclick: move |_| app.save_ticket(), span { if new { "Add ticket" } else { "Save" } } kbd { class: "keys-only", "⌘⏎" } }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the repository picker
+
+/// Browsing the machine tamale runs on for a repository to put in the ticket's form.
+#[component]
+pub fn RepoPickerDialog() -> Element {
+    let app = use_context::<App>();
+    let Some(p) = app.board.read().repos.clone() else {
+        return rsx! {};
+    };
+    let mut board = app.board;
+    let rows: Vec<_> = visible_dirs(&p.dirs, &p.filter)
+        .into_iter()
+        .cloned()
+        .collect();
+    let first = rows.first().map(|d| d.name.clone());
+    let hidden = p.dirs.iter().filter(|d| d.name.starts_with('.')).count();
+    let can_choose = !p.loading && !p.path.is_empty() && p.error.is_none();
+    rsx! {
+        div {
+            class: "pickmask",
+            id: "repo-picker",
+            onmousedown: move |_| app.close_repo_picker(),
+            div {
+                class: "pickbox modelbox repobox",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-label": "Choose a repository",
+                onmousedown: move |ev| ev.stop_propagation(),
+                div { class: "art-hdr repo-hdr",
+                    button {
+                        class: "iconbtn sm",
+                        id: "repo-up",
+                        title: "Up to the parent folder",
+                        "aria-label": "Up to the parent folder",
+                        disabled: p.parent.is_none() || p.loading,
+                        onclick: move |_| app.repo_up(),
+                        {icon(I::Up)}
+                    }
+                    div { class: "repo-path", id: "repo-path", title: "{p.path}",
+                        if p.shown.is_empty() { "Loading…" } else { "{p.shown}" }
+                        if p.git { span { class: "repo-git", "git" } }
+                    }
+                    button { class: "iconbtn sm", id: "repo-close", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_repo_picker(), {icon(I::Close)} }
+                }
+                input {
+                    class: "pickinput",
+                    id: "repo-find",
+                    placeholder: if hidden > 0 { "Filter folders (start with . for hidden ones)…" } else { "Filter folders…" },
+                    spellcheck: "false",
+                    autocomplete: "off",
+                    autocapitalize: "off",
+                    "aria-controls": "repo-list",
+                    value: "{p.filter}",
+                    oninput: move |ev| {
+                        if let Some(picker) = board.write().repos.as_mut() {
+                            picker.filter = ev.value();
+                        }
+                    },
+                    onkeydown: move |ev| {
+                        // Enter goes into the one folder the filter leaves, or the first.
+                        if ev.key() == Key::Enter && let Some(name) = first.clone() {
+                            ev.prevent_default();
+                            app.repo_into(&name);
+                        }
+                    },
+                }
+                if let Some(error) = &p.error {
+                    div { class: "model-note mcp-error", id: "repo-error", role: "alert", "{error}" }
+                }
+                div { class: "model-list", id: "repo-list", role: "listbox", "aria-label": "Folders",
+                    if p.loading && p.dirs.is_empty() {
+                        div { class: "pickempty", "Loading folders…" }
+                    } else if p.error.is_none() && rows.is_empty() {
+                        div { class: "pickempty", if p.filter.trim().is_empty() { "No folders in here." } else { "No folders match." } }
+                    } else {
+                        for d in rows {
+                            button {
+                                key: "{d.name}",
+                                class: "model-row repo-row",
+                                role: "option",
+                                "aria-selected": "false",
+                                title: "Open {d.name}",
+                                onclick: {
+                                    let name = d.name.clone();
+                                    move |_| app.repo_into(&name)
+                                },
+                                span { class: "repo-ico", {icon(I::Folder)} }
+                                span { class: "names", span { class: "n", "{d.name}" } }
+                                if d.git { span { class: "repo-git", "git" } }
+                                span { class: "repo-chev", {icon(I::Chev)} }
+                            }
+                        }
+                    }
+                }
+                div { class: "tk-form-foot",
+                    div { class: "spacer" }
+                    button { class: "btn", id: "repo-cancel", onclick: move |_| app.close_repo_picker(), "Cancel" }
+                    button {
+                        class: "btn primary",
+                        id: "repo-choose",
+                        disabled: !can_choose,
+                        onclick: move |_| app.choose_repo(),
+                        "Choose this folder"
+                    }
                 }
             }
         }

@@ -16,6 +16,9 @@ use crate::wire::{Dev, Factory, Ticket};
 /// How long the factory gets to answer the board. Starting a dev waits for it to come up.
 const OP_TIMEOUT: u64 = 30_000;
 
+/// How long tamale gets to list a directory for the repository picker.
+const DIRS_TIMEOUT: u64 = 15_000;
+
 /// What's open over the board.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct BoardUi {
@@ -31,6 +34,91 @@ pub struct BoardUi {
     pub dragging: Option<String>,
     /// What the board is waiting on the factory for (`start T-3`), so its button says so.
     pub busy: Option<String>,
+    /// The repository picker, open over the ticket's form.
+    pub repos: Option<RepoPicker>,
+}
+
+/// Browsing for a repository to put in a ticket: the directories on the machine tamale
+/// runs on (which needn't be the one the page is on), as tamale lists them (a `dirs`
+/// message, see tamale's `src/dirs.rs`).
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct RepoPicker {
+    /// The directory shown, as tamale has it.
+    pub path: String,
+    /// The same, from `~`: how it goes in the ticket.
+    pub shown: String,
+    pub parent: Option<String>,
+    /// Whether the directory shown is a repository.
+    pub git: bool,
+    pub dirs: Vec<DirRow>,
+    pub filter: String,
+    /// Why the directory couldn't be listed.
+    pub error: Option<String>,
+    pub loading: bool,
+    /// Counts what's been asked, so the answer for a directory already left is dropped.
+    pub asked: u64,
+}
+
+/// One subdirectory in the picker.
+#[derive(Clone, PartialEq, Default, Debug, serde::Deserialize)]
+#[serde(default)]
+pub struct DirRow {
+    pub name: String,
+    /// Whether it's a repository.
+    pub git: bool,
+}
+
+/// The repositories in the field, however they're separated.
+fn repo_entries(field: &str) -> impl Iterator<Item = &str> {
+    field
+        .split(['\n', ','])
+        .map(|r| r.trim().trim_end_matches('/'))
+        .filter(|r| !r.is_empty())
+}
+
+/// The last repository in the field, where the picker opens beside.
+pub fn last_repo(field: &str) -> Option<&str> {
+    repo_entries(field).last()
+}
+
+/// The field with `repo` added after a comma, unless it's there already (as `repo` or as
+/// any of `aliases`, the same directory written another way).
+pub fn append_repo(field: &str, repo: &str, aliases: &[&str]) -> String {
+    let repo = repo.trim();
+    let same = |entry: &str| {
+        std::iter::once(repo)
+            .chain(aliases.iter().copied())
+            .any(|r| !r.is_empty() && r.trim_end_matches('/') == entry)
+    };
+    if repo.is_empty() || repo_entries(field).any(same) {
+        return field.to_string();
+    }
+    let kept = field.trim_end().trim_end_matches(',').trim_end();
+    if kept.trim().is_empty() {
+        repo.to_string()
+    } else {
+        format!("{kept}, {repo}")
+    }
+}
+
+/// The subdirectories matching the filter, a case-insensitive substring. Hidden ones only
+/// show when the filter starts with `.`, as in `/add-dir`.
+pub fn visible_dirs<'a>(dirs: &'a [DirRow], filter: &str) -> Vec<&'a DirRow> {
+    let filter = filter.trim();
+    let lower = filter.to_lowercase();
+    let hidden = filter.starts_with('.');
+    dirs.iter()
+        .filter(|d| hidden || !d.name.starts_with('.'))
+        .filter(|d| d.name.to_lowercase().contains(&lower))
+        .collect()
+}
+
+/// `name` in the directory `dir`.
+fn join_dir(dir: &str, name: &str) -> String {
+    match dir.trim_end_matches('/') {
+        "" => format!("/{name}"),
+        dir => format!("{dir}/{name}"),
+    }
 }
 
 /// A ticket as its form has it.
@@ -309,6 +397,10 @@ impl App {
         if self.board.peek().draft.is_none() {
             return;
         }
+        if self.board.peek().repos.is_some() {
+            self.board.write().repos = None;
+            self.drop_layer(Layer::RepoPicker);
+        }
         self.board.write().draft = None;
         self.drop_layer(Layer::TicketEditor);
     }
@@ -325,6 +417,123 @@ impl App {
         }
         self.board_op(draft.request(), false);
         self.close_editor();
+    }
+
+    // ------------------------------------------------------------ the repository picker
+
+    /// Opens the picker near the last repository in the form (see tamale's `dirs::start`), or
+    /// at the home directory.
+    pub fn open_repo_picker(mut self) {
+        if self.board.peek().repos.is_some() {
+            return;
+        }
+        let Some(last) = self
+            .board
+            .peek()
+            .draft
+            .as_ref()
+            .map(|d| last_repo(&d.repos).unwrap_or("").to_string())
+        else {
+            return;
+        };
+        self.board.write().repos = Some(RepoPicker {
+            loading: true,
+            ..RepoPicker::default()
+        });
+        self.push_layer(Layer::RepoPicker);
+        self.browse_repos(last, true);
+    }
+
+    pub fn close_repo_picker(mut self) {
+        if self.board.peek().repos.is_none() {
+            return;
+        }
+        self.board.write().repos = None;
+        self.drop_layer(Layer::RepoPicker);
+        // Back in the form, where the picker was opened from.
+        if !self.media.peek().touch {
+            host::focus("tk-repos");
+        }
+    }
+
+    /// Shows the directory `path` (with `start`, where the picker opens for it).
+    pub fn browse_repos(mut self, path: String, start: bool) {
+        let asked = {
+            let mut board = self.board.write();
+            let Some(picker) = board.repos.as_mut() else {
+                return;
+            };
+            picker.asked += 1;
+            picker.loading = true;
+            picker.asked
+        };
+        spawn_session(async move {
+            let reply = self
+                .request_reply(
+                    "dirs",
+                    json!({ "path": path, "start": start }),
+                    DIRS_TIMEOUT,
+                )
+                .await;
+            {
+                let mut board = self.board.write();
+                let Some(picker) = board.repos.as_mut().filter(|p| p.asked == asked) else {
+                    return;
+                };
+                picker.loading = false;
+                match reply {
+                    Ok(m) => {
+                        let text = |key: &str| m[key].as_str().map(str::to_string);
+                        picker.path = text("path").unwrap_or_default();
+                        picker.shown = text("shown").unwrap_or_else(|| picker.path.clone());
+                        picker.parent = text("parent");
+                        picker.git = m["git"].as_bool().unwrap_or(false);
+                        picker.dirs = crate::wire::read(m.get("dirs"));
+                        picker.error = text("error");
+                        picker.filter.clear();
+                    }
+                    // Not connected, or not answered: what's shown stays, to try again from.
+                    Err(e) => picker.error = Some(e),
+                }
+            }
+            if !self.media.peek().touch {
+                host::next_frame().await;
+                host::focus("repo-find");
+            }
+        });
+    }
+
+    pub fn repo_up(self) {
+        let parent = self
+            .board
+            .peek()
+            .repos
+            .as_ref()
+            .and_then(|p| p.parent.clone());
+        if let Some(parent) = parent {
+            self.browse_repos(parent, false);
+        }
+    }
+
+    pub fn repo_into(self, name: &str) {
+        let path = self.board.peek().repos.as_ref().map(|p| p.path.clone());
+        if let Some(path) = path.filter(|p| !p.is_empty()) {
+            self.browse_repos(join_dir(&path, name), false);
+        }
+    }
+
+    /// Puts the directory shown in the form's repositories, and closes the picker.
+    pub fn choose_repo(mut self) {
+        let Some(picker) = self.board.peek().repos.clone() else {
+            return;
+        };
+        if picker.path.is_empty() || picker.error.is_some() {
+            return;
+        }
+        if let Some(draft) = self.board.write().draft.as_mut() {
+            draft.repos = append_repo(&draft.repos, &picker.shown, &[&picker.path]);
+        }
+        self.close_repo_picker();
     }
 
     // ------------------------------------------------------------ the devs
@@ -434,6 +643,57 @@ mod tests {
         ] {
             assert!(COLUMNS.iter().any(|c| c.2.contains(&status)), "{status}");
         }
+    }
+
+    #[test]
+    fn a_picked_repository_goes_after_the_others_once() {
+        assert_eq!(append_repo("", "~/dev/api", &[]), "~/dev/api");
+        assert_eq!(append_repo("  ", "~/dev/api", &[]), "~/dev/api");
+        assert_eq!(
+            append_repo("~/dev/api", "~/dev/web", &[]),
+            "~/dev/api, ~/dev/web"
+        );
+        assert_eq!(
+            append_repo("~/dev/api, ", "~/dev/web", &[]),
+            "~/dev/api, ~/dev/web"
+        );
+        assert_eq!(
+            append_repo("~/dev/api\n~/dev/x", "~/dev/web", &[]),
+            "~/dev/api\n~/dev/x, ~/dev/web"
+        );
+        // There already, however it was written.
+        assert_eq!(
+            append_repo("~/dev/api/, ~/dev/web", "~/dev/api", &[]),
+            "~/dev/api/, ~/dev/web"
+        );
+        assert_eq!(
+            append_repo("/home/me/dev/api", "~/dev/api", &["/home/me/dev/api"]),
+            "/home/me/dev/api"
+        );
+        assert_eq!(last_repo("~/dev/api, ~/dev/web/ ,"), Some("~/dev/web"));
+        assert_eq!(last_repo(" , "), None);
+        assert_eq!(join_dir("/", "home"), "/home");
+        assert_eq!(join_dir("/home/me/", "dev"), "/home/me/dev");
+    }
+
+    #[test]
+    fn the_picker_hides_hidden_folders_until_asked() {
+        let row = |name: &str| DirRow {
+            name: name.into(),
+            git: false,
+        };
+        let dirs = [row(".cache"), row("Api"), row("notes"), row("web")];
+        let names = |filter| -> Vec<String> {
+            visible_dirs(&dirs, filter)
+                .into_iter()
+                .map(|d| d.name.clone())
+                .collect()
+        };
+        assert_eq!(names(""), ["Api", "notes", "web"]);
+        assert_eq!(names("A"), ["Api"]);
+        assert_eq!(names(".c"), [".cache"]);
+        assert_eq!(names("."), [".cache"]);
+        assert!(names("zzz").is_empty());
     }
 
     #[test]

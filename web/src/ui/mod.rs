@@ -151,6 +151,8 @@ fn on_key(app: App, key: &Key) -> bool {
             app.close_models();
         } else if app.mcp.peek().open {
             app.close_mcp();
+        } else if board.repos.is_some() {
+            app.close_repo_picker();
         } else if board.draft.is_some() {
             app.close_editor();
         } else if board.devs {
@@ -315,6 +317,7 @@ fn Page() -> Element {
             if factory {
                 factory::TicketDialog {}
                 factory::EditorDialog {}
+                factory::RepoPickerDialog {}
                 factory::DevsDialog {}
             }
             panels::GalleryDialog {}

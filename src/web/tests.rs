@@ -307,6 +307,43 @@ async fn a_terminal_says_what_it_is_and_gets_ordinary_replies() {
 }
 
 #[tokio::test]
+async fn a_tab_lists_the_directories_on_this_machine() {
+    let root = std::env::temp_dir().join(format!("tamale-web-dirs-{}", crate::session::new_id()));
+    std::fs::create_dir_all(root.join("api/.git")).unwrap();
+    std::fs::write(root.join("notes.txt"), "x").unwrap();
+    let server = Server::start(false).await.unwrap();
+    *server.shared.roots.lock().unwrap() = vec![root.clone()];
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let id = server.shared.add_client(tx, false, None);
+    let mut reply = async |request: Value| -> Value {
+        handle(&server.shared, id, request);
+        loop {
+            if let Some(Out::Text(text)) = rx.recv().await
+                && let Ok(value) = serde_json::from_str::<Value>(&text)
+                && value.get("seq").is_some()
+            {
+                return value;
+            }
+        }
+    };
+    // A relative path is from the session's directory.
+    let listed = reply(json!({ "t": "dirs", "seq": 3, "path": "." })).await;
+    assert_eq!((&listed["t"], &listed["seq"]), (&json!("dirs"), &json!(3)));
+    assert_eq!(listed["dirs"], json!([{ "name": "api", "git": true }]));
+    // Opening beside the field's last repository: the directory holding it.
+    let opened = reply(json!({ "t": "dirs", "seq": 4, "path": "api", "start": true })).await;
+    assert_eq!(opened["path"], root.display().to_string());
+    let missing = reply(json!({ "t": "dirs", "seq": 5, "path": "gone" })).await;
+    assert!(
+        missing["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("There's no directory")
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn a_tab_asks_for_the_changes_and_for_just_their_counts() {
     let repo = std::env::temp_dir().join(format!("tamale-web-diff-{}", crate::session::new_id()));
     std::fs::create_dir_all(&repo).unwrap();

@@ -250,6 +250,8 @@ pub enum Layer {
     /// A factory's dialogs: a ticket open for review, one being written, and its devs.
     Ticket,
     TicketEditor,
+    /// The repository picker, over a ticket being written.
+    RepoPicker,
     Devs,
 }
 
@@ -1165,6 +1167,7 @@ impl App {
             Some(Layer::Mcp) => self.close_mcp(),
             Some(Layer::Ticket) => self.close_ticket(),
             Some(Layer::TicketEditor) => self.close_editor(),
+            Some(Layer::RepoPicker) => self.close_repo_picker(),
             Some(Layer::Devs) => self.close_devs(),
             None => {}
         }
