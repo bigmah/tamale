@@ -82,6 +82,10 @@ pub enum AgentEvent {
     /// Usage of a subagent's request: counted in the totals, not as the context size.
     SubagentUsage(Usage),
     Error(String),
+    /// The turn failed because the backend's sign-in was refused: it expired, or was signed
+    /// out. With what the CLI said. The app says so in its own words, and has the user
+    /// sign in again (see `app/sign_in.rs`).
+    SignedOut(String),
     /// Queued user messages were delivered to the model with a tool result.
     Steered(Vec<String>),
     /// The `worker` tool started a worker: its branch, its worktree and the commit it

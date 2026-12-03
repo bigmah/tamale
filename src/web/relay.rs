@@ -41,6 +41,10 @@ pub struct HubStatus {
     pub approval: bool,
     pub title: String,
     pub model: String,
+    /// Where it stands beyond busy or idle, in a few words, and whether that's waiting for
+    /// the user. They go sealed with the title, or not at all.
+    pub note: String,
+    pub needs: bool,
 }
 
 /// This process's session id: random, and the same for every connection it makes, so
@@ -561,7 +565,12 @@ fn status_frame(keys: Option<&e2e::Keys>, s: HubStatus) -> Option<ToHub> {
             sealed: None,
         });
     };
-    let plain = serde_json::json!({ "title": s.title, "model": s.model }).to_string();
+    let mut plain = serde_json::json!({ "title": s.title, "model": s.model });
+    if !s.note.is_empty() {
+        plain["note"] = s.note.into();
+        plain["needs"] = s.needs.into();
+    }
+    let plain = plain.to_string();
     Some(ToHub::Status {
         busy: s.busy,
         approval: s.approval,

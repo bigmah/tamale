@@ -364,10 +364,18 @@ pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> El
             }
             div { class: "artifact-body",
                 // The files it names open in the code view, where there is one.
-                OpenUi { source, done, send: Some(send), talk, paths: !app.is_chef() }
+                OpenUi { source, done, send: Some(send), talk, paths: !app.is_chef(), media: Some(media_loader(app)) }
             }
         }
     }
+}
+
+/// Gets the screenshots and recordings an artifact shows: files where the session runs,
+/// which it reads and sends.
+pub fn media_loader(app: App) -> openui_dioxus::MediaLoad {
+    Callback::new(move |path: String| -> openui_dioxus::MediaLoading {
+        Box::pin(async move { app.media(path).await })
+    })
 }
 
 /// What the reader sent from the lesson `title` (see `openui::lesson`), each with the

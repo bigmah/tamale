@@ -117,6 +117,7 @@ pub struct Kind {
     pub chef: bool,
     pub dev: bool,
     pub factory: bool,
+    pub worker: bool,
 }
 
 /// What makes a machine's chef its only one: held for as long as the chef runs, so one

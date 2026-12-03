@@ -207,8 +207,12 @@ fn a_ticket_is_written_assigned_and_moved_by_hand_until_a_dev_has_it() {
 #[test]
 fn starting_a_ticket_sends_it_to_its_dev_which_then_moves_it() {
     let bench = bench();
+    // What a list of sessions says of the factory: where its board stands, and whether a
+    // ticket waits for the user.
+    assert_eq!(bench.shop.standing(), ("Nothing to do".into(), false));
     let dev = bench.dev("~/dev/api");
     let ticket = bench.ticket("Rate limits");
+    assert_eq!(bench.shop.standing(), ("1 to start".into(), false));
     assert!(
         bench
             .shop
@@ -228,6 +232,8 @@ fn starting_a_ticket_sends_it_to_its_dev_which_then_moves_it() {
             .contains("## Acceptance\n\nIt works.")
     );
     assert_eq!(bench.status(&ticket), Status::Working);
+    bench.ticket("Dark mode");
+    assert_eq!(bench.shop.standing(), ("1 working".into(), false));
 
     // What the dev says of an earlier run of the ticket doesn't count...
     bench.says(&dev, &ticket, "failed", 1, "");
@@ -252,6 +258,7 @@ fn starting_a_ticket_sends_it_to_its_dev_which_then_moves_it() {
     );
     bench.running(&dev, false);
     assert_eq!(bench.status(&ticket), Status::Review);
+    assert_eq!(bench.shop.standing(), ("1 for your verdict".into(), true));
     let view = bench.shop.view();
     let review = view.tickets[0].review.as_ref().unwrap();
     assert_eq!(review.md, "## Review\n\nAdded a token bucket.");
@@ -550,4 +557,129 @@ async fn a_factorys_turn_offers_only_its_own_tools_and_a_tickets_text_isnt_the_s
         (ticket.effort.as_str(), ticket.description.as_str()),
         ("M", "Limit each client to 10 requests a second.")
     );
+}
+
+#[tokio::test]
+async fn a_ticket_with_no_dev_goes_to_the_dev_in_its_repository_or_a_new_one() {
+    let bench = bench();
+    let ticket_for = |repos: Value| {
+        bench
+            .shop
+            .write_ticket(&json!({ "title": "Rate limits", "repos": repos }))
+            .unwrap();
+        let state = bench.shop.state.lock().unwrap();
+        state.board.tickets.last().unwrap().id.clone()
+    };
+    // With no dev and nowhere to start one, it says what's missing.
+    let nowhere = ticket_for(json!([]));
+    let refused = bench.shop.start(&nowhere, None).await.unwrap_err();
+    assert!(
+        refused.contains("doesn't say which repository"),
+        "{refused}"
+    );
+    let named = ticket_for(json!(["api", "/no/such/directory/anywhere"]));
+    let refused = bench.shop.start(&named, None).await.unwrap_err();
+    assert!(
+        refused.contains("(api, /no/such/directory/anywhere) is a directory on this machine"),
+        "{refused}"
+    );
+    // A directory here is somewhere to start one, on a board with no devs at all.
+    let dir = bench.dir.join("repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let placed = ticket_for(json!(["api", dir.display().to_string()]));
+    assert_eq!(bench.shop.pick_dev(&placed), Ok(Pick::Start(dir)));
+    // A dev that's already running there, and isn't on the board yet, is taken on rather
+    // than a second one started beside it: unless it's in the middle of something.
+    let running = |state: &'static str| {
+        bench.shop.state.lock().unwrap().available = vec![Found {
+            sid: "feedc0de".into(),
+            host: "studio".into(),
+            cwd: "~/work/api".into(),
+            state,
+            ..Found::default()
+        }];
+    };
+    running("working");
+    assert!(matches!(bench.shop.pick_dev(&placed), Ok(Pick::Start(_))));
+    running("idle");
+    assert_eq!(
+        bench.shop.pick_dev(&placed),
+        Ok(Pick::Add("feedc0de".into()))
+    );
+    let entry = bench.shop.take_on("feedc0de", "").unwrap();
+    assert_eq!(
+        (entry.host.as_str(), entry.cwd.as_str()),
+        ("studio", "~/work/api")
+    );
+    assert!(bench.shop.state.lock().unwrap().available.is_empty());
+    assert!(bench.shop.take_on("feedc0de", "").is_err());
+    bench.shop.remove_dev(&entry.id).unwrap();
+
+    // The board's dev in its repository takes it: by its path, or by its folder's name.
+    let api = bench.dev("~/dev/api");
+    let web = bench.dev("~/dev/web");
+    let by_path = ticket_for(json!(["~/dev/api/"]));
+    assert_eq!(bench.shop.pick_dev(&by_path), Ok(Pick::Dev(api.clone())));
+    let by_name = ticket_for(json!(["Web"]));
+    assert_eq!(bench.shop.pick_dev(&by_name), Ok(Pick::Dev(web.clone())));
+    assert_eq!(bench.shop.pick_dev(&named), Ok(Pick::Dev(api.clone())));
+    let said = bench.shop.start(&by_path, None).await.unwrap();
+    assert_eq!(said, format!("Started {by_path}: {api} has it."));
+    assert_eq!(bench.last_sent().0, api);
+    assert_eq!(bench.status(&by_path), Status::Working);
+    // That dev takes one at a time, and another isn't started beside it unasked.
+    let refused = bench.shop.start(&named, None).await.unwrap_err();
+    assert!(
+        refused.contains(&format!("{api} works there, and is on {by_path} (working)")),
+        "{refused}"
+    );
+    assert_eq!(bench.status(&named), Status::Backlog);
+    // One on another machine that can't be reached isn't started from here.
+    bench.shop.state.lock().unwrap().live.remove(&web);
+    let refused = bench.shop.start(&by_name, None).await.unwrap_err();
+    assert!(
+        refused.contains(&format!("{web} works there, and can't be reached")),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_dev_works_in_a_repository_written_as_a_path_or_a_name() {
+    let dev = |cwd: &str| DevEntry {
+        cwd: cwd.into(),
+        ..DevEntry::default()
+    };
+    assert!(in_repo(&dev("~/dev/api"), "~/dev/api"));
+    assert!(in_repo(&dev("~/dev/api"), " ~/dev/api/ "));
+    assert!(in_repo(&dev("/srv/api"), "/srv/api"));
+    assert!(in_repo(&dev("~/dev/api"), "API"));
+    assert!(!in_repo(&dev("~/dev/api"), "~/dev/api-v2"));
+    assert!(!in_repo(&dev("~/dev/api"), "dev/api"));
+    assert!(!in_repo(&dev("~/dev/api"), ""));
+    // Written from the root, it's the same place as the board writes from `~`.
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        assert!(in_repo(&dev("~/dev/api"), &format!("{home}/dev/api")));
+    }
+}
+
+#[test]
+fn a_dev_that_stopped_on_this_machine_can_be_started_again() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    assert!(!bench.shop.view().devs[0].restart);
+    // Its watcher found it isn't running.
+    {
+        let mut state = bench.shop.state.lock().unwrap();
+        let live = state.live.get_mut(&dev).unwrap();
+        live.online = false;
+        live.stopped = true;
+        live.problem = Some("It isn't running.".into());
+    }
+    let view = bench.shop.view();
+    assert!(view.devs[0].restart && view.devs[0].state == "offline");
+    // Once it's heard from again there's nothing to start.
+    bench.shop.heard(&dev, Heard::Live);
+    assert!(!bench.shop.view().devs[0].restart);
 }

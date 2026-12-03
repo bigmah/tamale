@@ -155,6 +155,13 @@ pub enum WebEvent {
         go: bool,
         feedback: String,
     },
+    /// The page's part in signing the backend in again (see `app/sign_in.rs`): `start` it,
+    /// give it the `code` the sign-in page showed, `cancel` it, or `check` whether it has
+    /// been made elsewhere.
+    SignIn {
+        op: String,
+        code: String,
+    },
     /// Something the page's board asked of a factory (see `crate::factory`), for its
     /// request `seq`: the answer goes back to tab `tab`.
     FactoryOp {
@@ -942,6 +949,12 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 feedback: str_field("feedback"),
             });
         }
+        "sign_in" => {
+            let _ = shared.events.send(WebEvent::SignIn {
+                op: str_field("op"),
+                code: str_field("code"),
+            });
+        }
         // What the page's board asks of a factory.
         "factory_op" => {
             let _ = shared.events.send(WebEvent::FactoryOp {
@@ -1037,6 +1050,21 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 #[cfg(unix)]
                 allowed.push(PathBuf::from("/tmp"));
                 gemini::video(&allowed, &path)
+            }));
+        }
+        // A screenshot or a recording an artifact shows (its `Image`s and `Video`s): from
+        // those places too, or from a change under review, where the work that made it may
+        // have left it.
+        "media" => {
+            let path = str_field("path");
+            let reviews = shared.reviews.lock().unwrap().clone();
+            reply(Box::new(move |roots| {
+                let mut allowed = roots.to_vec();
+                allowed.push(std::env::temp_dir());
+                #[cfg(unix)]
+                allowed.push(PathBuf::from("/tmp"));
+                allowed.extend(reviews.into_iter().map(|review| review.root));
+                gemini::media(&allowed, &path)
             }));
         }
         "artifacts" => {

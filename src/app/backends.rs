@@ -45,6 +45,9 @@ pub struct LoginRequest {
     pub login: Backend,
     /// A new account from the picker; its directory is removed if sign-in fails.
     pub(super) adding: bool,
+    /// Nobody asked for it: a turn was refused for want of it (see `sign_in.rs`). It runs
+    /// only where there's a terminal to run it in.
+    pub(super) auto: bool,
 }
 
 impl App {
@@ -183,6 +186,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
                 self.login_request = Some(LoginRequest {
                     login: login.clone(),
                     adding: false,
+                    auto: false,
                 })
             }
         }
@@ -256,7 +260,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
         self.models = None;
     }
 
-    fn remember_login(&mut self, login: Backend) {
+    pub(super) fn remember_login(&mut self, login: Backend) {
         match self.logins.iter_mut().find(|l| l.same_login(&login)) {
             Some(known) => *known = login,
             None => self.logins.push(login),
@@ -291,6 +295,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
             self.login_request = Some(LoginRequest {
                 login: self.backend.clone(),
                 adding: false,
+                auto: false,
             });
         }
     }
@@ -300,9 +305,11 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
     }
 
     pub fn on_login(&mut self, request: LoginRequest, result: anyhow::Result<()>) {
-        let LoginRequest { login, adding } = request;
+        let LoginRequest { login, adding, .. } = request;
         if let Err(e) = result {
-            self.entries.push(Entry::Error(format!("{e:#}")));
+            let error = format!("{e:#}");
+            self.entries.push(Entry::Error(error.clone()));
+            self.sign_in_failed(&error);
             if adding {
                 tokio::spawn(async move {
                     let _ = logins::remove(&login).await;
@@ -342,9 +349,12 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
         )));
         if adding || login.same_login(&self.backend) {
             self.set_backend(login);
+            // What a sign-in that ran out had stopped goes on.
+            self.signed_in_again();
         } else {
             self.remember_login(login);
         }
+        self.warn_of_expiry();
     }
 
     // -------------------------------------------------------- picker
@@ -488,6 +498,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
                         self.login_request = Some(LoginRequest {
                             login,
                             adding: true,
+                            auto: false,
                         });
                     }
                     Err(e) => self

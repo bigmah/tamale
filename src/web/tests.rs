@@ -1783,7 +1783,8 @@ async fn fake_dev_page() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(120);
     let (repo, base) = changed_repo();
-    let review = crate::factory::stand_in::REVIEW;
+    let review = crate::factory::stand_in::review();
+    let review = review.as_str();
     let mut entries = vec![
         Entry::Info("Welcome! Type a request and press Enter. /help for commands.".into()),
         Entry::User("# Ticket T-1: Rate limits on search\n\n- Project: api\n\n## Description\n\nLimit each client to 10 requests a second.".into()),

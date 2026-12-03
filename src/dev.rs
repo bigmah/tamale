@@ -167,7 +167,13 @@ pub fn note(name: &str, args: &Value) -> Result<(Note, &'static str), String> {
                     shipped,
                     notes: text("notes"),
                 },
-                "Recorded. The ticket is closed; say in a line or two how it ended.",
+                if shipped {
+                    "Recorded. The ticket is closed; say in a line or two how it ended. This \
+                     conversation is cleared after that, so the next ticket starts fresh."
+                } else {
+                    "Recorded. The ticket is closed; say in a line or two how it ended, and \
+                     how things were left."
+                },
             ))
         }
         other => Err(format!("unknown tool: {other}")),
@@ -212,18 +218,26 @@ work and the user, who decides one thing: go or no go.\n\n\
 For each ticket:\n\
 1. Read the ticket, and enough of the code it concerns to write a spec a worker can carry out \
 alone: the goal, the files and context that matter, the constraints, the acceptance criteria, \
-and how to verify the result.\n\
+and how to verify the result. When the change is to something that can be seen (a page, a \
+terminal UI, an image, a chart, anything that moves), the spec also asks for it to be shown \
+working: screenshots, with a before and an after where something already existed, and a short \
+recording where it moves, taken with what the project already has (its browser tests' tooling, \
+a headless browser, the platform's screenshot tool) and saved in a scratch directory from \
+`mktemp -d`, never in the worktree, with their absolute paths in the worker's summary. If \
+nothing there can take them, the worker says so.\n\
 2. Hand the spec to a worker with the worker tool. It works on its own and returns a summary, \
 with its branch and worktree.\n\
 3. Read what it actually did, not only what it says: diff its branch against where it \
 started, read the changed files in its worktree, and run the checks the acceptance criteria \
-call for there. A defect you find (a failing test, a criterion missed) goes back to a fresh \
+call for there. Check that the screenshots and recordings it names exist, and that they're of \
+this change. A defect you find (a failing test, a criterion missed) goes back to a fresh \
 worker as in step 5, not to the user. Don't make the change yourself.\n\
 4. When the work is ready for the user's eyes, call submit_review with a one-line headline, \
 then end your turn with the review as your reply: what changed and why (by file or area), how \
-it was verified and what you checked yourself, how it stands against each acceptance \
-criterion, the risks and open questions, and what shipping will do. Say plainly what isn't \
-done. Then stop. The user may ask questions first; answer them, and the ticket stays in \
+it was verified and what you checked yourself, the screenshots and recordings of it working \
+(by their paths; or a line on why there are none, when it's something that can be seen), how \
+it stands against each acceptance criterion, the risks and open questions, and what shipping \
+will do. Say plainly what isn't done. Then stop. The user may ask questions first; answer them, and the ticket stays in \
 review until the verdict.\n\
 5. A no go comes with feedback. Start a fresh worker for it, passing the earlier worker's \
 branch as `base` so it builds on that work (unless the feedback calls for starting over), \
@@ -243,15 +257,21 @@ one: not a worker's confidence, not passing tests.\n\
 code, it needs a decision), ask with ask_user, or call finish_ticket with `failed` and say \
 why.\n\
 - Keep your own context small: let the worker do the reading and writing a change needs, and \
-read its result rather than redoing it.\n",
+read its result rather than redoing it.\n\
+- Once a ticket has shipped, this conversation is cleared, and the next ticket starts from an \
+empty one: nothing you read or said carries over. So finish_ticket's notes are what's kept of \
+it; put there what someone should know later. A ticket that failed keeps its conversation, so \
+you can say what went wrong and pick it up again.\n",
     );
     if web_ui {
         prompt.push_str(
             "- The review is read in a page, beside the change itself. Whatever its length, \
 give it as two sentences that say where things stand, then one artifact (an OpenUI Lang \
-document, as the artifact guide above describes) with the rest: what changed, a table of the \
-acceptance criteria with whether each is met and how it was checked, the risks and open \
-questions as callouts, and what shipping will do.\n",
+document, as the artifact guide above describes) with the rest: what changed; it working, as \
+the `Image`s and `Video`s of the worker's screenshots and recordings, each captioned and by \
+the criterion it shows met (the user decides on what they can see, so these come before the \
+detail); a table of the acceptance criteria with whether each is met and how it was checked; \
+the risks and open questions as callouts; and what shipping will do.\n",
         );
     }
     prompt
@@ -357,6 +377,11 @@ mod tests {
         // Read in a page, the review comes as an artifact.
         assert!(!prompt.contains("one artifact"));
         assert!(system_prompt(&workspace, true).contains("then one artifact"));
+        // What can be seen is shown: asked of the worker, and put in the review.
+        assert!(prompt.contains("screenshots") && prompt.contains("mktemp -d"));
+        assert!(system_prompt(&workspace, true).contains("`Image`s and `Video`s"));
+        // And it knows its conversation goes once the ticket has shipped.
+        assert!(prompt.contains("this conversation is cleared"));
     }
 
     #[test]

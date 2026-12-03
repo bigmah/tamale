@@ -53,7 +53,8 @@ The `claude-code` backend runs `claude -p` headlessly for each turn, so it needs
   runs `claude auth login` in the terminal before opening the TUI (`-p` runs exit with
   instructions instead). `/login` signs in again or switches accounts from inside the TUI.
   `ANTHROPIC_API_KEY` is removed from Claude Code's environment so the sign-in is used;
-  use the `api` backend for API keys.
+  use the `api` backend for API keys. A login that expires while a session is running
+  doesn't lose what you asked: see [When a sign-in runs out](#when-a-sign-in-runs-out).
 - **Tools**: Claude Code's built-in tools, settings files, hooks, skills, plugins' MCP
   servers and CLAUDE.md loading are turned off. tamale passes its own system prompt and
   serves its own tools to Claude Code over a local MCP server (127.0.0.1, one per turn,
@@ -73,6 +74,34 @@ The `claude-code` backend runs `claude -p` headlessly for each turn, so it needs
   through; `/thinking off` sets `MAX_THINKING_TOKENS=0`. Claude Code handles its own
   retries and in-run context management; tamale still auto-compacts between turns.
   The model picker shows the built-in model list (Claude Code has no model listing).
+
+### When a sign-in runs out
+
+A CLI's login can expire, or be signed out somewhere else, while a session that uses it
+is still running. tamale tells that apart from other errors, for Claude Code, Codex and
+Antigravity alike:
+
+- **What you see.** One line saying the sign-in has expired (or isn't there) and what
+  happens next, rather than the CLI's own error or a reply that isn't one. What you asked
+  isn't lost: it's kept to ask again, and messages you had queued go back to the prompt.
+- **In a terminal**, the sign-in starts by itself once the turn has ended, as `/login`
+  would. When it's done, tamale asks again what the sign-in stopped. If the turn had
+  already done some work, it's asked to carry on from there instead.
+- **In the web UI**, a card above the prompt says so. For Claude Code, **Sign in** has
+  tamale run `claude auth login` on the session's machine, which opens a browser there;
+  finish in it and the session carries on. Not at that machine? The card has a link that
+  opens the sign-in page where you are, and takes the code it gives you. **I've signed
+  in** is for when you signed in some other way (in a terminal on that machine): tamale
+  checks, and carries on. Codex's and Antigravity's sign-ins take a terminal, so their
+  card says to attach to the session (`tamale attach`) and run `/login`.
+- **A [dev](factory.md)** in the middle of a ticket waits rather than failing it, and
+  checks every 45 seconds. Once the login is back, however you made it, the dev goes on
+  by itself. Any session waiting like this says **Needs sign-in** on its row in a list of
+  sessions.
+- **Before it happens.** Claude Code says when a login expires. With less than three days
+  left, tamale says so once per session, at startup or after a turn: `/login` makes a new
+  one, and until then nothing changes.
+- **Goals** (`/goal`) pause rather than retry while the sign-in is missing.
 
 ## Codex
 

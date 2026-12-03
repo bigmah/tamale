@@ -116,8 +116,87 @@ export function withLabels(session, label, status) {
     title: text(status.title),
     model: text(status.model) || text(label.model),
     chef: label.chef === true,
+    // What kind of session it is besides one in a project, and where it stands in a few
+    // words ("T-3 · working"): what the list files it under and says of it.
+    factory: label.factory === true,
+    dev: label.dev === true,
+    worker: label.worker === true,
+    note: text(status.note),
+    needs: status.needs === true,
     encrypted: true,
   };
+}
+
+// ---- the list: what it calls each session, where it puts it, and what it says of it. The
+// desktop app's list does the same (web/src/rail.rs): keep the two in step.
+
+/** What a session is up to, as its dot says it. Waiting for the user is one thing to see. */
+export const stateOf = (s) => (!s.online ? 'offline' : s.approval || s.needs ? 'approval' : s.busy ? 'busy' : 'idle');
+
+/** What kind of session it is: '' for an ordinary one, in a project. */
+export const kindOf = (s) => (s.chef ? 'chef' : s.factory ? 'factory' : s.dev ? 'dev' : s.worker ? 'worker' : '');
+
+/** The last two parts of a path: enough to tell projects apart in a narrow list. */
+export function shortPath(path) {
+  const parts = (path || '').split('/').filter(Boolean);
+  return parts.length > 2 ? parts.slice(-2).join('/') : path || '';
+}
+
+/** A path's last part: the project's folder. */
+const folderOf = (path) => shortPath(path).split('/').pop() || '';
+
+export function titleOf(s) {
+  if (s.chef) return 'tamale chef';
+  if (s.factory) return 'tamale factory';
+  return s.title || folderOf(s.cwd) || 'New session';
+}
+
+/**
+ * The list's order, which only depends on what sessions are and where: rows that move when
+ * one gets busy would be under the pointer one moment and gone the next, and would change
+ * what Alt+1 means. The dots say what's going on. A chef, which looks after all the others,
+ * comes first; then the factory and the devs it hands tickets to, wherever they run; then
+ * every machine's other sessions. Gone ones sink, each to the end of its own machine's.
+ */
+export function ordered(sessions) {
+  const section = (s) => (s.chef ? 0 : s.factory ? 1 : s.dev ? 2 : 3);
+  const by = (s) => [section(s), s.host || '', s.online ? 0 : 1, s.cwd || '', s.sid];
+  return [...sessions].sort((a, b) => {
+    const [x, y] = [by(a), by(b)];
+    const i = x.findIndex((v, n) => v !== y[n]);
+    return i < 0 ? 0 : x[i] < y[i] ? -1 : 1;
+  });
+}
+
+/**
+ * The heading a session is listed under: the factory with its devs, or else its machine.
+ * `null` for a chef, which stands above them all.
+ */
+export function groupOf(s, sessions) {
+  if (s.chef) return null;
+  if (s.factory || s.dev) return sessions.some((other) => other.factory) ? 'Factory' : 'Devs';
+  return s.host || 'Another machine';
+}
+
+/**
+ * The line under a session's title: what it's doing or where it stands, then where it is.
+ * A dev or the factory isn't under its machine's name, so with `machines` (more than one in
+ * the list) the line says which it's on. A dev is called by its ticket, so the line says
+ * which project it's in; one with no ticket is called by its project already.
+ */
+export function metaOf(s, machines) {
+  const state = stateOf(s);
+  const under = s.factory || s.dev;
+  const where = under
+    ? [s.dev && s.title ? folderOf(s.cwd) : '', machines ? s.host : ''].filter(Boolean).join(' · ')
+    : shortPath(s.cwd);
+  const line = (...parts) => parts.filter(Boolean).join(' · ');
+  if (state === 'offline') return line('Offline', where);
+  if (s.approval) return line('Needs approval', under ? where : '');
+  if (s.note) return line(s.note, where);
+  if (s.factory) return line(state === 'busy' ? 'Working' : 'The board and its devs', where);
+  if (state === 'busy') return line('Working', where);
+  return line(where, s.model);
 }
 
 /**

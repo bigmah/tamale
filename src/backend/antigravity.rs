@@ -621,7 +621,11 @@ impl Parser {
                     None if is_error => format!("Antigravity ended the turn: {status}"),
                     None => String::new(),
                 };
-                updates.push(Update::Done(Outcome { is_error, text }));
+                updates.push(Update::Done(Outcome {
+                    is_error,
+                    text,
+                    signed_out: None,
+                }));
             }
             _ => {}
         }

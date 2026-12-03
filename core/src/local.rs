@@ -51,6 +51,17 @@ pub struct Status {
     /// Whether it's the tamale factory (`tamale factory`), which `/factory` goes to.
     #[serde(default)]
     pub factory: bool,
+    /// Whether it's a worker: a session another one started to carry out a spec.
+    #[serde(default)]
+    pub worker: bool,
+    /// Where it stands beyond running or idle, in a few words, for a list that shows it
+    /// among others: a dev's ticket and how far it is ("T-3 · working"), a factory's board
+    /// ("1 for your verdict · 2 working"), "Needs sign-in". Empty when there's nothing to add.
+    #[serde(default)]
+    pub note: String,
+    /// Whether what `note` says is waiting for the user: a verdict, a sign-in.
+    #[serde(default)]
+    pub needs: bool,
 }
 
 #[cfg(test)]
@@ -71,6 +82,9 @@ mod tests {
             chef: false,
             dev: true,
             factory: false,
+            worker: false,
+            note: "Your verdict · T-3".into(),
+            needs: true,
         };
         let written = serde_json::to_string(&status).unwrap();
         assert!(written.contains(r#""state":"NeedsApproval""#));

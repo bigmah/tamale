@@ -31,6 +31,39 @@ risks = Callout("warning", "One thing to know", "The buckets live in memory, so 
 
 Shipping merges `tamale/rate-limits` into `main` and pushes, as the ship plan says."#;
 
+/// [`REVIEW`], showing the change working if there's something to show it with: a
+/// screenshot at `TAMALE_FAKE_SHOT` and a recording at `TAMALE_FAKE_VIDEO`, as a worker
+/// would have left them.
+pub(crate) fn review() -> String {
+    let quoted = |path: String| path.replace('\\', "\\\\").replace('"', "\\\"");
+    let shot = std::env::var("TAMALE_FAKE_SHOT").ok().map(quoted);
+    let video = std::env::var("TAMALE_FAKE_VIDEO").ok().map(quoted);
+    let mut parts = Vec::new();
+    if let Some(shot) = &shot {
+        parts.push(format!(
+            "Image(\"The search page after eleven quick searches\", \"{shot}\", \"The 11th search in a second: refused, with how long to wait\")"
+        ));
+    }
+    if let Some(video) = &video {
+        parts.push(format!(
+            "Video(\"{video}\", \"Ten searches go through, the eleventh waits\")"
+        ));
+    }
+    if parts.is_empty() {
+        return REVIEW.to_string();
+    }
+    let seen = format!(
+        "seen = Card([CardHeader(\"It working\", \"Taken by the worker against its build\"), Grid([{}])])\n",
+        parts.join(", ")
+    );
+    REVIEW
+        .replace(
+            "root = Stack([summary, criteria, risks])",
+            "root = Stack([summary, seen, criteria, risks])",
+        )
+        .replace("criteria = Card(", &format!("{seen}criteria = Card("))
+}
+
 const SECOND_REVIEW: &str = r#"**Round 2: the limit is configurable now, as asked.** `SEARCH_RATE` sets it (default 10), and the tests cover a custom rate.
 
 - `src/limit.rs` reads the rate once at startup.
@@ -185,7 +218,7 @@ impl Shop {
             state.board.ticket_mut("T-1").unwrap().review = Some(Review {
                 round: 1,
                 headline: "Rate limits on search, with tests".into(),
-                text: REVIEW.into(),
+                text: review(),
                 branch: "tamale/rate-limits".into(),
                 worktree: worktree.display().to_string(),
                 base: base.into(),
@@ -303,7 +336,7 @@ async fn stand_in_dev(
                     "review",
                     round,
                     "",
-                    REVIEW,
+                    &review(),
                     "Ready: the change, with tests",
                 );
             }

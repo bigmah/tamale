@@ -211,6 +211,7 @@ pub fn Dock() -> Element {
             if voice_open { super::voice::VoiceCard {} }
             ApprovalCard {}
             QuestionCard {}
+            SignInCard {}
             super::factory::VerdictCard {}
             Composer {}
             div { class: "hints",
@@ -270,6 +271,85 @@ fn ApprovalCard() -> Element {
                     },
                 }
                 button { class: "btn danger", onclick: move |_| app.approve("no", Some(reason.peek().clone())), "Deny" }
+            }
+        }
+    }
+}
+
+/// The backend's sign-in ran out, or isn't there: says so, and takes the user through
+/// making it again. tamale runs the CLI's sign-in where the session is, which opens a
+/// browser there; for someone elsewhere there's its link, and a box for the code that page
+/// gives them. What was asked goes out by itself once it's made.
+#[component]
+fn SignInCard() -> Element {
+    let app = use_context::<App>();
+    let mut code = use_signal(String::new);
+    let sign_in = app.status.read().as_ref().and_then(|s| s.sign_in.clone());
+    let Some(s) = sign_in else {
+        return rsx! { div { class: "approval signin", id: "signin", hidden: true } };
+    };
+    let ask = move |op: &'static str| {
+        app.send(json!({ "t": "sign_in", "op": op }), false);
+    };
+    let mut finish = move || {
+        let pasted = code.peek().trim().to_string();
+        if !pasted.is_empty() {
+            app.send(
+                json!({ "t": "sign_in", "op": "code", "code": pasted }),
+                false,
+            );
+            code.set(String::new());
+        }
+    };
+    let url = s.url.clone();
+    rsx! {
+        div { class: "approval signin", id: "signin",
+            div { class: "ap-title", "{s.text}" }
+            if s.running {
+                div { class: "ap-desc", "A browser has opened on the machine this session runs on. Finish signing in there, and this carries on." }
+                if let Some(url) = url {
+                    div { class: "si-note",
+                        "Not at that machine? "
+                        button { class: "si-link", onclick: move |_| { host::open_tab(&url); }, "Open the sign-in page here" }
+                        ", then paste the code it gives you:"
+                    }
+                    div { class: "ap-reason",
+                        input {
+                            id: "si-code",
+                            placeholder: "Code from the sign-in page",
+                            autocomplete: "off",
+                            spellcheck: false,
+                            value: "{code}",
+                            oninput: move |ev| code.set(ev.value()),
+                            onkeydown: move |ev| {
+                                if ev.key() == Key::Enter {
+                                    ev.prevent_default();
+                                    finish();
+                                }
+                            },
+                        }
+                        button { class: "btn primary", disabled: code().trim().is_empty(), onclick: move |_| finish(), "Finish" }
+                    }
+                }
+                div { class: "ap-actions",
+                    button { class: "btn", onclick: move |_| ask("cancel"), "Cancel" }
+                }
+            } else {
+                div { class: "ap-desc",
+                    if s.waiting { "What you asked is kept, and goes out once you've signed in." } else { "Nothing can be asked of it until you've signed in." }
+                }
+                if let Some(error) = &s.error {
+                    div { class: "si-note error", "{error}" }
+                }
+                if !s.here {
+                    div { class: "si-note", "Signing in to {s.name} takes a terminal: attach to this session in one (" code { "tamale attach" } ") and run " code { "/login" } "." }
+                }
+                div { class: "ap-actions",
+                    if s.here {
+                        button { class: "btn primary", id: "si-start", onclick: move |_| ask("start"), "Sign in" }
+                    }
+                    button { class: "btn", id: "si-check", title: "Signed in already, in a terminal or another session? This looks again.", onclick: move |_| ask("check"), "I've signed in" }
+                }
             }
         }
     }

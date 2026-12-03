@@ -58,6 +58,44 @@ pub struct Status {
     /// board).
     #[serde(skip_serializing_if = "is_false")]
     pub factory: bool,
+    /// What a list of sessions calls this one, where that isn't what it was first asked: a
+    /// dev is called by its ticket.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub listed_as: String,
+    /// Where it stands beyond running or idle, in a few words, for a list that shows it
+    /// among others ("T-3 · working", "1 for your verdict · 2 working", "Needs sign-in"),
+    /// and whether that's waiting for the user.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub needs: bool,
+    /// The backend's sign-in needs making again, or is being made: what the page says
+    /// about it, above the prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignIn>,
+}
+
+/// A CLI login's sign-in that ran out, isn't there, or is being made again. The page says
+/// so and offers to sign in (`{"t":"sign_in","op":"start"}`): tamale runs the CLI's sign-in
+/// where the session is, which opens a browser there, and passes on its `url` for someone
+/// elsewhere, who sends back the code that page gives them (`op: "code"`).
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct SignIn {
+    /// The CLI, as it's called: "Claude Code".
+    pub name: String,
+    /// What happened: "Claude Code's sign-in has expired."
+    pub text: String,
+    /// Whether something that was asked waits for it, and goes out once it's made.
+    pub waiting: bool,
+    /// Whether the page can start the sign-in. Some CLIs' take a terminal.
+    pub here: bool,
+    /// Whether a sign-in started from the page is under way.
+    pub running: bool,
+    /// Where to sign in, once the CLI has said.
+    pub url: Option<String>,
+    /// How the last attempt went wrong.
+    pub error: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -339,7 +377,8 @@ pub struct FactoryDev {
     pub host: String,
     pub cwd: String,
     pub model: String,
-    /// `working`, `approval`, `idle` or `offline`, as in a [`KitchenSession`].
+    /// `working`, `approval`, `idle` or `offline`, as in a [`KitchenSession`]; or `signin`:
+    /// its backend's sign-in ran out, and it goes on once that's made again.
     pub state: String,
     /// What it's doing now, while it works.
     pub step: String,
@@ -348,6 +387,9 @@ pub struct FactoryDev {
     pub phase: String,
     /// Whether it runs on the factory's machine.
     pub here: bool,
+    /// Whether it isn't running and the factory can start it again, being on its machine.
+    #[serde(skip_serializing_if = "is_false")]
+    pub restart: bool,
     /// Why it can't be reached, if it can't.
     pub problem: Option<String>,
 }

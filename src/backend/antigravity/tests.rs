@@ -126,7 +126,8 @@ fn parses_thread_text_tools_and_usage() {
             },
             Update::Done(Outcome {
                 is_error: false,
-                text: String::new()
+                text: String::new(),
+                signed_out: None,
             }),
         ]
     );
@@ -164,7 +165,8 @@ fn reports_tool_errors_unannounced_calls_and_failed_runs() {
             },
             Update::Done(Outcome {
                 is_error: true,
-                text: "authentication failed or timed out".into()
+                text: "authentication failed or timed out".into(),
+                signed_out: None,
             }),
         ]
     );
@@ -174,7 +176,8 @@ fn reports_tool_errors_unannounced_calls_and_failed_runs() {
         interrupted,
         vec![Update::Done(Outcome {
             is_error: true,
-            text: "Antigravity ended the turn: INTERRUPTED".into()
+            text: "Antigravity ended the turn: INTERRUPTED".into(),
+            signed_out: None,
         })]
     );
 }
@@ -184,19 +187,19 @@ fn sign_in_errors_point_to_login() {
     let error = Outcome {
         is_error: true,
         text: "authentication failed or timed out".into(),
+        signed_out: None,
     }
     .into_result::<Antigravity>()
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("/login"), "{error}");
+    .unwrap_err();
+    assert!(error.is::<cli::SignedOut>(), "{error}");
     let other = Outcome {
         is_error: true,
         text: "model is overloaded".into(),
+        signed_out: None,
     }
     .into_result::<Antigravity>()
-    .unwrap_err()
-    .to_string();
-    assert!(!other.contains("/login"), "{other}");
+    .unwrap_err();
+    assert!(!other.is::<cli::SignedOut>(), "{other}");
 }
 
 #[test]

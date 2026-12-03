@@ -72,7 +72,7 @@ Want your own hub? See the [self-hosting guide](docs/self-hosting.md).
 | [Sessions and undo](docs/sessions.md) | Saving, resuming, `/undo` and `/rewind` |
 | [Keys and commands](docs/commands.md) | Every key and slash command |
 | [Diff viewer](docs/diff-viewer.md) | Reviewing changes and asking about code |
-| [Browser and web UI](docs/web.md) | `/browser`, `/web` and artifacts |
+| [Browser and web UI](docs/web.md) | `/browser`, `/web`, artifacts, and the desktop app (`tamale --local`) |
 | [Remote access](docs/remote-access.md) | Using tamale-hub, and what its encryption covers |
 | [The chef](docs/chef.md) | One agent that knows what all your sessions are doing |
 | [The factory](docs/factory.md) | A board of tickets, and devs that work them and ship on your go |

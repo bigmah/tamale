@@ -16,6 +16,7 @@ pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--c
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
        tamale web <id> | web new
+       tamale --local [<address>]
        tamale update
 
 chef              Talk to the tamale chef, which looks after all your sessions, on every
@@ -45,6 +46,10 @@ update            Install the latest release of tamale, if this one is older.
 -c, --continue    Go back to the most recent session in this directory, running or saved.
 -r, --resume      Pick a saved session to resume.
 --foreground      Run the session in this terminal's process, so it can't detach.
+--local           Open the desktop app: the web UI in a window of its own, your sessions in
+                  a list beside the one showing. From tamale's source it's built first, so
+                  `cargo run --release -- --local` is all it takes. An address /web printed
+                  opens that session.
 -p, --print       Run one prompt non-interactively and exit.
 -y, --yes         With -p, run tool calls that would otherwise need approval.
 -V, --version     Print tamale's version.
@@ -86,10 +91,15 @@ pub struct Cli {
     pub server: bool,
     /// Be a worker, on the job in this directory (see `worker`).
     pub worker: Option<PathBuf>,
+    /// Open the desktop app instead of a session (see `desktop`), with these arguments,
+    /// which are its own.
+    pub local: Option<Vec<String>>,
     pub additional_dirs: Vec<PathBuf>,
     pub config: Option<PathBuf>,
     pub print_prompt: Option<String>,
     pub resume: Option<Resume>,
+    /// Go on with this saved session: how a factory starts a dev again where it left off.
+    pub session: Option<String>,
     /// Be (or go back to) the tamale chef rather than a session in a project.
     pub chef: bool,
     /// `tamale chef off`: stop the chef, wherever it runs.
@@ -193,10 +203,13 @@ impl Cli {
                 }
                 "-y" | "--yes" => cli.yes = true,
                 "--foreground" => cli.foreground = true,
+                // Whatever follows is the app's.
+                "--local" => cli.local = Some(args.by_ref().collect()),
                 "--server" => cli.server = true,
                 "--worker" => {
                     cli.worker = Some(args.next().context("--worker needs a directory")?.into())
                 }
+                "--session" => cli.session = Some(args.next().context("--session needs an id")?),
                 "-c" | "--continue" => cli.resume = Some(Resume::Latest),
                 "-r" | "--resume" => cli.resume = Some(Resume::Pick),
                 "-p" | "--print" => {

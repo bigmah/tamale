@@ -417,12 +417,14 @@ impl Codex {
             return Ok(Outcome {
                 is_error: false,
                 text: String::new(),
+                signed_out: None,
             });
         }
         if let Some(error) = parser.error {
             return Ok(Outcome {
                 is_error: true,
                 text: error,
+                signed_out: None,
             });
         }
         Err(exit.unfinished(Self::NAME).await)
@@ -705,6 +707,7 @@ impl Parser {
                     .or(self.error.as_deref())
                     .unwrap_or_default()
                     .to_string(),
+                signed_out: None,
             })),
             "error" => {
                 self.error = event["message"].as_str().map(str::to_string);

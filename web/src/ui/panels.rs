@@ -504,7 +504,7 @@ fn GalleryView(url: String, title: String, file: String, current: bool) -> Eleme
         div { class: "art-doc",
             match source.read().clone() {
                 // Keyed by the artifact, so another one starts with its own state.
-                Some(source) => rsx! { OpenUi { key: "{url}", source, done: true, send: Some(send) } },
+                Some(source) => rsx! { OpenUi { key: "{url}", source, done: true, send: Some(send), media: Some(super::thread::media_loader(app)) } },
                 None => rsx! { div { class: "oui-empty", "Loading…" } },
             }
         }

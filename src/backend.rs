@@ -408,6 +408,26 @@ the claude-code backend)"
         }
     }
 
+    /// Reads a CLI login's sign-in again: it may have run out, or been made again in a
+    /// terminal or another session since. The other backends have nothing to read.
+    pub async fn refresh(&mut self) -> Result<()> {
+        match self {
+            Self::Api(_) | Self::Compat(_) | Self::Unset => Ok(()),
+            Self::ClaudeCode(cc) => cc.refresh().await,
+            Self::Codex(codex) => codex.refresh().await,
+            Self::Antigravity(antigravity) => antigravity.refresh().await,
+        }
+    }
+
+    /// When the sign-in runs out and has to be made again, in Unix seconds, if it does and
+    /// the CLI says when (Claude Code does).
+    pub fn sign_in_expires(&self) -> Option<u64> {
+        match self {
+            Self::ClaudeCode(cc) => cc.account.expires(),
+            _ => None,
+        }
+    }
+
     /// Whether requests can be made: the API backend checked its key at startup.
     pub fn signed_in(&self) -> bool {
         match self {

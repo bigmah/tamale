@@ -253,6 +253,16 @@
 .oui-flow.column .oui-flow-node:not(.t-neutral) .oui-flow-n { background: var(--c); color: var(--on-accent); }
 .oui-flow.column .oui-flow-node:not(.t-neutral) .oui-flow-label { color: var(--c); }
 .oui-img { display: block; max-width: 100%; height: auto; border-radius: var(--r); }
+/* A picture or a recording with its caption: a screenshot of the work, as wide as it is
+   or as the column, whichever is less. */
+.oui-media { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.oui-media .oui-img, .oui-media video { display: block; max-width: 100%; height: auto; border: 1px solid var(--border-soft); border-radius: var(--r); background: var(--bg-2); }
+.oui-media video { width: 100%; max-height: 70vh; }
+.oui-media figcaption { font-size: 12.5px; color: var(--fg-dim); }
+.oui-media-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 64px; padding: 12px 14px; border: 1px dashed var(--border); border-radius: var(--r); color: var(--fg-faint); font-size: 12.5px; }
+.oui-media-wait.error { color: var(--fg-dim); }
+.oui-media-name { font-family: var(--mono); color: var(--fg); overflow-wrap: anywhere; }
+.oui-media-wait .oui-btn { min-height: 28px; padding: 3px 10px; font-size: 12px; }
 
 /* A diagram (src/diagram.rs): boxes in rows of a fixed height, arrows drawn between them. */
 .oui-diagram { margin: 0; min-width: 0; }

@@ -95,7 +95,7 @@
   - The goal is saved with the session: `/resume` (and `tamale --continue`) brings it back
     paused. `/clear` drops it.
 - `/backend` opens a backend picker; `/backend api|claude-code|codex|antigravity|<provider>` (e.g. `deepseek`) switches directly, keeping the conversation
-- `/login` signs in to Claude Code, Codex or Antigravity (with their backends; see [Backends](backends.md))
+- `/login` signs in to Claude Code, Codex or Antigravity (with their backends; see [Backends](backends.md)). After a sign-in that ran out mid-turn, it asks again what that stopped (see [When a sign-in runs out](backends.md#when-a-sign-in-runs-out))
 - `/add-dir [path]` adds a directory to the agent's scope; without a path it opens a file tree
   browser to pick one, and `/add-dir list` lists the current scope
 - `/chef` goes to the tamale chef, which looks after all your sessions (see [The chef](chef.md)),

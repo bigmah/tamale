@@ -53,6 +53,8 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   Approvals appear above the prompt: answer with the buttons or `y`, `a` and `n`.
   The agent's questions do too, as a card: click options (or press `1`–`9`), type your own
   answer if none fit, and press **Next** / **Send answers** or `⏎`; `←`/`→` switch questions.
+  So does a card for a sign-in that ran out, which signs you in again and then asks what
+  it stopped (see [Backends](backends.md#when-a-sign-in-runs-out)).
   The top bar shows the permission mode (click to cycle), the model, context use and
   cost.
 - **Code.** The switch in the top bar puts the chat, the code or both on screen; the
@@ -107,6 +109,17 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   - *Calls that are nearly right are drawn as meant* (a callout's variant given last, a
     tab given an id it doesn't take), and what really can't be drawn is listed under the
     artifact once it has finished.
+  - <a id="pictures-and-recordings"></a>*Pictures and recordings.* `Image` and `Video`
+    show a file on the session's machine by its absolute path (a `.png`, `.jpg`, `.webp`
+    or `.gif`; an `.mp4`, `.mov` or `.webm`), in the project or the temporary directory
+    and at most 32 MB, or a picture at an `https` address. The page asks tamale for the
+    file over its socket, as it does for a video in the chat, so they show through a hub
+    too. The guide asks for them wherever a change can be seen: a screenshot of the page
+    after a UI change (before and after, side by side, when that's the point), a
+    recording of a flow working, taken this session with whatever the project already
+    drives its UI with and kept in a scratch directory from `mktemp -d`, not in the
+    project. A [dev's review](factory.md#reviewing) leads with them. An artifact opened
+    in a tab of its own has no session to ask, and names the file instead.
 
   The bar above it can **revise** it (puts `Revise the "<title>" artifact: ` in the
   prompt; the model answers with the whole updated document), download its document,
@@ -240,9 +253,14 @@ pullspace in it; see *Building the browser apps* in
 tamale. `cd web && cargo test` runs its own tests. A hub passes `/app_bg.wasm` through; a hub from before the page was WebAssembly
 doesn't, and needs updating.
 
-**The desktop app** is the same app, built for this machine instead of for the browser:
-`cd web && cargo run --release`, or `web/bundle-desktop.sh` for `TamaleWeb.app` (it needs
-only cargo). Nothing of the page is rewritten for it. The components, the session's state
+**The desktop app** is the same app, built for this machine instead of for the browser.
+`tamale --local` opens it (`tamale --local <address>` on a session `/web` printed). From
+tamale's repository that's `cargo run --release -- --local`, which builds the app first:
+a few minutes the first time, a moment after that. A tamale installed without its source
+runs the `tamale-web` beside it, on the search path, or `TamaleWeb.app` among your
+applications. Built by hand it's `cd web && cargo run --release`, or
+`web/bundle-desktop.sh` for `TamaleWeb.app` (it needs only cargo), which is what
+`--local` runs. Nothing of the page is rewritten for it. The components, the session's state
 and the connection are the code above, compiled natively and drawn in the system's webview
 by Dioxus' desktop renderer, so what you see is what the browser shows. What differs is
 the one module the app reaches its surroundings through, `web/src/host/`: `web.rs` is the
@@ -256,12 +274,38 @@ window's size and focus, where the panes are, how far the chat is from its end, 
 prompt's selection) and hands it the keys it answers anywhere while they can still be
 stopped. pullspace is compiled in the same way, from the same crate.
 
-Around the session is what a [hub's page](remote-access.md) puts around one: **the list of
-sessions**, in a pane on the left, beside the one showing. First come the sessions running
-in the background on this machine (`tamale ls --json`), each with what it was first asked
-(or its folder), where it is, and a dot for what it's doing: grey for idle with how long,
-violet while it works, amber when it needs an approval; a chef comes first, in amber. Click
-one to go to it, which asks it to serve the web UI's socket (`tamale web <id>`, below);
+<a id="the-session-list"></a>Around the session is what a [hub's page](remote-access.md)
+puts around one: **the list of sessions**, in a pane on the left, beside the one showing.
+It's in parts, each under a heading, the same on the hub's page and in the app:
+
+| Part | What's in it |
+| --- | --- |
+| *(no heading)* | A **chef**, which looks after the others: first, in amber. |
+| **Factory** | The [factory](factory.md), in teal, then its **devs** wherever they run. A dev is called by the ticket it has (its folder when it has none) and tagged `DEV`. With devs and no factory, the heading is **Devs**. |
+| **A machine's name** | That machine's other sessions: this machine's first in the app, marked *this machine*, then each of your other machines'. A [worker](tools.md#workers) is among them, tagged `WORKER`. |
+
+Each row has what the session was first asked (or its folder), a line under it, and a dot
+for what it's doing: grey for idle with how long, violet while it works, amber when it
+waits for you, hollow when its tamale is offline. The line says where it stands, then
+where it is:
+
+| The line | Means |
+| --- | --- |
+| `Needs approval` | A tool call waits to be allowed. |
+| `Your verdict · T-3` | A dev's work on that ticket is up for review: go or no go. |
+| `T-3 · working`, `T-3 · shipping`, `T-3 · failed` | Where a dev is with its ticket. |
+| `Free`, `Free · shipped T-3` | A dev with nothing in hand. |
+| `1 for your verdict · 2 working · 1 failed` | The factory's board. `2 to start` or `Nothing to do` when nothing is under way. |
+| `Needs sign-in` | Its backend's login ran out (see [Backends](backends.md#when-a-sign-in-runs-out)). |
+| `Working · dev/api` | It's in the middle of a turn. |
+| `dev/api · model` | Idle, in that folder, with what it runs. |
+
+A dev's or the factory's line ends with its machine's name when the list has more than
+one machine, since those rows aren't under it. A browser tab on the hub's page counts the
+rows that wait for you in its title.
+
+In the app, the sessions running in the background on this machine come from
+`tamale ls --json`. Click one to go to it, which asks it to serve the web UI's socket (`tamale web <id>`, below);
 `Alt+↑`/`Alt+↓` moves between them and `Alt+1`–`9` jumps. One session is on screen at a
 time, and leaving it ends everything the window was doing for it. The app starts on the one
 it showed last if that's still running, else on the one here that did something last. ✕ on
@@ -271,8 +315,8 @@ double-click resets it.
 
 **Sessions on your other machines** are in the list too, once `TAMALE_HUB_KEY` is set: the
 ones a [hub](remote-access.md) lists for that key, as its page and `/sessions` in a terminal
-show them. They follow this machine's, under each machine's name when there's more than
-one, with what each runs (its model) beside its folder, a hollow dot for one whose tamale
+show them. They follow this machine's, under each machine's name, with what each runs (its
+model) beside its folder, a hollow dot for one whose tamale
 is offline, and **not encrypted** on one that isn't. A session of this machine's that is on
 the hub as well is listed once and reached directly. Click one on another machine and its
 page opens here through the hub, end-to-end encrypted with the key, exactly as the hub's

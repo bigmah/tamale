@@ -198,7 +198,29 @@ fn factory_and_dev_are_kinds_of_session_that_still_take_the_flags() {
     let mut settings = Settings::default();
     cli.apply(&mut settings).unwrap();
     assert_eq!(settings.model.name, "claude-haiku-5-5");
+    // A factory starts one again in the conversation it had.
+    let cli = parse(&["dev", "--session", "abc123", "--server"]).unwrap();
+    assert_eq!((cli.dev, cli.session.as_deref()), (true, Some("abc123")));
+    assert!(parse(&["dev", "--session"]).is_err());
     // Only as the first word: after a flag it's that flag's value, or an error.
     assert!(parse(&["--foreground", "factory"]).is_err());
     assert!(HELP.contains("tamale factory") && HELP.contains("tamale dev"));
+}
+
+#[test]
+fn local_opens_the_desktop_app_with_what_follows_it() {
+    assert_eq!(parse(&["--local"]).unwrap().local, Some(Vec::new()));
+    // What follows is the app's, not tamale's: nothing of it is read here.
+    let cli = parse(&["--local", "http://127.0.0.1:53124/?t=abc", "--check"]).unwrap();
+    assert_eq!(
+        cli.local.as_deref(),
+        Some(
+            &[
+                "http://127.0.0.1:53124/?t=abc".to_string(),
+                "--check".to_string()
+            ][..]
+        )
+    );
+    assert!(parse(&[]).unwrap().local.is_none());
+    assert!(HELP.contains("cargo run --release -- --local"));
 }

@@ -158,6 +158,27 @@ async fn add_dir_lists_scope_and_accepts_spaces_and_quotes_during_a_turn() {
 /// keeps them from running at the same time.
 static SESSIONS_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// A sessions directory of its own for a test that saves one only in passing (sending a
+/// prompt does), so it lands neither among another test's nor among the user's: held until
+/// the test ends, then removed.
+struct OwnSessions {
+    dir: std::path::PathBuf,
+    _env: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn own_sessions() -> OwnSessions {
+    let env = SESSIONS_ENV.lock().await;
+    let dir = std::env::temp_dir().join(format!("tamale-sessions-test-{}", session::new_id()));
+    unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", &dir) };
+    OwnSessions { dir, _env: env }
+}
+
+impl Drop for OwnSessions {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 #[tokio::test]
 async fn sessions_are_saved_and_resumed() {
     let _env = SESSIONS_ENV.lock().await;
@@ -1349,6 +1370,7 @@ async fn backend_switches_keep_the_conversation_and_drop_the_old_thread() {
     let request = LoginRequest {
         login: login("me@home.dev", Some("/tmp/tamale-test-new")),
         adding: true,
+        auto: false,
     };
     app.on_login(request, Ok(()));
     assert!(
@@ -1361,6 +1383,7 @@ async fn backend_switches_keep_the_conversation_and_drop_the_old_thread() {
     let request = LoginRequest {
         login: login("me@side.dev", Some("/tmp/tamale-test-side")),
         adding: true,
+        auto: false,
     };
     app.on_login(request, Ok(()));
     assert_eq!(app.logins.len(), 3);
@@ -1892,6 +1915,14 @@ async fn goals_retry_errors_then_pause() {
     let root = std::env::temp_dir().join(format!("tamale-goal-test-{}", session::new_id()));
     unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", root.join("sessions")) };
     let mut app = goal_app();
+
+    // A turn refused for want of a sign-in isn't: trying again wouldn't help.
+    app.command("/goal ship it");
+    app.on_agent(app.turn, AgentEvent::SignedOut("Not logged in".into()));
+    app.on_agent(app.turn, AgentEvent::Done);
+    let goal = app.goal.as_ref().unwrap();
+    assert!(!goal.paused && goal.retry.is_none());
+    app.command("/goal clear");
 
     // A failed turn is retried later, or now with /goal resume.
     app.command("/goal ship it");
@@ -2628,6 +2659,9 @@ fn startup_mentions_only_sessions_there_are_to_go_back_to() {
         chef: false,
         dev: false,
         factory: false,
+        worker: false,
+        note: String::new(),
+        needs: false,
     };
     let note = |sessions: &[Status]| {
         background::open_sessions_note(sessions, std::path::Path::new("/project"))
@@ -2647,6 +2681,7 @@ fn startup_mentions_only_sessions_there_are_to_go_back_to() {
 
 #[tokio::test]
 async fn the_startup_note_stays_out_of_saves_but_rewinding_still_lines_up() {
+    let _sessions = own_sessions().await;
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
     let (mut app, _rx) = App::new_with_channel(
         client,
@@ -2686,6 +2721,9 @@ async fn sessions_picker_joins_stops_and_keeps_its_place() {
         chef: false,
         dev: false,
         factory: false,
+        worker: false,
+        note: String::new(),
+        needs: false,
     };
     let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
@@ -2804,6 +2842,9 @@ async fn sessions_tab_lists_both_kinds_and_drives_a_remote_one() {
         chef: false,
         dev: false,
         factory: false,
+        worker: false,
+        note: String::new(),
+        needs: false,
     }];
     app.on_app_event(AppEvent::HubSessions(Ok(vec![
         hub_session("aa", "this-box", "local one"),
@@ -3120,6 +3161,7 @@ async fn question_prompt_picks_toggles_types_and_submits() {
 
 #[tokio::test]
 async fn big_pastes_collapse_in_the_prompt_and_expand_when_sent() {
+    let _sessions = own_sessions().await;
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
     let (mut app, _rx) = App::new_with_channel(
         client,
@@ -3164,6 +3206,7 @@ async fn big_pastes_collapse_in_the_prompt_and_expand_when_sent() {
 
 #[tokio::test]
 async fn a_chef_shows_its_kitchen_beside_a_welcome() {
+    let _sessions = own_sessions().await;
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
     let (mut app, _rx) = App::new_with_channel(
         client,
@@ -3810,6 +3853,13 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
     assert!(app.web_view().status.dev);
     assert!(app.dev_view().is_some_and(|dev| dev.phase == "idle"));
     assert!(screen_lines(&mut app, 100, 20).join("\n").contains("dev"));
+    // What a list of sessions says of it: what it's called there, where it stands, and
+    // whether that's waiting for the user.
+    let listed = |app: &App| {
+        let status = app.web_view().status;
+        (status.listed_as, status.note, status.needs)
+    };
+    assert_eq!(listed(&app), (String::new(), "Free".into(), false));
 
     // A factory's ticket, while something else is going on: it's next, and the dev is on it.
     app.task = Some(tokio::spawn(std::future::pending()));
@@ -3824,6 +3874,10 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
         ("T-7", "working", 0)
     );
     assert_eq!(app.queued_messages(), ["# Ticket T-7: Rate limits"]);
+    assert_eq!(
+        listed(&app),
+        ("Rate limits".into(), "T-7 · working".into(), false)
+    );
     assert!(app.writes_for_web(), "a factory shows its review in a page");
     // It takes one at a time.
     app.take_ticket("T-8".into(), "Dark mode".into(), "# Ticket T-8".into());
@@ -3869,6 +3923,10 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
     app.on_agent(app.turn, AgentEvent::Done);
     let dev = app.dev_view().unwrap();
     assert_eq!(dev.review, "## Review\n\nA bucket.");
+    assert_eq!(
+        listed(&app),
+        ("Rate limits".into(), "Your verdict · T-7".into(), true)
+    );
     let screen = screen_lines(&mut app, 120, 30).join("\n");
     assert!(
         screen.contains("T-7") && screen.contains("up for review"),
@@ -3907,6 +3965,7 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
     );
     app.verdict(true, "");
     assert_eq!(app.dev_view().unwrap().phase, "shipping");
+    assert_eq!(listed(&app).1, "T-7 · shipping");
     assert_eq!(app.queued_messages(), [crate::dev::GO_PROMPT]);
     app.queued.lock().unwrap().clear();
     app.on_agent(
@@ -3929,11 +3988,125 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
         matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("Nothing is up for review"))
     );
     assert_eq!(app.dev_view().unwrap().phase, "shipped");
+    // Done with it, a list calls it by its folder again, free for the next.
+    assert_eq!(
+        listed(&app),
+        (String::new(), "Free · shipped T-7".into(), false)
+    );
     // Saved with the session, a ticket comes back where it was.
     let saved = app.saved_dev().unwrap();
     app.set_dev();
     app.restore_dev(Some(saved));
     assert_eq!(app.dev_view().unwrap().ticket, "T-7");
+}
+
+#[tokio::test]
+async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
+    use crate::dev::Note;
+    let _env = SESSIONS_ENV.lock().await;
+    let dir = std::env::temp_dir().join(format!("tamale-dev-clear-test-{}", session::new_id()));
+    unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", &dir) };
+    // The turns a ticket starts here go nowhere: nothing listens there.
+    let (mut app, _rx) = App::new_with_channel(
+        compat_backend("http://127.0.0.1:9/v1"),
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    // A turn that never ends by itself stands in for the model's.
+    let running = || Some(tokio::spawn(std::future::pending()));
+    // What a turn on `ticket` leaves behind: the ticket as asked, and something said.
+    let talk = |app: &mut App, ticket: &str| {
+        app.queued.lock().unwrap().clear();
+        app.entries.push(Entry::User(format!("# Ticket {ticket}")));
+        app.entries.push(Entry::Assistant("On it.".into()));
+        app.history = vec![Message::user(format!("# Ticket {ticket}"))];
+    };
+    let finish = |app: &mut App, shipped: bool, notes: &str| {
+        let notes = notes.to_string();
+        app.on_agent(app.turn, AgentEvent::Dev(Note::Finished { shipped, notes }));
+    };
+
+    app.task = running();
+    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into());
+    talk(&mut app, "T-1");
+    let first = app.session_id.clone();
+    finish(&mut app, true, "Merged into main.");
+    // While it's still saying how that went, the conversation is all there, and the next
+    // ticket waits rather than joining it.
+    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2".into());
+    assert_eq!(app.dev_view().unwrap().ticket, "T-1");
+    assert!(app.queued_messages().is_empty() && app.history.len() == 1);
+
+    // Its turn ends: the conversation is cleared, saved as the session it was, and what's
+    // left says how the ticket ended. Then the ticket that waited starts, in a new one.
+    app.on_agent(app.turn, AgentEvent::Done);
+    assert_ne!(app.session_id, first);
+    assert!(
+        matches!(app.entries.first(), Some(Entry::Info(t)) if t.contains("T-1 “Say hi” shipped: Merged into main. ") && t.contains("/resume"))
+    );
+    assert!(matches!(app.entries.get(1), Some(Entry::User(t)) if t == "# Ticket T-2"));
+    let dev = app.dev_view().unwrap();
+    assert_eq!(
+        (dev.ticket.as_str(), dev.phase.as_str()),
+        ("T-2", "working")
+    );
+    assert!(app.is_running());
+    app.finish_saves().await;
+    let saved = session::load(&first).unwrap();
+    assert_eq!(saved.history.len(), 1);
+    assert_eq!(saved.dev.unwrap().phase, "shipped");
+
+    // One that failed keeps its conversation, which says what went wrong, and is picked
+    // up in it when it's sent again.
+    app.interrupt();
+    talk(&mut app, "T-2");
+    let second = app.session_id.clone();
+    app.task = running();
+    finish(&mut app, false, "The tests don't pass");
+    app.on_agent(app.turn, AgentEvent::Done);
+    assert_eq!(app.session_id, second);
+    assert_eq!(app.dev_view().unwrap().phase, "failed");
+    app.task = running();
+    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2 again".into());
+    assert_eq!(app.session_id, second);
+    assert_eq!(app.queued_messages(), ["# Ticket T-2 again"]);
+    // Another ticket instead starts from a clear one, which keeps where the last one ended
+    // until the dev is on this one.
+    finish(&mut app, false, "Still failing");
+    app.on_agent(app.turn, AgentEvent::Done);
+    app.interrupt();
+    talk(&mut app, "T-2");
+    assert_eq!(app.session_id, second);
+    app.take_ticket("T-3".into(), "Wave".into(), "# Ticket T-3".into());
+    assert_ne!(app.session_id, second);
+    assert!(
+        matches!(app.entries.first(), Some(Entry::Info(t)) if t.contains("T-2 “Say bye” failed: Still failing. "))
+    );
+    assert_eq!(app.dev_view().unwrap().ticket, "T-3");
+
+    // A dev that was started again on a shipped ticket's conversation (`tamale dev -c`)
+    // clears it for the next ticket too.
+    app.interrupt();
+    talk(&mut app, "T-3");
+    app.task = running();
+    finish(&mut app, true, "Out");
+    let shipped = app.saved_dev().unwrap();
+    app.task = None;
+    app.set_dev();
+    app.restore_dev(Some(shipped));
+    let third = app.session_id.clone();
+    app.take_ticket("T-4".into(), "Nod".into(), "# Ticket T-4".into());
+    assert_ne!(app.session_id, third);
+    assert_eq!(app.dev_view().unwrap().ticket, "T-4");
+
+    // Typing /clear forgets the ticket with the conversation, as before.
+    app.interrupt();
+    app.command("/clear");
+    assert_eq!(app.dev_view().unwrap().phase, "idle");
+    app.finish_saves().await;
+    unsafe { std::env::remove_var("TAMALE_SESSIONS_DIR") };
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -3999,6 +4172,7 @@ async fn work_typed_into_a_dev_is_a_ticket_of_its_own() {
 
 #[tokio::test]
 async fn a_factory_shows_its_board_beside_a_welcome() {
+    let _sessions = own_sessions().await;
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
     let (mut app, _rx) = App::new_with_channel(
         client,
@@ -4145,4 +4319,223 @@ fn user_messages_get_a_full_width_background_band() {
         assert_eq!(banded, expected[skip..], "scroll {scroll}");
         assert!(rows.iter().any(|(t, b)| !b && t.contains("after")));
     }
+}
+
+/// A Claude Code login whose sign-in runs out at `expires` (Unix seconds). Its CLI isn't
+/// anywhere, so the turns it starts here come to nothing.
+fn login_until(expires: Option<u64>) -> Backend {
+    // The date of a day count, as `claude auth status` writes it.
+    let stamp = |at: u64| {
+        let (days, rest) = ((at / 86_400) as i64 + 719_468, at % 86_400);
+        let (era, of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+        let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+        let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * of_year + 2) / 153;
+        let day = of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 {
+            shifted + 3
+        } else {
+            shifted - 9
+        };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+            rest / 3600,
+            rest % 3600 / 60,
+            rest % 60
+        )
+    };
+    let mut cc = backend::ClaudeCode::signed_out("/nowhere/claude".into(), None);
+    cc.account = serde_json::from_value(serde_json::json!({
+        "loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max",
+        "email": "me@home.dev", "orgId": "org", "loginExpiresAt": expires.map(stamp),
+    }))
+    .unwrap();
+    Backend::ClaudeCode(cc)
+}
+
+#[tokio::test]
+async fn a_sign_in_that_ran_out_is_made_again_and_what_it_stopped_is_asked_again() {
+    use sign_in::Check;
+    let _env = SESSIONS_ENV.lock().await;
+    let dir = std::env::temp_dir().join(format!("tamale-sign-in-test-{}", session::new_id()));
+    unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", &dir) };
+    let now = session::now();
+    let (mut app, _rx) = App::new_with_channel(
+        login_until(Some(now - 60)),
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    let asked = |app: &App, text: &str| {
+        let shown = app
+            .entries
+            .iter()
+            .filter(|e| matches!(e, Entry::User(t) if t == text));
+        (shown.count(), app.history.len())
+    };
+    let refuse = |app: &mut App| {
+        let said = "Not logged in · Please run /login".to_string();
+        app.on_agent(app.turn, AgentEvent::SignedOut(said));
+        app.on_agent(app.turn, AgentEvent::Done);
+    };
+
+    // The turn is refused: it's said plainly, not in the CLI's words, and what was asked
+    // waits. Where there's a terminal the sign-in starts by itself.
+    app.send_user_prompt("ship it".into());
+    app.thread = Some("refused-session".into());
+    refuse(&mut app);
+    assert!(!app.is_running());
+    assert!(matches!(app.entries.last(), Some(Entry::Error(t))
+        if t == "Claude Code's sign-in has expired. Sign in again (/login), and this carries on from here."));
+    assert_eq!(
+        app.thread, None,
+        "the refused run's conversation isn't kept"
+    );
+    let view = app.sign_in_view().unwrap();
+    assert_eq!(view.text, "Claude Code's sign-in has expired.");
+    assert!(view.waiting && view.here && !view.running && view.error.is_none());
+    let request = app.take_login_request().unwrap();
+    assert!(request.auto);
+
+    // It didn't go through: that's kept for the page, and what was asked still waits.
+    app.on_login(
+        request,
+        Err(anyhow::anyhow!("Claude Code sign-in didn't complete")),
+    );
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("/login tries again")));
+    assert_eq!(
+        app.sign_in_view().unwrap().error.as_deref(),
+        Some("Claude Code sign-in didn't complete")
+    );
+
+    // `/login` does, and the turn is asked again: once in the conversation, not twice.
+    app.command("/login");
+    let mut request = app.take_login_request().unwrap();
+    assert!(!request.auto);
+    request.login = login_until(Some(now + 30 * 86_400));
+    app.on_login(request, Ok(()));
+    assert!(app.is_running() && app.sign_in_view().is_none());
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("Asking again")));
+    assert_eq!(asked(&app, "ship it"), (1, 1));
+
+    // A turn that got somewhere before it was refused carries on from there instead.
+    app.on_agent(
+        app.turn,
+        AgentEvent::History(vec![
+            Message::user("ship it"),
+            Message::assistant("Halfway."),
+        ]),
+    );
+    refuse(&mut app);
+    assert!(matches!(app.entries.last(), Some(Entry::Error(t))
+        if t.starts_with("Claude Code isn't signed in any more.")));
+    let request = app.take_login_request().unwrap();
+    app.on_login(request, Ok(()));
+    assert!(app.is_running());
+    assert!(
+        matches!(app.entries.last(), Some(Entry::User(t)) if t.contains("Carry on from where you stopped"))
+    );
+    assert_eq!(asked(&app, "ship it"), (1, 3));
+
+    // Nothing is asked again in a conversation that isn't what it was, or once something
+    // else has been asked since.
+    refuse(&mut app);
+    app.command("/clear");
+    let request = app.take_login_request().unwrap();
+    app.on_login(request, Ok(()));
+    assert!(!app.is_running() && app.history.is_empty());
+    app.send_user_prompt("one".into());
+    refuse(&mut app);
+    app.take_login_request();
+    app.send_user_prompt("two".into());
+    assert!(app.sign_in_view().is_none());
+    app.on_agent(app.turn, AgentEvent::Done);
+
+    // The user says it was made elsewhere: asked again if so, and told if not.
+    app.send_user_prompt("three".into());
+    refuse(&mut app);
+    app.take_login_request();
+    let mut out = login_until(None);
+    if let Backend::ClaudeCode(cc) = &mut out {
+        cc.account.logged_in = false;
+    }
+    app.on_sign_in_checked(Check::Asked, Ok(Box::new(out.clone())));
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Error(t)) if t == "Claude Code still isn't signed in.")
+    );
+    assert_eq!(
+        app.sign_in_view().unwrap().text,
+        "Claude Code needs you to sign in again."
+    );
+    app.on_sign_in_checked(
+        Check::Asked,
+        Ok(Box::new(login_until(Some(now + 86_400 * 30)))),
+    );
+    assert!(app.is_running());
+    app.on_agent(app.turn, AgentEvent::Done);
+
+    // A dev has nobody watching: it looks now and then, and goes on by itself once the
+    // sign-in has changed. One that reads as fine, and was refused all the same, isn't
+    // asked over and over.
+    app.set_dev();
+    app.send_user_prompt("# Ticket T-1".into());
+    refuse(&mut app);
+    app.take_login_request();
+    let same = app.backend.clone();
+    app.on_sign_in_checked(Check::Watch, Ok(Box::new(same)));
+    assert!(!app.is_running() && app.waits_for_sign_in());
+    app.on_sign_in_checked(Check::Watch, Ok(Box::new(out)));
+    assert!(!app.is_running());
+    app.on_sign_in_checked(
+        Check::Watch,
+        Ok(Box::new(login_until(Some(now + 86_400 * 31)))),
+    );
+    assert!(app.is_running() && !app.waits_for_sign_in());
+    app.on_agent(app.turn, AgentEvent::Done);
+
+    app.finish_saves().await;
+    unsafe { std::env::remove_var("TAMALE_SESSIONS_DIR") };
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_sign_in_about_to_run_out_is_said_once() {
+    let now = session::now();
+    let app_with = |expires: Option<u64>| {
+        let (app, _rx) = App::new_with_channel(
+            login_until(expires),
+            test_settings("test-model"),
+            Workspace::current().unwrap(),
+        );
+        app
+    };
+    let warned = |app: &App| {
+        let warnings = app
+            .entries
+            .iter()
+            .filter(|e| matches!(e, Entry::Info(t) if t.contains("runs out")));
+        warnings.count()
+    };
+    // Weeks away, or a sign-in that doesn't run out: nothing to say.
+    for expires in [Some(now + 20 * 86_400), None] {
+        let mut app = app_with(expires);
+        app.warn_of_expiry();
+        assert_eq!(warned(&app), 0);
+        assert!(app.sign_in_view().is_none());
+    }
+    let mut app = app_with(Some(now + 2 * 86_400 + 600));
+    app.warn_of_expiry();
+    app.warn_of_expiry();
+    assert_eq!(warned(&app), 1);
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t))
+        if t == "Claude Code's sign-in runs out in 2 days. /login makes it again; until then nothing changes."));
+    // Until it has, the page has nothing to offer.
+    assert!(app.sign_in_view().is_none());
+    // Made again elsewhere meanwhile: the next look finds that out, and says nothing.
+    let mut app = app_with(Some(now + 3600));
+    app.on_sign_in_checked(
+        sign_in::Check::Expiry,
+        Ok(Box::new(login_until(Some(now + 30 * 86_400)))),
+    );
+    assert_eq!(warned(&app), 0);
 }

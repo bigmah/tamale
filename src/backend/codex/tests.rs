@@ -95,7 +95,8 @@ fn reports_tool_errors_unannounced_calls_and_failed_turns() {
         parser.parse(&json!({"type": "turn.failed", "error": {}})),
         Some(Update::Done(Outcome {
             is_error: true,
-            text: "stream disconnected".into()
+            text: "stream disconnected".into(),
+            signed_out: None,
         }))
     );
 }
@@ -105,17 +106,15 @@ fn sign_in_errors_point_to_login() {
     let error = Outcome {
         is_error: true,
         text: "unexpected status 401 Unauthorized".into(),
+        signed_out: None,
     }
     .into_result::<Codex>()
     .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Run /login to sign in to Codex.")
-    );
+    assert!(error.is::<cli::SignedOut>(), "{error}");
     let error = Outcome {
         is_error: true,
         text: "Rate limited".into(),
+        signed_out: None,
     }
     .into_result::<Codex>()
     .unwrap_err();

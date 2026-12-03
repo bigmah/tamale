@@ -95,6 +95,10 @@ your own. You're in a git worktree of your own, on a branch made for this work.\
 the spec.\n\
 - Stay in this worktree: don't change files outside it, switch branches, push, or touch other \
 worktrees.\n\
+- Screenshots and recordings the spec asks for aren't part of the change: save them in a \
+scratch directory from `mktemp -d`, outside the worktree, so they aren't committed, and give \
+their absolute paths in your summary. Take them of the finished work, with what the project \
+already has; if nothing here can take them, say so rather than installing something.\n\
 - When you're done, commit all your work to the current branch (`git add -A`, then `git commit` \
 with a clear message; several commits are fine). Leave nothing uncommitted.\n\
 - Your last message is all the session that started you sees: a concise summary of what you \

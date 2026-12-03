@@ -377,8 +377,18 @@ pub const LIBRARY: &[Component] = &[
     c!(
         "Content",
         "Image",
-        [p("alt", "string"), p("src", "string")],
-        "An https image."
+        [
+            p("alt", "string"),
+            p("src", "string"),
+            o("caption", "string")
+        ],
+        "A picture: a screenshot of what was built, a before beside an after. src is the absolute path of a .png, .jpg, .webp or .gif file inside the project or the system's temporary directory, which tamale reads there and shows; or an https URL. alt says what's in it; caption is a line under it."
+    ),
+    c!(
+        "Content",
+        "Video",
+        [p("src", "string"), o("caption", "string")],
+        "A recording, played in place with its controls: the absolute path of an .mp4, .mov or .webm file (at most 32 MB) inside the project or the system's temporary directory."
     ),
     // ---------------------------------------------------------------- charts
     c!(
@@ -754,6 +764,9 @@ mod tests {
             assert!(r.contains(&format!("`{}(", c.name)), "{}", c.name);
         }
         assert!(r.contains("`CardHeader(title: string, subtitle?: string)`"));
+        // What shows a screenshot or a recording, by the file's path.
+        assert!(r.contains("`Image(alt: string, src: string, caption?: string)`"));
+        assert!(r.contains("`Video(src: string, caption?: string)`"));
     }
 
     #[test]

@@ -62,7 +62,17 @@ struct Ctx {
     talk: Memo<Vec<Exchange>>,
     /// Whether the page opens files: then a file's name is a link to it (see [`path_link`]).
     paths: bool,
+    /// How the page gets a file the artifact shows (none in a tab of its own).
+    media: Option<MediaLoad>,
 }
+
+/// Gets a picture or a recording an artifact shows from where the session runs: the file's
+/// path there in, a URL to draw it from and its type out, or why it can't be shown.
+pub type MediaLoad = Callback<String, MediaLoading>;
+
+/// A file on its way (see [`MediaLoad`]).
+pub type MediaLoading =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(String, String), String>>>>;
 
 /// The form a part is in, for the buttons that send its values.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -79,7 +89,9 @@ struct Tried(Signal<bool>);
 /// An artifact. `send` is how its actions talk to the agent; `talk`, for a lesson, is what
 /// the reader sent from it and the replies (see `openui::lesson`). With `paths`, the files
 /// it names are marked as links (`.pathlink`, with the path in `data-path`) for the page to
-/// open: tamale's web UI shows them in its code view.
+/// open: tamale's web UI shows them in its code view. `media` gets the screenshots and
+/// recordings it shows, which are files where the session runs; without it they're named
+/// rather than shown.
 #[component]
 pub fn OpenUi(
     source: String,
@@ -87,6 +99,7 @@ pub fn OpenUi(
     send: Option<Callback<String>>,
     #[props(default)] talk: Vec<Exchange>,
     #[props(default)] paths: bool,
+    #[props(default)] media: Option<MediaLoad>,
 ) -> Element {
     let program = use_memo(use_reactive!(|source| openui::parse(&source)));
     let title = use_memo(use_reactive!(
@@ -106,6 +119,7 @@ pub fn OpenUi(
         title,
         talk,
         paths,
+        media,
     });
     let program = program.read();
     let st = state.read();
@@ -505,15 +519,12 @@ fn view_node(n: &Node, cx: &Cx) -> Element {
             },
             cx,
         ),
-        "Image" => {
-            let src = n.str("src");
-            let ok = src.starts_with("https://") || src.starts_with("data:image/");
-            rsx! {
-                if ok {
-                    img { class: "oui-img", src: "{src}", alt: "{n.str(\"alt\")}", loading: "lazy", referrerpolicy: "no-referrer" }
-                }
-            }
-        }
+        "Image" => rsx! {
+            Media { src: n.str("src"), alt: n.str("alt"), caption: n.opt("caption"), video: false }
+        },
+        "Video" => rsx! {
+            Media { src: n.str("src"), alt: String::new(), caption: n.opt("caption"), video: true }
+        },
         // ------------------------------------------------------------ charts
         "BarChart" => rsx! { charts::BarChart { node } },
         "HorizontalBarChart" => rsx! { charts::HBarChart { node } },
@@ -579,6 +590,95 @@ fn content(v: &Value, cx: &Cx) -> Element {
 }
 
 /// Text with inline markdown.
+/// Where a picture or a recording comes from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    /// The web, or the document itself: drawn from where it is.
+    Url,
+    /// A file where the session runs, which the page has to get.
+    File,
+    /// Nothing that can be shown.
+    Nowhere,
+}
+
+fn media_source(src: &str, video: bool) -> Source {
+    let src = src.trim();
+    if src.starts_with("https://") || (!video && src.starts_with("data:image/")) {
+        Source::Url
+    } else if src.is_empty() || src.contains("://") || src.starts_with("data:") {
+        Source::Nowhere
+    } else {
+        Source::File
+    }
+}
+
+/// A picture (`Image`) or a recording (`Video`), with its caption. One that's a file where
+/// the session runs (a screenshot of the work, say) is asked of the page, which reads it
+/// there. A page that can't, as an artifact in a tab of its own, names it instead.
+#[component]
+fn Media(src: String, alt: String, caption: Option<String>, video: bool) -> Element {
+    let ctx = use_context::<Ctx>();
+    let from = media_source(&src, video);
+    let mut tries = use_signal(|| 0u32);
+    let got = use_resource(use_reactive!(|src| async move {
+        let _ = tries();
+        match ctx.media {
+            Some(load) if media_source(&src, video) == Source::File => {
+                Some(load.call(src.trim().to_string()).await)
+            }
+            _ => None,
+        }
+    }));
+    let name = src
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let shown = match (from, got.read().clone()) {
+        (Source::Nowhere, _) => return rsx! {},
+        (Source::Url, _) => {
+            let kind = if video { "video/" } else { "image/" };
+            Some(Ok((src.trim().to_string(), kind.to_string())))
+        }
+        (Source::File, None) => None,
+        (Source::File, Some(Some(loaded))) => Some(loaded),
+        (Source::File, Some(None)) => Some(Err(
+            "It's a file on the machine the session runs on: tamale's page shows it.".to_string(),
+        )),
+    };
+    let label = match (&caption, alt.is_empty()) {
+        (_, false) => alt.clone(),
+        (Some(caption), true) => caption.clone(),
+        (None, true) => name.clone(),
+    };
+    rsx! {
+        figure { class: if video { "oui-media video" } else { "oui-media" },
+            match shown {
+                None => rsx! { div { class: "oui-media-wait", "Loading {name}…" } },
+                Some(Ok((url, mime))) if mime.starts_with("video/") => rsx! {
+                    video { src: "{url}", controls: true, playsinline: true, preload: "auto", "aria-label": "{label}" }
+                },
+                Some(Ok((url, _))) => rsx! {
+                    img { class: "oui-img", src: "{url}", alt: "{label}", loading: "lazy", referrerpolicy: "no-referrer" }
+                },
+                Some(Err(why)) => rsx! {
+                    div { class: "oui-media-wait error",
+                        span { class: "oui-media-name", "{name}" }
+                        span { "{why}" }
+                        if ctx.media.is_some() {
+                            button { class: "oui-btn v-secondary", onclick: move |_| tries += 1, "Try again" }
+                        }
+                    }
+                },
+            }
+            if let Some(caption) = caption {
+                figcaption { {rich(&caption)} }
+            }
+        }
+    }
+}
+
 fn rich(s: &str) -> Element {
     let spans = t::inline(s);
     let paths = links();
@@ -1260,5 +1360,38 @@ fn Control(node: Node) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_drawn_from_the_web_or_asked_of_the_page_as_a_file() {
+        assert_eq!(
+            media_source("https://example.com/a.png", false),
+            Source::Url
+        );
+        assert_eq!(
+            media_source("data:image/png;base64,AAAA", false),
+            Source::Url
+        );
+        assert_eq!(media_source(" /tmp/x/after.png ", false), Source::File);
+        assert_eq!(media_source("shots/after.png", false), Source::File);
+        assert_eq!(media_source("/tmp/x/demo.webm", true), Source::File);
+        // A recording isn't written into the document, and nothing comes over plain http
+        // or from a page's own schemes.
+        assert_eq!(
+            media_source("data:image/png;base64,AAAA", true),
+            Source::Nowhere
+        );
+        assert_eq!(
+            media_source("http://example.com/a.png", false),
+            Source::Nowhere
+        );
+        assert_eq!(media_source("javascript://x", false), Source::Nowhere);
+        assert_eq!(media_source("data:text/html,x", false), Source::Nowhere);
+        assert_eq!(media_source("  ", false), Source::Nowhere);
     }
 }

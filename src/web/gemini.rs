@@ -175,19 +175,52 @@ fn video_type(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// A picture's or a video's MIME type, by its extension.
+fn media_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return video_type(path),
+    })
+}
+
 /// The `video` message for `path`: the file's bytes, in base64, if it's a video inside one
 /// of `allowed` (the workspace and the temporary directory, where a scratch render goes).
 /// A relative path is taken from the first of them.
 pub fn video(allowed: &[PathBuf], path: &str) -> Value {
-    let error = |text: String| json!({ "t": "video", "path": path, "error": text });
+    file(allowed, path, "video")
+}
+
+/// The `media` message for `path`, which an artifact shows (its `Image`s and `Video`s): as
+/// [`video`], for a screenshot too.
+pub fn media(allowed: &[PathBuf], path: &str) -> Value {
+    file(allowed, path, "media")
+}
+
+/// The message `kind` (`video` or `media`) for the file at `path`.
+fn file(allowed: &[PathBuf], path: &str, kind: &str) -> Value {
+    let error = |text: String| json!({ "t": kind, "path": path, "error": text });
     let given = PathBuf::from(path.trim());
     let full = match (given.is_absolute(), allowed.first()) {
         (true, _) => given,
         (false, Some(base)) => base.join(given),
         (false, None) => return error("This session has no working directory.".into()),
     };
-    let Some(mime) = video_type(&full) else {
-        return error("Only .mp4, .m4v, .mov, .webm and .gif files play here.".into());
+    let pictures = kind == "media";
+    let mime = if pictures {
+        media_type(&full)
+    } else {
+        video_type(&full)
+    };
+    let Some(mime) = mime else {
+        return error(if pictures {
+            "Only .png, .jpg, .webp and .gif pictures and .mp4, .mov and .webm videos show here."
+                .into()
+        } else {
+            "Only .mp4, .m4v, .mov, .webm and .gif files play here.".into()
+        });
     };
     // Resolved, so neither `..` nor a symlink leads out of the allowed directories.
     let Ok(real) = full.canonicalize() else {
@@ -198,13 +231,18 @@ pub fn video(allowed: &[PathBuf], path: &str) -> Value {
         .filter_map(|dir| dir.canonicalize().ok())
         .any(|dir| real.starts_with(dir));
     if !inside {
-        return error("Only videos in the project or the temporary directory play here.".into());
+        return error(if pictures {
+            "Only files in the project or the temporary directory show here.".into()
+        } else {
+            "Only videos in the project or the temporary directory play here.".into()
+        });
     }
     match std::fs::metadata(&real) {
         Ok(meta) if !meta.is_file() => return error(format!("{} isn't a file.", real.display())),
         Ok(meta) if meta.len() > MAX_VIDEO => {
             return error(format!(
-                "The video is {} MB; at most {} MB play here. Render it smaller (`-ql` or `-qm`).",
+                "The file is {} MB; at most {} MB show here. Make it smaller: a shorter or \
+                 lower-resolution recording (`-ql` or `-qm` with Manim).",
                 meta.len() >> 20,
                 MAX_VIDEO >> 20
             ));
@@ -214,7 +252,7 @@ pub fn video(allowed: &[PathBuf], path: &str) -> Value {
     }
     match std::fs::read(&real) {
         Ok(bytes) => json!({
-            "t": "video",
+            "t": kind,
             "path": path,
             "mime": mime,
             "size": bytes.len(),
@@ -341,6 +379,19 @@ mod tests {
             std::os::unix::fs::symlink(outside.join("other.mp4"), root.join("link.mp4")).unwrap();
             assert!(video(&allowed, "link.mp4")["error"].is_string());
         }
+        // What an artifact shows is a screenshot as well, from the same places; a reply's
+        // video block plays only videos.
+        std::fs::write(root.join("media/before.PNG"), b"not really a picture").unwrap();
+        let shot = media(&allowed, "media/before.PNG");
+        assert_eq!(
+            (&shot["t"], &shot["mime"]),
+            (&json!("media"), &json!("image/png")),
+            "{shot}"
+        );
+        assert_eq!(media(&allowed, "media/scene.mp4")["mime"], "video/mp4");
+        assert!(video(&allowed, "media/before.PNG")["error"].is_string());
+        assert!(media(&allowed, "notes.txt")["error"].is_string());
+        assert!(media(&allowed, outside.join("other.mp4").to_str().unwrap())["error"].is_string());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(outside);
     }

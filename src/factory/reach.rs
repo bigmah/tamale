@@ -4,14 +4,15 @@
 //! A dev on this machine is reached directly, over the socket its own page uses (see
 //! [`Connection::local`]), which needs no hub. One on another machine is reached through
 //! the hub, sealed end to end, as the chef reaches sessions. A dev that's started again is
-//! another session: one here is found again by its conversation, which it kept.
+//! another session: one here is found again by its conversation, if it kept that, or else
+//! by the directory it's in.
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use super::{Found, Heard, Line, Shop};
+use super::{Board, DevEntry, Found, Heard, Line, Shop};
 use crate::background;
 use crate::remote::{self, Connection, Event, Incoming};
 
@@ -21,6 +22,22 @@ const RETRY: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(8);
 /// How long the hub gets to list its sessions.
 const HUB_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Why a dev can't be reached for now.
+struct Away {
+    why: String,
+    /// It's this machine's, and isn't running: the factory can start it again.
+    stopped: bool,
+}
+
+impl From<String> for Away {
+    fn from(why: String) -> Self {
+        Away {
+            why,
+            stopped: false,
+        }
+    }
+}
 
 /// Where a dev can be reached.
 enum Target {
@@ -70,8 +87,8 @@ async fn watching(shop: Weak<Shop>, id: String) {
                 Ok(Some(target)) => target,
                 // Off the board.
                 Ok(None) => return,
-                Err(why) => {
-                    shop.offline(&id, why);
+                Err(away) => {
+                    shop.offline(&id, away);
                     drop(shop);
                     tokio::time::sleep(RETRY).await;
                     continue;
@@ -98,7 +115,7 @@ async fn watching(shop: Weak<Shop>, id: String) {
                     state.live.entry(id.clone()).or_default().here = here;
                 }
                 Err(why) => {
-                    shop.offline(&id, why);
+                    shop.offline(&id, why.into());
                     drop(shop);
                     tokio::time::sleep(RETRY).await;
                     continue;
@@ -122,67 +139,84 @@ async fn watching(shop: Weak<Shop>, id: String) {
     }
 }
 
-/// Where dev `id` is now. `Ok(None)` once it's off the board, and `Err` says why it can't be
-/// reached for now.
-fn find(shop: &Arc<Shop>, id: &str) -> Result<Option<Target>, String> {
-    let Some(entry) = shop
-        .state
-        .lock()
-        .unwrap()
-        .board
-        .devs
-        .iter()
-        .find(|d| d.id == id)
-        .cloned()
-    else {
-        return Ok(None);
+/// The session of `entry` among this machine's (`sessions`), if it's running here: the one
+/// the board has for it; or, if it was started again, the one with its conversation
+/// (`tamale dev -c` keeps it); or failing that a dev in its directory that isn't another of
+/// the board's, since a dev that cleared its conversation comes back with a new one.
+fn here<'a>(
+    board: &Board,
+    entry: &DevEntry,
+    sessions: &'a [background::Status],
+) -> Option<&'a background::Status> {
+    let own = crate::web::sid();
+    let devs = || sessions.iter().filter(|s| s.dev && s.sid != own);
+    let anothers = |s: &background::Status| {
+        let mut others = board.devs.iter().filter(|d| d.id != entry.id);
+        others.any(|d| !d.sid.is_empty() && d.sid == s.sid)
     };
-    let here = background::list();
-    if let Some(session) = here
+    sessions
         .iter()
         .find(|s| !entry.sid.is_empty() && s.sid == entry.sid)
-    {
-        // Which conversation it is, once its listing says: what finds it again if it's
-        // started again.
-        if entry.session_id.is_empty() && !session.session_id.is_empty() {
-            let mut state = shop.state.lock().unwrap();
+        .or_else(|| {
+            devs().find(|s| !entry.session_id.is_empty() && s.session_id == entry.session_id)
+        })
+        .or_else(|| {
+            let this_machine = entry.host == crate::web::hostname();
+            devs().find(|s| this_machine && super::tilde(&s.cwd) == entry.cwd && !anothers(s))
+        })
+}
+
+/// Whether the dev of `entry` is running on this machine.
+pub(super) fn running(shop: &Shop, entry: &DevEntry) -> bool {
+    let sessions = background::list();
+    let state = shop.state.lock().unwrap();
+    here(&state.board, entry, &sessions).is_some()
+}
+
+/// Where dev `id` is now. `Ok(None)` once it's off the board, and `Err` says why it can't be
+/// reached for now.
+fn find(shop: &Arc<Shop>, id: &str) -> Result<Option<Target>, Away> {
+    let sessions = background::list();
+    let mut state = shop.state.lock().unwrap();
+    let Some(entry) = state.board.devs.iter().find(|d| d.id == id).cloned() else {
+        return Ok(None);
+    };
+    if let Some(session) = here(&state.board, &entry, &sessions) {
+        // Which session it is now, and which conversation: what finds it the next time.
+        let moved = entry.sid != session.sid
+            || (!session.session_id.is_empty() && entry.session_id != session.session_id);
+        if moved {
             if let Some(entry) = state.board.devs.iter_mut().find(|d| d.id == id) {
-                entry.session_id = session.session_id.clone();
+                entry.sid = session.sid.clone();
+                if !session.session_id.is_empty() {
+                    entry.session_id = session.session_id.clone();
+                }
             }
+            state.available.retain(|found| found.sid != session.sid);
             shop.commit(&state);
         }
-        return Ok(Some(Target::Here(session.id)));
-    }
-    // Started again (`tamale dev -c`): the same conversation in another session.
-    let again = here
-        .iter()
-        .find(|s| s.dev && !entry.session_id.is_empty() && s.session_id == entry.session_id);
-    if let Some(session) = again {
-        let mut state = shop.state.lock().unwrap();
-        if let Some(entry) = state.board.devs.iter_mut().find(|d| d.id == id) {
-            entry.sid = session.sid.clone();
-        }
-        shop.commit(&state);
         return Ok(Some(Target::Here(session.id)));
     }
     // Not among this machine's background sessions. One the hub lists is reached there,
     // whatever its machine is called: another machine may share this one's name, and a dev
     // kept to its terminal here (`--foreground`) is only on the hub.
     let this_machine = entry.host == crate::web::hostname();
-    let on_hub = shop.state.lock().unwrap().on_hub.contains(&entry.sid);
+    let on_hub = state.on_hub.contains(&entry.sid);
+    drop(state);
     if this_machine && !on_hub {
-        return Err(format!(
-            "It isn't running. `tamale dev -c` in {} starts it again.",
-            entry.cwd
-        ));
+        return Err(Away {
+            why: "It isn't running. Start gets it going again, where it was.".into(),
+            stopped: true,
+        });
     }
     match shop.hub.key_bytes() {
         Ok(_) if !entry.sid.is_empty() => Ok(Some(Target::Hub(entry.sid))),
-        Ok(_) => Err("Its session isn't known.".into()),
+        Ok(_) => Err("Its session isn't known.".to_string().into()),
         Err(problem) => Err(format!(
             "It runs on {}, which is reached through the hub: {problem}",
             entry.host
-        )),
+        )
+        .into()),
     }
 }
 
@@ -242,6 +276,20 @@ async fn look(shop: &Arc<Shop>) {
         }
     }
     let mut state = shop.state.lock().unwrap();
+    // A dev's conversation changes when it clears it, as it does once a ticket has shipped:
+    // the board keeps up, so the dev is found by it if it's started again.
+    let mut moved = false;
+    for f in found.iter().filter(|f| f.here && !f.session_id.is_empty()) {
+        if let Some(entry) = state.board.devs.iter_mut().find(|d| d.sid == f.sid)
+            && entry.session_id != f.session_id
+        {
+            entry.session_id = f.session_id.clone();
+            moved = true;
+        }
+    }
+    if moved {
+        shop.commit(&state);
+    }
     let on_board =
         |f: &Found| {
             state.board.devs.iter().any(|d| {
@@ -260,12 +308,16 @@ async fn look(shop: &Arc<Shop>) {
 
 impl Shop {
     /// Dev `id` can't be reached for now, and why.
-    fn offline(&self, id: &str, why: String) {
+    fn offline(&self, id: &str, away: Away) {
         let mut state = self.state.lock().unwrap();
         let live = state.live.entry(id.to_string()).or_default();
-        if live.online || live.problem.as_deref() != Some(why.as_str()) {
+        if live.online
+            || live.stopped != away.stopped
+            || live.problem.as_deref() != Some(away.why.as_str())
+        {
             live.online = false;
-            live.problem = Some(why);
+            live.stopped = away.stopped;
+            live.problem = Some(away.why);
             drop(state);
             self.changed();
         }
@@ -284,5 +336,72 @@ fn heard(event: Event) -> Heard {
         Event::Message(Incoming::Asking(asking)) => Heard::Asking(asking),
         Event::Message(Incoming::Dev(dev)) => Heard::Dev(dev),
         Event::Message(Incoming::Answer { id, text, error }) => Heard::Answer { id, text, error },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: u32, sid: &str, conversation: &str, cwd: &str) -> background::Status {
+        background::Status {
+            id,
+            cwd: cwd.into(),
+            session_id: conversation.into(),
+            title: String::new(),
+            state: background::State::Idle,
+            attached: false,
+            since: 0,
+            sid: sid.into(),
+            chef: false,
+            dev: true,
+            factory: false,
+            worker: false,
+            note: String::new(),
+            needs: false,
+        }
+    }
+
+    #[test]
+    fn a_dev_is_found_again_by_its_session_its_conversation_or_its_directory() {
+        let mut board = Board::default();
+        let host = crate::web::hostname();
+        let mut add = |sid: &str, conversation: &str, cwd: &str| {
+            board
+                .add_dev(DevEntry {
+                    sid: sid.into(),
+                    session_id: conversation.into(),
+                    host: host.clone(),
+                    cwd: cwd.into(),
+                    ..DevEntry::default()
+                })
+                .clone()
+        };
+        let api = add("aaaa", "c1", "/srv/api");
+        let web = add("bbbb", "c2", "/srv/web");
+        let found = |entry: &DevEntry, sessions: &[background::Status]| {
+            here(&board, entry, sessions).map(|s| s.id)
+        };
+        // As the board has it.
+        let running = [session(1, "aaaa", "c9", "/srv/api")];
+        assert_eq!(found(&api, &running), Some(1));
+        assert_eq!(found(&web, &running), None);
+        // Started again with its conversation, wherever that was.
+        let again = [session(2, "cccc", "c1", "/elsewhere")];
+        assert_eq!(found(&api, &again), Some(2));
+        // Started again after it cleared its conversation: the dev in its directory, unless
+        // that's another of the board's, or isn't a dev at all.
+        let fresh = [session(3, "dddd", "c7", "/srv/api")];
+        assert_eq!(found(&api, &fresh), Some(3));
+        assert_eq!(found(&web, &fresh), None);
+        let taken = [session(4, "bbbb", "c2", "/srv/api")];
+        assert_eq!(found(&api, &taken), None);
+        let mut plain = session(5, "eeee", "c8", "/srv/api");
+        plain.dev = false;
+        assert_eq!(found(&api, &[plain]), None);
+        // One on another machine isn't looked for among this machine's.
+        let mut away = api.clone();
+        away.host = "another-machine".into();
+        assert_eq!(found(&away, &fresh), None);
     }
 }

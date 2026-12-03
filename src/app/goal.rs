@@ -498,6 +498,11 @@ Put the details in a file and point the goal at it.",
         {
             return;
         }
+        // Trying again wouldn't help a sign-in that ran out: the goal goes on when the turn
+        // is asked again, once someone has signed in.
+        if self.waits_for_sign_in() {
+            return;
+        }
         let start = self
             .checkpoints
             .last()

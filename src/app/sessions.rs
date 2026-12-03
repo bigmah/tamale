@@ -194,6 +194,7 @@ impl App {
             }
         };
         self.save_session();
+        self.forget_sent();
         self.turn += 1;
         self.history = saved.history;
         self.thread = None;

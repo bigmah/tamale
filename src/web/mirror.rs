@@ -108,20 +108,26 @@ impl Mirror {
             }
             self.factory_given = given;
         }
+        let listed_as = &view.status.listed_as;
         self.hub_status = relay::HubStatus {
             busy: view.status.running || view.status.compacting,
             approval: view.approval.is_some() || view.question.is_some(),
-            title: view
-                .entries
-                .iter()
-                .find_map(|e| match e {
-                    Entry::User(text) => {
-                        Some(text.lines().next().unwrap_or("").chars().take(80).collect())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_default(),
+            title: match listed_as.is_empty() {
+                false => listed_as.clone(),
+                true => view
+                    .entries
+                    .iter()
+                    .find_map(|e| match e {
+                        Entry::User(text) => {
+                            Some(text.lines().next().unwrap_or("").chars().take(80).collect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+            },
             model: view.status.model.clone(),
+            note: view.status.note.clone(),
+            needs: view.status.needs,
         };
         out
     }

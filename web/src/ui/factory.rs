@@ -33,6 +33,11 @@ fn dev_doing(dev: &FactoryDev) -> String {
         ("offline", _, _) => "can't be reached".into(),
         ("approval", "", _) => "needs you".into(),
         ("approval", ticket, _) => format!("needs you · {ticket}"),
+        ("signin", "", _) => "needs sign-in".into(),
+        ("signin", ticket, "shipped" | "failed" | "idle") => {
+            format!("needs sign-in · last {ticket}")
+        }
+        ("signin", ticket, _) => format!("needs sign-in · {ticket}"),
         (_, "", "" | "idle" | "shipped" | "failed") => "free".into(),
         (_, "", phase) => format!("its own work · {phase}"),
         (_, ticket, "shipped" | "failed" | "idle") => format!("free · last {ticket}"),
@@ -227,6 +232,11 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
     let needs = dev
         .as_ref()
         .is_some_and(|d| d.state == "approval" && d.ticket == ticket.id && status != "review");
+    let signed_out = dev.as_ref().is_some_and(|d| {
+        d.state == "signin"
+            && d.ticket == ticket.id
+            && matches!(status.as_str(), "working" | "shipping")
+    });
     let unreachable = dev.as_ref().is_some_and(|d| {
         d.state == "offline"
             && matches!(status.as_str(), "ready" | "working" | "shipping" | "review")
@@ -237,6 +247,29 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
         ticket.note.clone()
     };
     let starting = app.board_busy(&format!("start {id}"));
+    // With no dev, Start finds it one: the dev in the repository it's for, or a new one
+    // started there.
+    let repo = ticket
+        .repos
+        .iter()
+        .map(|repo| repo.trim())
+        .find(|repo| !repo.is_empty())
+        .map(str::to_string);
+    let no_one = ticket.dev.is_empty() && repo.is_none();
+    let (nobody, start_hint) = match (&repo, ticket.dev.is_empty()) {
+        (_, false) => (
+            "No dev yet".to_string(),
+            "Send it to its dev, which starts on it".to_string(),
+        ),
+        (Some(repo), true) => (
+            format!("A dev in {repo}"),
+            format!("Give it to the dev in {repo}, starting one there if there's none"),
+        ),
+        (None, true) => (
+            "No dev yet".to_string(),
+            "Give it to a dev first, or say which repository it's for".to_string(),
+        ),
+    };
     let op = {
         let id = id.clone();
         move |op: &'static str| {
@@ -283,6 +316,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
             if !note.is_empty() { div { class: "tk-note", "{note}" } }
             if !step.is_empty() { div { class: "tk-step", span { class: "tk-spin" } span { "{step}" } } }
             if needs { div { class: "tk-warn", "Its dev is waiting on you: an approval or a question, in the dev's session." } }
+            if signed_out { div { class: "tk-warn", "Its dev's sign-in ran out. Sign in again on its machine (its session offers to), and it goes on from where it stopped." } }
             if unreachable { div { class: "tk-warn", "Its dev can't be reached right now." } }
             div { class: "tk-foot",
                 match status.as_str() {
@@ -293,7 +327,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                             "aria-label": "Assign to a dev",
                             onclick: move |ev| ev.stop_propagation(),
                             onchange: move |ev| app.board_op(json!({ "op": "assign", "ticket": assign_id.clone(), "dev": ev.value() }), false),
-                            option { value: "", selected: ticket.dev.is_empty(), "No dev yet" }
+                            option { value: "", selected: ticket.dev.is_empty(), "{nobody}" }
                             for d in factory.devs.iter() {
                                 option { value: "{d.id}", selected: d.id == ticket.dev, "{d.name} ({d.id})" }
                             }
@@ -301,8 +335,8 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn primary sm",
-                            disabled: ticket.dev.is_empty() || starting,
-                            title: if ticket.dev.is_empty() { "Give it to a dev first" } else { "Send it to its dev, which starts on it" },
+                            disabled: no_one || starting,
+                            title: "{start_hint}",
                             onclick: op("start"),
                             {icon(I::Play)}
                             span { if starting { "Starting…" } else { "Start" } }
@@ -322,7 +356,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                         if let Some(d) = &dev { span { class: "tk-dev st-{d.state}", span { class: "tk-dot" } "{d.name}" } }
                         span { class: "spacer" }
                         button { class: "btn sm", onclick: mv("backlog"), span { "To backlog" } }
-                        button { class: "btn primary sm", disabled: ticket.dev.is_empty(), onclick: op("start"), {icon(I::Reload)} span { "Start again" } }
+                        button { class: "btn primary sm", disabled: no_one || starting, title: "{start_hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
                     },
                     "working" | "shipping" => rsx! {
                         if let Some(d) = &dev { span { class: "tk-dev st-{d.state}", span { class: "tk-dot" } "{d.name}" } }
@@ -831,7 +865,7 @@ pub fn DevsDialog() -> Element {
                 div { class: "dv-body",
                     p { class: "dv-lede", "A dev is a tamale session in a repository. It takes one ticket at a time: a worker makes the change in a worktree, the dev reads it and puts it up for your verdict, and ships it on a go." }
                     if factory.devs.is_empty() {
-                        div { class: "dv-none", "No devs on the board yet." }
+                        div { class: "dv-none", "No devs on the board yet. Starting a ticket that says which repository it's for starts one there." }
                     }
                     for dev in factory.devs.iter() {
                         DevRow { key: "{dev.id}", dev: dev.clone() }
@@ -881,9 +915,11 @@ pub fn DevsDialog() -> Element {
 fn DevRow(dev: FactoryDev) -> Element {
     let app = use_context::<App>();
     let id = dev.id.clone();
+    let again = dev.id.clone();
     let doing = dev_doing(&dev);
+    let starting = app.board_busy(&format!("start_dev {}", dev.id));
     rsx! {
-        div { class: "dv-row st-{dev.state}",
+        div { class: "dv-row st-{dev.state}", "data-dev": "{dev.id}",
             span { class: "tk-dot" }
             div { class: "dv-who",
                 span { class: "dv-name", "{dev.name}" span { class: "dv-id", "{dev.id}" } }
@@ -894,6 +930,17 @@ fn DevRow(dev: FactoryDev) -> Element {
                     if !dev.model.is_empty() { " · {dev.model}" }
                 }
                 if let Some(problem) = &dev.problem { span { class: "dv-problem", "{problem}" } }
+            }
+            // One on this machine that isn't running: the factory starts it again.
+            if dev.restart {
+                button {
+                    class: "btn primary sm dv-again",
+                    disabled: starting,
+                    title: "Start its session again in {dev.cwd}",
+                    onclick: move |_| app.board_op(json!({ "op": "start_dev", "dev": again.clone() }), true),
+                    {icon(I::Play)}
+                    span { if starting { "Starting…" } else { "Start" } }
+                }
             }
             button {
                 class: "btn sm danger",

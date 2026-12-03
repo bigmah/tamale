@@ -17,6 +17,8 @@ ln -sf "$PWD/target/release/tamale" ~/.cargo/bin/tamale
 ```
 
 During development, `cargo run --release -- <args>` works in place of `tamale <args>`.
+`cargo run --release -- --local` builds the desktop app as well (`web/`, which tamale's own
+build leaves alone) and opens it: see [the desktop app](web.md).
 
 ### Building the browser apps
 

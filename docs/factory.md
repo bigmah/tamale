@@ -37,26 +37,51 @@ backlog → ready → working → review → shipping → done
    exactly what a go does: "merge into main and push", "run `./deploy.sh` and check the
    site", "open a pull request". With no ship plan, a go merges the work into the
    repository's branch and stops there: nothing is pushed or deployed.
-2. **Pick it up and give it to a dev.** Moving a ticket to In progress makes it *ready*.
-   Assign it to a dev on the board.
-3. **Start it.** That sends the ticket to its dev. Nothing starts on its own.
+2. **Pick it up.** Moving a ticket to In progress makes it *ready*. Give it to a dev on
+   the board, or leave that to Start.
+3. **Start it.** That sends the ticket to its dev. Nothing starts on its own. With no dev
+   assigned, Start finds one (see [Who takes a ticket](#who-takes-a-ticket)), so a board
+   with no devs at all can start its first ticket.
 4. **The dev works.** It reads the ticket and the code, writes a spec, and hands it to a
    worker. When the worker is done the dev reads the diff, runs the checks the acceptance
    criteria call for, and sends defects back to a fresh worker without bothering you.
+   Where the change is something you can see, the worker takes screenshots or a recording
+   of it working.
 5. **Review.** The dev puts the work up with a review: what changed, how it was verified,
-   how it stands against each acceptance criterion, the risks, and what shipping will do.
-   The ticket moves to Review and waits for you.
+   how it stands against each acceptance criterion, the risks, and what shipping will do,
+   with the worker's screenshots and recordings in it. The ticket moves to Review and
+   waits for you.
 6. **Your verdict.**
    - **Go**: the dev carries out the ship plan, checks it worked, removes the ticket's
-     worktrees and branches, and the ticket is done.
+     worktrees and branches, and the ticket is done. The dev then clears its conversation
+     (saved, as `/clear` does), so its next ticket starts from an empty one.
    - **No go**, with feedback: a fresh worker takes it on, building on the earlier one's
      branch unless your feedback calls for starting over, and it comes back for another
      round. The review always covers the whole change since the ticket began.
 7. **Failed** means the dev couldn't do the ticket or couldn't ship it, and says why. It
-   leaves things as they are. Start it again, or send it back to the backlog.
+   leaves things as they are, its conversation included, which says what went wrong. Start
+   it again and the dev picks it up there; another ticket starts from a clear one.
 
 A dev moves its ticket from *working* on. Before that, and once it's done or failed, you
 move it. **Take back** stops a dev and makes its ticket ready again.
+
+### Who takes a ticket
+
+A ticket you've given to a dev goes to that dev. One with no dev goes, on Start, to the
+first of these there is, looking at the ticket's repositories in order:
+
+1. **The board's dev in that repository**, if it's free. A repository is written as a
+   directory (`~/dev/api`) or as a folder's name (`api`). If that dev is on another
+   ticket, Start says so rather than starting a second dev beside it.
+2. **A dev session already running there** that isn't on the board yet, and is idle. It's
+   taken onto the board.
+3. **A new dev**, started in the first repository that's a directory on this machine.
+
+A ticket with no dev and no repository has nowhere to go: Start says what's missing.
+
+A dev on the factory's machine whose session has stopped is started again when a ticket
+is sent to it, and has **Start** beside it under Devs. With a ticket in hand it comes back
+in the conversation that has it.
 
 ## The board
 
@@ -66,7 +91,8 @@ top bar shows either alone; `⌘B` flips between them).
 - **Columns**: Backlog, In progress, Review, Done. Drag a card between Backlog, In progress
   and Done, or use the buttons on it. A ticket only reaches Review through a dev.
 - **Cards** say where a ticket is, who has it, and the latest word on it. A ready card has
-  the dev picker and **Start**. A working one shows what its dev is doing now.
+  the dev picker and **Start**; with no dev picked, the picker says where Start will find
+  or start one. A working one shows what its dev is doing now.
 - **+ Ticket** opens the form. Click a ticket that hasn't started to change it.
 - **Devs**, along the bottom: each dev, whether it can be reached, and what it's on. Click
   for the list, where you take on a running dev, start one in a repository on this
@@ -77,7 +103,9 @@ top bar shows either alone; `⌘B` flips between them).
 Click **Review** on a ticket in the Review column. One screen has everything the verdict
 needs:
 
-- **The review**, as the dev wrote it, with its artifact drawn as in any session.
+- **The review**, as the dev wrote it, with its artifact drawn as in any session:
+  screenshots and recordings of the change included, when the worker could take them (see
+  [Pictures and recordings](web.md#pictures-and-recordings)).
 - **The change**, beside it: the code view (pullspace) on what the dev's branch has
   committed since the ticket began, which is what a go ships. On a narrow screen, the
   **Review / Change** switch shows one at a time. This needs the dev to run on the same
@@ -110,6 +138,12 @@ loop with you in its own session:
 
 `tamale dev -c` starts a dev again on its last conversation, ticket and all. A factory
 finds a dev on its own machine again when that happens.
+
+If a dev's sign-in runs out in the middle of a ticket (a Claude Code login that expired,
+say), the ticket isn't failed. Its card and the dev's row say **needs sign-in**; sign in
+again on the dev's machine, from its page or with `/login` in its terminal, and the dev
+notices and goes on from where it stopped (see [When a sign-in runs
+out](backends.md#when-a-sign-in-runs-out)).
 
 ### Where devs run
 
@@ -166,5 +200,7 @@ haven't.
 - A dev works in one repository. A ticket's repositories are for you and the dev to read;
   a ticket that spans several needs a dev in each, or splitting.
 - The code view on the factory's review screen needs the dev on the same machine.
-- The iPhone app and the hub's own page list the factory and devs as ordinary sessions.
-  The board itself is in the session's page, which both open.
+- The iPhone app lists the factory and devs as ordinary sessions. (The hub's page and the
+  desktop app list them together, under **Factory**: see [The session
+  list](web.md#the-session-list).) The board itself is in the session's page, which all
+  three open.

@@ -189,13 +189,24 @@ async fn another_protocol_is_refused_and_quit_needs_no_hello() {
 async fn a_dead_server_is_swept_up_and_a_live_one_lists_its_status() {
     let dir = temp_dir();
     let mut host = Host::bind_in(&dir, 4).unwrap();
-    host.publish(Path::new("/project"), "s1", "fix it".into(), State::Running);
+    host.publish(crate::app::Listing {
+        cwd: "/project".into(),
+        session_id: "s1".into(),
+        title: "fix it".into(),
+        state: State::Running,
+        note: "T-3 · working".into(),
+        needs: false,
+    });
     let status = &list_in(&dir)[0];
     assert_eq!(status.id, 4);
     assert_eq!(status.cwd, Path::new("/project"));
     assert_eq!(status.session_id, "s1");
     assert_eq!(status.title, "fix it");
     assert_eq!(status.state, State::Running);
+    assert_eq!(
+        (status.note.as_str(), status.needs),
+        ("T-3 · working", false)
+    );
 
     // As if it crashed: files with nothing listening.
     let dead = Status {

@@ -25,6 +25,12 @@ pub struct Session {
     /// A dev, which takes tickets, or the factory that hands them out.
     pub dev: bool,
     pub factory: bool,
+    /// A worker, which another session started to carry out a spec.
+    pub worker: bool,
+    /// Where it stands beyond busy or idle, in a few words ("T-3 · working"), and whether
+    /// that's waiting for the user (see [`crate::local::Status`]). Only a sealed status says.
+    pub note: String,
+    pub needs: bool,
     /// How long ago it last did something, in seconds.
     pub idle: u64,
 }
@@ -98,6 +104,7 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 factory: s["factory"].as_bool().unwrap_or(false),
                 idle: s["idle"].as_u64().unwrap_or(0),
                 sid,
+                ..Session::default()
             };
             let open = |name: &str, kind: &str| -> Option<Value> {
                 let sealed = s[name].as_str()?;
@@ -112,9 +119,12 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 session.chef = label["chef"].as_bool().unwrap_or(false);
                 session.dev = label["dev"].as_bool().unwrap_or(false);
                 session.factory = label["factory"].as_bool().unwrap_or(false);
+                session.worker = label["worker"].as_bool().unwrap_or(false);
             }
             if let Some(status) = status {
                 session.title = text(&status, "title");
+                session.note = text(&status, "note");
+                session.needs = status["needs"].as_bool().unwrap_or(false);
                 let model = text(&status, "model");
                 if !model.is_empty() {
                     session.model = model;
@@ -144,9 +154,9 @@ mod tests {
                 "sid": sid, "e2e": true, "online": true, "busy": true, "viewers": 2,
                 "host": "", "title": "", "idle": 90,
                 "sealed_label": keys.seal(sid, "label",
-                    r#"{"host":"box","cwd":"~/x","model":"m1"}"#).unwrap(),
+                    r#"{"host":"box","cwd":"~/x","model":"m1","dev":true}"#).unwrap(),
                 "sealed_status": keys.seal(sid, "status",
-                    r#"{"title":"fix it","model":"m2"}"#).unwrap(),
+                    r#"{"title":"fix it","model":"m2","note":"Your verdict · T-3","needs":true}"#).unwrap(),
             },
             { "sid": "evil.example/#", "online": true },
         ]});
@@ -164,6 +174,12 @@ mod tests {
         );
         assert!(session.busy && session.online && session.e2e);
         assert_eq!((session.viewers, session.idle), (2, 90));
+        // What kind of session it is, and where it stands.
+        assert!(session.dev && !session.factory && !session.worker && !session.chef);
+        assert_eq!(
+            (&*session.note, session.needs),
+            ("Your verdict · T-3", true)
+        );
     }
 
     #[test]

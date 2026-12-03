@@ -45,9 +45,11 @@
 .rail .mark { font-size: 18px; line-height: 1; }
 .rail .name { font-weight: 600; font-size: 14px; color: var(--fg-bright); letter-spacing: -0.01em; }
 .rail-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 6px; }
-/* A machine's name, above its sessions: only with more than one machine in the list. */
-.rail .group { margin: 10px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+/* What a run of sessions is listed under: the factory with its devs, then each machine's name. */
+.rail .group { margin: 12px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
   color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Only the app knows which machine it's on, so only its list says. */
+.rail .group .here { font-weight: 500; letter-spacing: 0; text-transform: none; }
 .rail .session {
   display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; column-gap: 6px; align-items: center;
   padding: 5px 8px; margin-bottom: 1px; border-radius: 7px; color: inherit; cursor: pointer;
@@ -64,6 +66,13 @@
 .rail .meta.approval { color: var(--modified); }
 .rail .meta.busy { color: var(--violet); }
 .rail .tag { font-size: 11px; color: var(--modified); }
+/* What kind of session a row is, where it isn't an ordinary one: a dev, a worker. */
+.rail .kind { font-size: 10px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; line-height: 14px;
+  padding: 0 5px; border-radius: 4px; color: #3cc4ae; background: rgba(60, 196, 174, 0.13); }
+.rail .session.offline .kind { color: var(--fg-faint); background: var(--bg-3); }
+/* The factory, which hands tickets to the devs under it: in the teal its own page wears. */
+.rail .session.factory .title { color: #3cc4ae; font-weight: 600; }
+.rail .session.factory.offline .title { color: var(--fg-faint); }
 .rail .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; justify-self: center; background: var(--added); }
 .rail .dot.idle { background: var(--fg-faint); opacity: 0.6; }
 .rail .dot.busy { background: var(--violet); animation: rail-pulse 1.4s ease-in-out infinite; }
@@ -103,7 +112,7 @@
 /* The session's page, whose rules share this document, has things of its own by two of
    these names: its approval card (.approval) and the chef's welcome (.chef-mark). What
    those rules set is put back here, so a row is drawn as the hub's page draws it. */
-.rail .dot.approval, .rail .meta.approval { display: block; padding: 0; border: 0; gap: 0; }
+.rail .dot.approval, .rail .meta.approval { display: block; padding: 0; border: 0; gap: 0; box-shadow: none; animation: none; }
 .rail .meta.approval { background: none; border-radius: 0; }
 .rail .chef-mark { position: static; width: auto; height: auto; margin: 0; }
 .rail .chef-mark::before { content: none; }

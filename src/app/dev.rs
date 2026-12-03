@@ -39,6 +39,18 @@ pub(super) struct DevState {
     review_due: bool,
     /// Whether the ticket came from a factory, which shows its review in a page.
     from_factory: bool,
+    /// The ticket is done with, and its conversation goes once the dev has said its last
+    /// about it: the next ticket starts from a clear one.
+    clear_due: bool,
+    /// A ticket that arrived before then. It starts once the conversation is clear.
+    held: Option<Held>,
+}
+
+/// A ticket as a factory sends it.
+struct Held {
+    id: String,
+    title: String,
+    text: String,
 }
 
 impl App {
@@ -85,6 +97,25 @@ impl App {
         if text.trim().is_empty() {
             return;
         }
+        // A ticket starts from a clear conversation, not from the last one's: that one
+        // shipped here, or failed and was left. (The one that failed, sent again, is picked
+        // up where it was left.)
+        let stale = state.clear_due
+            || match state.phase {
+                Phase::Shipped => true,
+                Phase::Failed => state.ticket != id,
+                _ => false,
+            };
+        if stale && self.task.is_some() {
+            // It's still saying how the last one ended: this one waits for that.
+            state.clear_due = true;
+            state.held = Some(Held { id, title, text });
+            return;
+        }
+        if stale && self.has_conversation() {
+            self.clear_after_ticket();
+        }
+        let Some(state) = &mut self.dev else { return };
         *state = DevState {
             ticket: id,
             title,
@@ -109,11 +140,7 @@ impl App {
             return;
         };
         if !state.phase.busy() {
-            // Work typed in here rather than sent as a ticket: called what was asked.
-            *state = DevState {
-                title: asked,
-                ..DevState::default()
-            };
+            state.typed(asked);
         }
         state.phase = Phase::Working;
         state.round += 1;
@@ -136,10 +163,7 @@ impl App {
         match note {
             Note::Review { headline } => {
                 if !state.phase.busy() {
-                    *state = DevState {
-                        title: asked,
-                        ..DevState::default()
-                    };
+                    state.typed(asked);
                 }
                 state.round = state.round.max(1);
                 state.phase = Phase::Review;
@@ -155,8 +179,49 @@ impl App {
                 };
                 state.headline = notes;
                 state.review_due = false;
+                // One that failed keeps its conversation, which says what went wrong, until
+                // the dev is given something else.
+                state.clear_due = shipped;
             }
         }
+    }
+
+    /// The ticket a dev has, by its title: what a list of sessions calls the dev while it
+    /// has one.
+    pub(super) fn dev_ticket_title(&self) -> Option<String> {
+        let state = self.dev.as_ref()?;
+        let on_it = matches!(
+            state.phase,
+            Phase::Working | Phase::Review | Phase::Shipping
+        );
+        (on_it && !state.title.trim().is_empty())
+            .then(|| state.title.trim().chars().take(80).collect())
+    }
+
+    /// Where a dev stands, for a list of sessions: its ticket and how far it is, and
+    /// whether it waits for the user's verdict.
+    pub(super) fn dev_standing(&self) -> Option<(String, bool)> {
+        let state = self.dev.as_ref()?;
+        let ticket = state.ticket.as_str();
+        let with = |what: &str, own: &str| match ticket {
+            "" => own.to_string(),
+            ticket => format!("{ticket} · {what}"),
+        };
+        Some(match state.phase {
+            Phase::Idle => ("Free".into(), false),
+            Phase::Working => (with("working", "Working"), false),
+            Phase::Review => match ticket {
+                "" => ("Your verdict".into(), true),
+                ticket => (format!("Your verdict · {ticket}"), true),
+            },
+            Phase::Shipping => (with("shipping", "Shipping"), false),
+            // It's done with it, and takes the next.
+            Phase::Shipped => match ticket {
+                "" => ("Free".into(), false),
+                ticket => (format!("Free · shipped {ticket}"), false),
+            },
+            Phase::Failed => (with("failed", "Failed"), false),
+        })
     }
 
     /// The dev's turn is over. If it put work up for review, what it said last is the review.
@@ -174,6 +239,49 @@ impl App {
             };
         }
         self.save_session();
+    }
+
+    /// The dev has nothing more to say, and nothing more was asked of it. If its ticket is
+    /// done with, the conversation is cleared (as `/clear` does, so it stays saved), and a
+    /// ticket that was waiting for that starts.
+    pub(super) fn dev_went_idle(&mut self) {
+        let due = |state: &DevState| state.clear_due && !state.phase.busy();
+        if self.is_running() || !self.dev.as_ref().is_some_and(due) {
+            return;
+        }
+        let held = self.dev.as_mut().and_then(|state| state.held.take());
+        self.clear_after_ticket();
+        if let Some(Held { id, title, text }) = held {
+            self.take_ticket(id, title, text);
+        }
+    }
+
+    /// Clears the conversation of a ticket that's done with, and says how the ticket ended
+    /// in what's left. Where the dev is with it stays, for its page and a factory to read.
+    fn clear_after_ticket(&mut self) {
+        let Some(state) = &mut self.dev else { return };
+        state.clear_due = false;
+        let how = match state.phase {
+            Phase::Shipped => "shipped",
+            Phase::Failed => "failed",
+            _ => "is closed",
+        };
+        let mut line = format!("{} {how}", state.name());
+        let notes = state.headline.trim().trim_end_matches('.');
+        if !notes.is_empty() {
+            line.push_str(": ");
+            line.push_str(notes);
+        }
+        self.clear_conversation();
+        self.entries.push(Entry::Info(format!(
+            "{line}. Its conversation was cleared so the next ticket starts fresh; /resume \
+             brings it back."
+        )));
+    }
+
+    /// Whether anything has been asked or answered here since the conversation began.
+    fn has_conversation(&self) -> bool {
+        !self.history.is_empty() || self.entries.iter().any(|e| matches!(e, Entry::User(_)))
     }
 
     /// The user's verdict on what's up for review, from the page's buttons, `/go` and
@@ -243,6 +351,8 @@ impl App {
             headline: saved.headline,
             review: saved.review,
             review_due: false,
+            clear_due: false,
+            held: None,
         };
         if state.phase.busy() {
             let line = format!(
@@ -355,6 +465,18 @@ impl App {
 }
 
 impl DevState {
+    /// Work typed in here rather than sent as a ticket, called what was asked. A ticket
+    /// that's waiting for a clear conversation still is.
+    fn typed(&mut self, asked: String) {
+        let held = self.held.take();
+        *self = DevState {
+            title: asked,
+            clear_due: held.is_some(),
+            held,
+            ..DevState::default()
+        };
+    }
+
     /// What the ticket is called: its id and title, or just what was asked.
     fn name(&self) -> String {
         match (self.ticket.as_str(), self.title.as_str()) {

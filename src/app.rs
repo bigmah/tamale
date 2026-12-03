@@ -23,6 +23,7 @@ mod question;
 mod remote;
 mod rewind;
 mod sessions;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -67,6 +68,13 @@ pub enum AppEvent {
     McpHealth(Result<Vec<(String, String)>, String>),
     /// CLI logins found for the backend picker, and CLIs that couldn't be listed.
     Logins(Vec<Backend>, Vec<String>),
+    /// The backend's sign-in, read again (see `app/sign_in.rs`): the login as it stands, or
+    /// why it couldn't be read.
+    SignIn(sign_in::Check, Result<Box<Backend>, String>),
+    /// Time for a dev waiting on its sign-in to look whether it has been made again.
+    SignInWatch,
+    /// How a sign-in started from the web UI's page is going.
+    WebLogin(sign_in::WebLoginStep),
     /// An added CLI account was removed (its label), or why it couldn't be.
     LoginRemoved(Result<String, String>),
     /// A `/diff` load finished (tagged with the viewer's load generation).
@@ -155,6 +163,17 @@ pub enum WebRequest {
 /// A model the pickers list, in the terminal and in the web UI.
 pub use tamale_core::wire::Model as ModelInfo;
 
+/// A session as a list of this machine's shows it (see [`App::listing`]).
+#[cfg(unix)]
+pub struct Listing {
+    pub cwd: std::path::PathBuf,
+    pub session_id: String,
+    pub title: String,
+    pub state: crate::background::State,
+    pub note: String,
+    pub needs: bool,
+}
+
 /// Used when the live model list can't be fetched.
 const FALLBACK_MODELS: &[(&str, &str)] = &[
     ("claude-opus-5-5", "Claude Opus 5.5"),
@@ -222,6 +241,14 @@ pub struct App {
     logins: Vec<Backend>,
     /// Set by `/login` and the picker; the event loop suspends the TUI to run the sign-in.
     login_request: Option<backends::LoginRequest>,
+    /// What the turn in progress was asked, to ask it again if the sign-in has run out.
+    sent: Option<sign_in::Sent>,
+    /// The backend's sign-in was refused: what waits for it to be made again.
+    sign_in_due: Option<sign_in::Due>,
+    /// A sign-in the web UI's page is taking the user through.
+    web_login: Option<sign_in::WebLogin>,
+    /// Whether this session has said that the sign-in is about to run out.
+    expiry_warned: bool,
     /// Set by `/browser`; the event loop starts or stops serving the TUI to a browser.
     browser_request: Option<BrowserRequest>,
     /// Set by `/web`; the event loop starts or stops serving the web UI.
@@ -394,6 +421,10 @@ impl App {
             thread: None,
             logins,
             login_request: None,
+            sent: None,
+            sign_in_due: None,
+            web_login: None,
+            expiry_warned: false,
             browser_request: None,
             web_request: None,
             tab_areas: Vec::new(),
@@ -531,11 +562,10 @@ impl App {
         }
     }
 
-    /// What `tamale ls` shows about this session: its directory, id, title and state.
+    /// What `tamale ls` and the desktop app's list show about this session: its directory,
+    /// id, what it's called, its state, and where it stands.
     #[cfg(unix)]
-    pub fn background_status(
-        &self,
-    ) -> (std::path::PathBuf, String, String, crate::background::State) {
+    pub fn listing(&self) -> Listing {
         use crate::background::State;
         let state = if self.waiting_for_user() {
             State::NeedsApproval
@@ -544,12 +574,39 @@ impl App {
         } else {
             State::Idle
         };
-        (
-            self.workspace.cwd.clone(),
-            self.session_id.clone(),
-            self.session_title(),
+        let (note, needs) = self.standing();
+        Listing {
+            cwd: self.workspace.cwd.clone(),
+            session_id: self.session_id.clone(),
+            title: self.listed_as().unwrap_or_else(|| self.session_title()),
             state,
-        )
+            note,
+            needs,
+        }
+    }
+
+    /// What a list of sessions calls this one, where that isn't what it was first asked: a
+    /// dev is called by the ticket it has.
+    fn listed_as(&self) -> Option<String> {
+        self.dev_ticket_title()
+    }
+
+    /// Where the session stands beyond running or idle, in a few words, for the lists that
+    /// show it among others (a hub's page, the desktop app's list, `tamale ls`), and whether
+    /// it's the user it waits for: a dev's ticket and how far it is, a factory's board, a
+    /// sign-in that ran out. Nothing for an ordinary session that's just working or idle.
+    fn standing(&self) -> (String, bool) {
+        let signed_out = self.backend.kind().is_login() && !self.backend.signed_in();
+        if self.waits_for_sign_in() || signed_out {
+            return ("Needs sign-in".into(), true);
+        }
+        if let Some(standing) = self.dev_standing() {
+            return standing;
+        }
+        match &self.factory_tools() {
+            Some(shop) => shop.standing(),
+            None => (String::new(), false),
+        }
     }
 
     /// Whether something on screen is animating (spinners).
@@ -639,9 +696,11 @@ impl App {
         if self.refuse_without_backend(&shown) {
             return;
         }
+        let thread = self.thread.clone();
         let ctx = self.begin_turn_as(shown, prompt.clone());
-        let turn = self.backend_turn(prompt);
+        let turn = self.backend_turn(prompt.clone());
         let atx = self.start_turn();
+        self.asked(&prompt, thread);
         self.task = Some(tokio::spawn(self.backend.clone().run(turn, ctx, atx)));
     }
 
@@ -701,6 +760,12 @@ impl App {
         self.save_session();
         // A fresh queue per turn: an interrupted turn's task can't take later messages.
         self.queued = agent::Steering::default();
+        self.turn_ctx(turn)
+    }
+
+    /// What a run of checkpoint `turn` works with: the permissions, where its changes are
+    /// recorded for `/undo`, and the tools this kind of session has.
+    fn turn_ctx(&self, turn: u64) -> agent::TurnCtx {
         let ctx = agent::TurnCtx::new(
             self.permissions.clone(),
             session::checkpoint_dir(&self.session_id, turn).map(Recorder::new),
@@ -753,6 +818,9 @@ impl App {
         self.turn_failed = false;
         self.attempt_entry = None;
         self.joining = None;
+        // Whatever waited for a sign-in is overtaken by this.
+        self.sent = None;
+        self.sign_in_due = None;
         let turn = self.turn;
         let (atx, mut arx) = mpsc::unbounded_channel();
         let tx = self.tx.clone();
@@ -777,7 +845,11 @@ impl App {
             self.save_session();
             self.worker_interrupted();
         }
-        // Undelivered messages go back to the input box rather than being lost.
+        self.return_queued();
+    }
+
+    /// Undelivered messages go back to the input box rather than being lost.
+    fn return_queued(&mut self) {
         let queued = std::mem::take(&mut *self.queued.lock().unwrap());
         if !queued.is_empty() {
             let mut text = queued.join("\n\n");
@@ -796,6 +868,9 @@ impl App {
             AppEvent::Models(result) => self.on_models(result),
             AppEvent::Backend(result) => self.on_backend(result),
             AppEvent::Logins(logins, errors) => self.on_logins(logins, errors),
+            AppEvent::SignIn(why, result) => self.on_sign_in_checked(why, result),
+            AppEvent::SignInWatch => self.on_sign_in_watch(),
+            AppEvent::WebLogin(step) => self.on_web_login(step),
             AppEvent::McpHealth(result) => self.on_mcp_health(result),
             AppEvent::LoginRemoved(result) => self.on_login_removed(result),
             AppEvent::Diff(generation, result) => self.on_diff(generation, result),
@@ -1039,6 +1114,7 @@ impl App {
                 self.turn_failed = true;
                 self.entries.push(Entry::Error(e))
             }
+            AgentEvent::SignedOut(said) => self.on_signed_out(said),
             AgentEvent::Thread(_) | AgentEvent::Steered(_) => {}
             AgentEvent::WorkerStarted {
                 branch,
@@ -1066,7 +1142,9 @@ impl App {
                 if !self.is_running() {
                     self.after_goal_turn(self.turn_failed);
                 }
+                self.dev_went_idle();
                 self.worker_finished();
+                self.sign_in_after_turn();
             }
         }
     }

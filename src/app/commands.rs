@@ -468,6 +468,23 @@ impl App {
         });
     }
 
+    /// Starts the conversation afresh, as `/clear` does and a dev does once its ticket has
+    /// shipped. What was said stays saved as the session it was; what's said next is
+    /// another.
+    pub(super) fn clear_conversation(&mut self) {
+        self.save_session();
+        self.forget_sent();
+        self.history.clear();
+        self.thread = None;
+        self.checkpoints.clear();
+        self.goal = None;
+        self.context_tokens = 0;
+        self.entries.clear();
+        self.transcript.invalidate_from(0);
+        self.session_id = session::new_id();
+        self.session_created = session::now();
+    }
+
     pub(super) fn command(&mut self, cmd: &str) {
         match cmd.split_whitespace().next().unwrap_or("") {
             "/quit" | "/exit" => self.should_quit = true,
@@ -479,18 +496,9 @@ impl App {
                 "Can't clear while the agent is running (Esc to interrupt first).".into(),
             )),
             "/clear" => {
-                self.save_session();
-                self.history.clear();
-                self.thread = None;
-                self.checkpoints.clear();
-                self.goal = None;
+                self.clear_conversation();
                 self.forget_ticket();
                 self.permissions.lock().unwrap().clear_session();
-                self.context_tokens = 0;
-                self.entries.clear();
-                self.transcript.invalidate_from(0);
-                self.session_id = session::new_id();
-                self.session_created = session::now();
                 self.entries
                     .push(Entry::Info("Conversation cleared.".into()));
             }

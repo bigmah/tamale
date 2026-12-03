@@ -530,6 +530,9 @@ mod tests {
             chef: false,
             dev: false,
             factory: false,
+            worker: false,
+            note: String::new(),
+            needs: false,
         }]);
         assert!(
             !lines[0].contains('\u{1b}') && !lines[0].contains('\u{7}'),

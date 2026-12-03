@@ -99,6 +99,7 @@ impl Host {
             host.status.chef = kind.chef;
             host.status.dev = kind.dev;
             host.status.factory = kind.factory;
+            host.status.worker = kind.worker;
             host.write_status();
         }
         let mut terminate =
@@ -147,6 +148,9 @@ impl Host {
                 chef: false,
                 dev: false,
                 factory: false,
+                worker: false,
+                note: String::new(),
+                needs: false,
             },
             idle_since: None,
             quit: false,
@@ -269,7 +273,15 @@ impl Host {
     }
 
     /// Updates what `tamale ls` shows.
-    pub fn publish(&mut self, cwd: &Path, session_id: &str, title: String, state: State) {
+    pub fn publish(&mut self, listing: crate::app::Listing) {
+        let crate::app::Listing {
+            cwd,
+            session_id,
+            title,
+            state,
+            note,
+            needs,
+        } = listing;
         let since = if state == self.status.state {
             self.status.since
         } else {
@@ -277,8 +289,8 @@ impl Host {
         };
         let status = Status {
             id: self.status.id,
-            cwd: cwd.to_path_buf(),
-            session_id: session_id.to_string(),
+            cwd,
+            session_id,
             title,
             state,
             attached: self.client.is_some(),
@@ -287,6 +299,9 @@ impl Host {
             chef: self.status.chef,
             dev: self.status.dev,
             factory: self.status.factory,
+            worker: self.status.worker,
+            note,
+            needs,
         };
         if status != self.status {
             self.status = status;
@@ -327,6 +342,11 @@ impl Host {
 
     /// Runs a sign-in in the attached terminal and returns whether it worked and how it
     /// exited. The session waits meanwhile, like it does for a sign-in in `--foreground`.
+    /// Whether a terminal is attached.
+    pub fn attached(&self) -> bool {
+        self.client.is_some()
+    }
+
     pub async fn login(&mut self, command: LoginCommand) -> Result<(bool, String)> {
         let client = self
             .client

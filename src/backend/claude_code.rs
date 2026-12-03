@@ -44,6 +44,47 @@ pub struct Account {
     pub subscription_type: Option<String>,
     pub email: Option<String>,
     pub org_id: Option<String>,
+    /// When this sign-in stops working and has to be made again, as Claude Code writes it
+    /// (`2026-12-30T19:12:45.775Z`). A sign-in with an API key has none.
+    pub login_expires_at: Option<String>,
+}
+
+impl Account {
+    /// When the sign-in runs out, in Unix seconds.
+    pub fn expires(&self) -> Option<u64> {
+        self.logged_in
+            .then(|| self.login_expires_at.as_deref().and_then(unix_seconds))
+            .flatten()
+    }
+}
+
+/// Unix seconds of a UTC timestamp as Claude Code writes them (`2026-12-30T19:12:45.775Z`).
+fn unix_seconds(stamp: &str) -> Option<u64> {
+    let stamp = stamp.trim().strip_suffix('Z')?;
+    let (date, time) = stamp.split_once('T')?;
+    let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    let mut time = time.split(':');
+    let hour: i64 = time.next()?.parse().ok()?;
+    let minute: i64 = time.next()?.parse().ok()?;
+    // Seconds may have a fraction, which doesn't matter here.
+    let second: i64 = time.next()?.split('.').next()?.parse().ok()?;
+    let in_range = (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && (0..24).contains(&hour)
+        && (0..60).contains(&minute)
+        && (0..=60).contains(&second);
+    if !in_range {
+        return None;
+    }
+    // Days since 1970-01-01 of a date in the Gregorian calendar, counting years from March
+    // so a leap day is a year's last.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
 }
 
 /// One Claude Code login. Each login lives in its own Claude Code config directory.
@@ -635,6 +676,9 @@ struct Parser {
     started: Option<Usage>,
     /// Whether text was streamed this turn, so the next text block starts a new paragraph.
     texted: bool,
+    /// The kind of failure Claude Code said a request met (`authentication_failed`,
+    /// `rate_limit`, …), if one did.
+    api_error: Option<String>,
 }
 
 impl Parser {
@@ -670,6 +714,13 @@ impl Parser {
                     _ => None,
                 }
             }
+            // What Claude Code says in the model's place when a request fails ("Not logged
+            // in · Please run /login"). It isn't a reply: the run's result says the same, as
+            // its error.
+            "assistant" if event["is_api_error_message"] == true => {
+                self.api_error = Some(event["error"].as_str().unwrap_or_default().to_string());
+                None
+            }
             "assistant" => Some(Update::Assistant {
                 id: event["message"]["id"]
                     .as_str()
@@ -703,6 +754,10 @@ impl Parser {
                 Some(Update::Done(Outcome {
                     is_error: event["is_error"].as_bool().unwrap_or(false),
                     text,
+                    signed_out: self
+                        .api_error
+                        .as_deref()
+                        .map(|kind| kind == "authentication_failed"),
                 }))
             }
             _ => None,

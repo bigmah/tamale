@@ -39,7 +39,8 @@ fn parses_session_text_usage_and_result() {
             Update::Usage(expected),
             Update::Done(Outcome {
                 is_error: false,
-                text: "Hello".into()
+                text: "Hello".into(),
+                signed_out: None,
             }),
         ]
     );
@@ -77,31 +78,102 @@ fn ignores_subagent_events_and_reads_error_lists() {
         updates,
         vec![Update::Done(Outcome {
             is_error: true,
-            text: "boom\nagain".into()
+            text: "boom\nagain".into(),
+            signed_out: None,
         })]
     );
 }
 
 #[test]
-fn sign_in_errors_point_to_login() {
-    let error = Outcome {
-        is_error: true,
-        text: "Not logged in · Please run /login".into(),
-    }
-    .into_result::<ClaudeCode>()
-    .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("Run /login to sign in to Claude Code.")
+fn a_refused_sign_in_is_told_apart_from_other_errors() {
+    let signed_out = |text: &str, signed_out: Option<bool>| {
+        let error = Outcome {
+            is_error: true,
+            text: text.into(),
+            signed_out,
+        }
+        .into_result::<ClaudeCode>()
+        .unwrap_err();
+        (error.is::<cli::SignedOut>(), error.to_string())
+    };
+    // An older Claude Code doesn't say what kind of failure it is: it reads like one.
+    let said = "Not logged in · Please run /login";
+    assert_eq!(signed_out(said, None), (true, said.into()));
+    assert_eq!(signed_out("Overloaded", None), (false, "Overloaded".into()));
+    // One that says goes by what it says, whatever the words.
+    assert!(signed_out("OAuth token has expired", Some(true)).0);
+    assert!(!signed_out("Rate limited: log in to a bigger plan", Some(false)).0);
+}
+
+#[test]
+fn what_claude_code_says_in_the_models_place_is_the_error_not_a_reply() {
+    // As `claude -p` reports a sign-in that ran out.
+    let updates = parse_all(&[
+        json!({"type": "assistant", "error": "authentication_failed",
+            "is_api_error_message": true, "api_error": "no_credential",
+            "message": {"id": "m", "model": "<synthetic>",
+                "content": [{"type": "text", "text": "Not logged in · Please run /login"}]}}),
+        json!({"type": "result", "subtype": "success", "is_error": true,
+            "result": "Not logged in · Please run /login"}),
+    ]);
+    assert_eq!(
+        updates,
+        vec![Update::Done(Outcome {
+            is_error: true,
+            text: "Not logged in · Please run /login".into(),
+            signed_out: Some(true),
+        })]
     );
-    let error = Outcome {
-        is_error: true,
-        text: "Overloaded".into(),
+    // Another kind of failure isn't taken for it, though it mentions logging in.
+    let updates = parse_all(&[
+        json!({"type": "assistant", "error": "rate_limit", "is_api_error_message": true,
+            "message": {"id": "m", "content": [{"type": "text", "text": "Limit reached · /login to switch"}]}}),
+        json!({"type": "result", "is_error": true, "result": "Limit reached · /login to switch"}),
+    ]);
+    assert_eq!(
+        updates,
+        vec![Update::Done(Outcome {
+            is_error: true,
+            text: "Limit reached · /login to switch".into(),
+            signed_out: Some(false),
+        })]
+    );
+}
+
+#[test]
+fn reads_when_the_sign_in_runs_out() {
+    assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(
+        unix_seconds("2026-12-30T19:12:45.775Z"),
+        Some(1_798_657_965)
+    );
+    // A leap day, and the day after it.
+    assert_eq!(
+        unix_seconds("2024-02-29T00:00:00.000Z"),
+        Some(1_709_164_800)
+    );
+    assert_eq!(unix_seconds("2024-03-01T00:00:00Z"), Some(1_709_251_200));
+    for bad in [
+        "",
+        "soon",
+        "2026-12-30",
+        "2026-13-01T00:00:00Z",
+        "2026-12-30T19:12:45",
+    ] {
+        assert_eq!(unix_seconds(bad), None, "{bad}");
     }
-    .into_result::<ClaudeCode>()
-    .unwrap_err();
-    assert_eq!(error.to_string(), "Overloaded");
+    let account = |json: Value| serde_json::from_value::<Account>(json).unwrap();
+    let signed_in = account(json!({"loggedIn": true, "authMethod": "claude.ai",
+        "loginExpiresAt": "2026-12-30T19:12:45.775Z"}));
+    assert_eq!(signed_in.expires(), Some(1_798_657_965));
+    // A key doesn't run out, and a login that's signed out has nothing to.
+    assert_eq!(
+        account(json!({"loggedIn": true, "loginExpiresAt": null})).expires(),
+        None
+    );
+    let signed_out = account(json!({"loggedIn": false,
+        "loginExpiresAt": "2026-12-30T19:12:45.775Z"}));
+    assert_eq!(signed_out.expires(), None);
 }
 
 #[test]

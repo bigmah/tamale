@@ -6,9 +6,10 @@
 //! The hub draws these itself, in its own page (`hub/static`), for the sessions on your
 //! keys. Here they're this machine's (`host/local.rs`), which tamale lists itself, and
 //! then those on your other machines, which a hub lists for `TAMALE_HUB_KEY`
-//! (`host/hub.rs`), under each machine's name as the hub's page has them. The app draws
-//! them: the same markup, with the hub's rules (`rail.css`) and its keys (`Alt+↑`/`↓` and
-//! `Alt+1`–`9` go between sessions). The session itself is `ui::Root`, the page a frame
+//! (`host/hub.rs`). The list says what each is as the hub's page does (`hub/static/seal.js`,
+//! "the list"): a chef first, then the factory with the devs it hands tickets to, then each
+//! machine's other sessions under its name. The app draws them: the same markup, with the
+//! hub's rules (`rail.css`) and its keys (`Alt+↑`/`↓` and `Alt+1`–`9` go between sessions). The session itself is `ui::Root`, the page a frame
 //! would hold, and nothing here reaches into it.
 
 use std::collections::HashSet;
@@ -59,9 +60,54 @@ enum Which {
 enum Doing {
     /// Its tamale isn't connected to the hub: gone, or for now.
     Offline,
+    /// It waits for the user: an approval, a verdict on a dev's work, a sign-in.
     Approval,
     Busy,
     Idle,
+}
+
+/// What kind of session one is, which decides where the list puts it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Kind {
+    /// Looks after every other session: first.
+    Chef,
+    /// Hands tickets to devs: next, with its devs under it wherever they run.
+    Factory,
+    Dev,
+    /// One another session started to carry out a spec: among its machine's.
+    Worker,
+    /// An ordinary one, in a project.
+    Session,
+}
+
+impl Kind {
+    fn class(self) -> &'static str {
+        match self {
+            Kind::Chef => "chef",
+            Kind::Factory => "factory",
+            Kind::Dev => "dev",
+            Kind::Worker => "worker",
+            Kind::Session => "",
+        }
+    }
+
+    /// Which part of the list it's in: the chef's, the factory's, or its machine's.
+    fn section(self) -> u8 {
+        match self {
+            Kind::Chef => 0,
+            Kind::Factory => 1,
+            Kind::Dev => 2,
+            Kind::Worker | Kind::Session => 3,
+        }
+    }
+}
+
+/// What a run of the list's sessions is under: the factory with its devs, or a machine.
+#[derive(Clone, PartialEq, Debug)]
+struct Group {
+    name: String,
+    /// Whether it's the machine the app runs on.
+    this: bool,
 }
 
 impl Doing {
@@ -84,9 +130,49 @@ impl Listed {
     }
 
     fn chef(&self) -> bool {
+        self.kind() == Kind::Chef
+    }
+
+    fn kind(&self) -> Kind {
+        let (chef, factory, dev, worker) = match self {
+            Listed::Here(s) => (s.chef, s.factory, s.dev, s.worker),
+            Listed::There(s) => (s.chef, s.factory, s.dev, s.worker),
+        };
+        if chef {
+            Kind::Chef
+        } else if factory {
+            Kind::Factory
+        } else if dev {
+            Kind::Dev
+        } else if worker {
+            Kind::Worker
+        } else {
+            Kind::Session
+        }
+    }
+
+    /// Where it stands beyond busy or idle, in a few words ("T-3 · working"), and whether
+    /// that's waiting for the user.
+    fn standing(&self) -> (&str, bool) {
         match self {
-            Listed::Here(session) => session.chef,
-            Listed::There(session) => session.chef,
+            Listed::Here(session) => (&session.note, session.needs),
+            Listed::There(session) => (&session.note, session.needs),
+        }
+    }
+
+    /// Whether a tool call of its waits to be allowed.
+    fn asks(&self) -> bool {
+        match self {
+            Listed::Here(session) => session.state == SessionState::NeedsApproval,
+            Listed::There(session) => session.approval,
+        }
+    }
+
+    /// Its folder, as its machine shows it.
+    fn cwd(&self) -> String {
+        match self {
+            Listed::Here(session) => host::tilde(&session.cwd),
+            Listed::There(session) => session.cwd.clone(),
         }
     }
 
@@ -99,34 +185,82 @@ impl Listed {
     }
 
     fn doing(&self) -> Doing {
+        let waits = self.asks() || self.standing().1;
         match self {
-            Listed::Here(session) => match session.state {
-                SessionState::NeedsApproval => Doing::Approval,
-                SessionState::Running => Doing::Busy,
-                SessionState::Idle => Doing::Idle,
-            },
             Listed::There(session) if !session.online => Doing::Offline,
-            Listed::There(session) if session.approval => Doing::Approval,
+            _ if waits => Doing::Approval,
+            Listed::Here(session) if session.state == SessionState::Running => Doing::Busy,
             Listed::There(session) if session.busy => Doing::Busy,
-            Listed::There(_) => Doing::Idle,
+            _ => Doing::Idle,
         }
     }
 
-    /// What it's called: what it was first asked, or else its folder.
+    /// What it's called: a chef and the factory by what they are, any other by what it
+    /// was first asked (a dev, the ticket it has), or else its folder.
     fn title(&self) -> String {
-        let (title, cwd) = match self {
-            Listed::Here(session) => (&session.title, host::tilde(&session.cwd)),
-            Listed::There(session) => (&session.title, session.cwd.clone()),
+        let title = match self {
+            Listed::Here(session) => &session.title,
+            Listed::There(session) => &session.title,
         };
-        if self.chef() {
-            return "tamale chef".into();
+        match self.kind() {
+            Kind::Chef => return "tamale chef".into(),
+            Kind::Factory => return "tamale factory".into(),
+            _ => {}
         }
         if !title.is_empty() {
             return title.clone();
         }
-        match short_path(&cwd).rsplit('/').next() {
-            Some(folder) if !folder.is_empty() => folder.to_string(),
-            _ => "New session".into(),
+        match folder(&self.cwd()) {
+            "" => "New session".into(),
+            folder => folder.to_string(),
+        }
+    }
+
+    /// The line under its title: what it's doing or where it stands, then where it is. A
+    /// dev or the factory isn't under its machine's name, so with more than one of those in
+    /// the list (`machines`) the line says which it's on. A dev is called by its ticket, so
+    /// the line says which project it's in; one with no ticket is called by its project
+    /// already.
+    fn meta(&self, machines: bool, this: &str) -> String {
+        let line = |parts: &[&str]| {
+            let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+            said.join(" · ")
+        };
+        let kind = self.kind();
+        let under = matches!(kind, Kind::Factory | Kind::Dev);
+        let (path, host) = (short_path(&self.cwd()), self.host(this));
+        let ticket = match self {
+            Listed::Here(session) => !session.title.is_empty(),
+            Listed::There(session) => !session.title.is_empty(),
+        };
+        let place = match under {
+            true => line(&[
+                if kind == Kind::Dev && ticket {
+                    folder(&path)
+                } else {
+                    ""
+                },
+                if machines { &host } else { "" },
+            ]),
+            false => path,
+        };
+        let doing = self.doing();
+        let (note, _) = self.standing();
+        match self {
+            _ if doing == Doing::Offline => line(&["Offline", &place]),
+            _ if self.asks() => line(&["Needs approval", if under { &place } else { "" }]),
+            _ if !note.is_empty() => line(&[note, &place]),
+            _ if kind == Kind::Factory => {
+                let what = match doing {
+                    Doing::Busy => "Working",
+                    _ => "The board and its devs",
+                };
+                line(&[what, &place])
+            }
+            _ if doing == Doing::Busy => line(&["Working", &place]),
+            // What one on another machine runs, as the hub's page says.
+            Listed::There(there) => line(&[&place, &there.model]),
+            Listed::Here(_) => place,
         }
     }
 }
@@ -654,7 +788,8 @@ fn order(sessions: &mut [Session]) {
 /// The list: this machine's sessions, as they're ordered, then those on the key's other
 /// machines in the hub page's order (by machine, those that are gone last on each, then by
 /// folder). One of this machine's that the hub lists too is reached directly, so it's
-/// listed once, as this machine's. Chefs, which stand above the machines, come first.
+/// listed once, as this machine's. What stands above the machines comes first, as on the
+/// hub's page: chefs, then the factory, then the devs it hands tickets to.
 fn listed(here: &[Session], there: &[HubSession], this: &str) -> Vec<Listed> {
     let mut there: Vec<&HubSession> = there
         .iter()
@@ -665,29 +800,60 @@ fn listed(here: &[Session], there: &[HubSession], this: &str) -> Vec<Listed> {
     there.sort_by_key(|h| (h.host != this, &h.host, !h.online, &h.cwd, &h.sid));
     let here = here.iter().cloned().map(Listed::Here);
     let there = there.into_iter().cloned().map(Listed::There);
-    let (chefs, rest): (Vec<Listed>, Vec<Listed>) = here.chain(there).partition(Listed::chef);
-    chefs.into_iter().chain(rest).collect()
+    let mut rows: Vec<Listed> = here.chain(there).collect();
+    // Stable: within each part they stay as they were.
+    rows.sort_by_key(|row| row.kind().section());
+    rows
 }
 
-/// The machine's name to put above each of `rows`, where a new machine's sessions start:
-/// only with more than one machine in the list, as on the hub's page.
-fn groups(rows: &[Listed], this: &str) -> Vec<Option<String>> {
+/// What to put above each of `rows`, where a new run of them starts: "Factory" over the
+/// factory and its devs ("Devs" with no factory in the list), then each machine's name over
+/// its other sessions. A chef stands above them all, so it's under nothing.
+fn groups(rows: &[Listed], this: &str) -> Vec<Option<Group>> {
+    let factory = rows.iter().any(|row| row.kind() == Kind::Factory);
+    let mut last = None;
+    rows.iter()
+        .map(|row| {
+            let group = match row.kind() {
+                Kind::Chef => return None,
+                Kind::Factory | Kind::Dev => Group {
+                    name: if factory { "Factory" } else { "Devs" }.into(),
+                    this: false,
+                },
+                Kind::Worker | Kind::Session => {
+                    let host = row.host(this);
+                    Group {
+                        this: host == this,
+                        name: if host.is_empty() {
+                            "Another machine".into()
+                        } else {
+                            host
+                        },
+                    }
+                }
+            };
+            if last.as_ref() == Some(&group) {
+                return None;
+            }
+            last = Some(group.clone());
+            Some(group)
+        })
+        .collect()
+}
+
+/// Whether the list's sessions are on more than one machine, chefs aside.
+fn many_machines(rows: &[Listed], this: &str) -> bool {
     let hosts: HashSet<String> = rows
         .iter()
         .filter(|row| !row.chef())
         .map(|row| row.host(this))
         .collect();
-    let mut last = None;
-    rows.iter()
-        .map(|row| {
-            let host = row.host(this);
-            if hosts.len() < 2 || row.chef() || last.as_ref() == Some(&host) {
-                return None;
-            }
-            last = Some(host.clone());
-            Some(host)
-        })
-        .collect()
+    hosts.len() > 1
+}
+
+/// A path's last part: the project's folder.
+fn folder(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
 }
 
 /// The last two parts of a path: enough to tell projects apart in a narrow list.
@@ -850,6 +1016,7 @@ fn List() -> Element {
     let on_screen = rail.on_screen();
     let rows = rail.rows();
     let groups = groups(&rows, &host::host_name());
+    let machines = many_machines(&rows, &host::host_name());
     let none = answered && rows.is_empty();
     let offline: Vec<String> = rows
         .iter()
@@ -875,6 +1042,7 @@ fn List() -> Element {
                         closing: ending.contains(&session.which()),
                         now,
                         group,
+                        machines,
                         session,
                     }
                 }
@@ -917,17 +1085,25 @@ fn List() -> Element {
 }
 
 /// One session in the list: what it's called and what it's up to, and its close button.
-/// `group` is the machine's name to put above it, where that machine's sessions start.
+/// `group` is what to put above it, where a run of sessions starts: the factory's, or a
+/// machine's. `machines` is whether the list's sessions are on more than one.
 #[component]
-fn Row(session: Listed, group: Option<String>, active: bool, closing: bool, now: u64) -> Element {
+fn Row(
+    session: Listed,
+    group: Option<Group>,
+    machines: bool,
+    active: bool,
+    closing: bool,
+    now: u64,
+) -> Element {
     let mut rail = use_context::<Rail>();
     let chef = session.chef();
+    let kind = session.kind();
     let doing = session.doing();
     let state = doing.class();
     let title = session.title();
-    let (path, when, details) = match &session {
+    let (when, details) = match &session {
         Listed::Here(here) => (
-            short_path(&host::tilde(&here.cwd)),
             ago(now.saturating_sub(here.since)),
             format!(
                 "{}{}",
@@ -945,7 +1121,6 @@ fn Row(session: Listed, group: Option<String>, active: bool, closing: bool, now:
                 n => format!("{n} viewing"),
             };
             (
-                short_path(&there.cwd),
                 ago(there.idle),
                 [&there.host, &there.cwd, &there.model, &viewing]
                     .into_iter()
@@ -956,18 +1131,10 @@ fn Row(session: Listed, group: Option<String>, active: bool, closing: bool, now:
             )
         }
     };
-    // Where it is, and for one on another machine what it runs, as the hub's page says.
-    let (place, around) = match &session {
-        Listed::Here(_) => (path.clone(), String::new()),
-        Listed::There(there) => (
-            [&path, &there.model]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .cloned()
-                .collect::<Vec<String>>()
-                .join(" · "),
-            format!(" · {}", there.host),
-        ),
+    // Which machine a chef on another one is on, as the hub's page says.
+    let around = match &session {
+        Listed::Here(_) => String::new(),
+        Listed::There(there) => format!(" · {}", there.host),
     };
     let meta = match (closing, chef, doing) {
         (true, true, _) => "Stopping…".to_string(),
@@ -975,11 +1142,10 @@ fn Row(session: Listed, group: Option<String>, active: bool, closing: bool, now:
         (_, true, Doing::Offline) => format!("Offline{around}"),
         (_, true, Doing::Busy) => "Asking around…".to_string(),
         (_, true, _) => format!("Looks after every session{around}"),
-        (_, _, Doing::Approval) => "Needs approval".to_string(),
-        (_, _, Doing::Busy) => format!("Working · {path}"),
-        (_, _, Doing::Offline) => format!("Offline · {path}"),
-        (_, _, Doing::Idle) => place,
+        _ => session.meta(machines, &host::host_name()),
     };
+    // A dev or a worker says so: its title is the work it has, as any session's is.
+    let tagged = matches!(kind, Kind::Dev | Kind::Worker);
     let when = if doing == Doing::Idle {
         when
     } else {
@@ -1001,16 +1167,22 @@ fn Row(session: Listed, group: Option<String>, active: bool, closing: bool, now:
         "Close this session"
     };
     let class = format!(
-        "session{}{}{}",
+        "session{}{}{}{}",
         if gone { " offline" } else { "" },
-        if chef { " chef" } else { "" },
+        if kind == Kind::Session { "" } else { " " },
+        kind.class(),
         if active { " active" } else { "" }
     );
     let labelled = chef && !gone;
     let (clicked, entered, asked) = (session.clone(), session.clone(), session.clone());
     rsx! {
         if let Some(group) = group {
-            div { class: "group", "{group}" }
+            div { class: "group",
+                "{group.name}"
+                if group.this {
+                    span { class: "here", " · this machine" }
+                }
+            }
         }
         div { class: if chef { "session-row chef" } else { "session-row" },
             div {
@@ -1034,6 +1206,10 @@ fn Row(session: Listed, group: Option<String>, active: bool, closing: bool, now:
                     span { class: "when", "{when}" }
                 }
                 span { class: "meta {state}",
+                    if tagged {
+                        span { class: "kind", "{kind.class()}" }
+                        " "
+                    }
                     "{meta}"
                     if plain {
                         " "
@@ -1295,6 +1471,9 @@ mod tests {
             chef,
             dev: false,
             factory: false,
+            worker: false,
+            note: String::new(),
+            needs: false,
         }
     }
 
@@ -1392,29 +1571,173 @@ mod tests {
                 there("b2"),
             ]
         );
-        let named = groups(&rows, "laptop");
-        let named: Vec<Option<&str>> = named.iter().map(|group| group.as_deref()).collect();
+        // Each machine's are under its name, and the app knows which one it's on.
         assert_eq!(
-            named,
+            named(&rows, "laptop"),
+            ["", "laptop (this)", "", "", "box", "vps", ""]
+        );
+        assert!(many_machines(&rows, "laptop"));
+        // With one machine it's still named: what's listed is on it.
+        let alone = listed(&here, &[], "laptop");
+        assert_eq!(named(&alone, "laptop"), ["laptop (this)", ""]);
+        assert!(!many_machines(&alone, "laptop"));
+    }
+
+    /// What's put above each of `rows` (nothing is ""), marked where it's this machine.
+    fn named(rows: &[Listed], this: &str) -> Vec<String> {
+        let groups = groups(rows, this).into_iter();
+        groups
+            .map(|group| match group {
+                Some(Group { name, this: true }) => format!("{name} (this)"),
+                Some(Group { name, this: false }) => name,
+                None => String::new(),
+            })
+            .collect()
+    }
+
+    // The hub's page has these cases too (`hub/static/seal.test.mjs`): the two lists say
+    // the same of the same sessions.
+    #[test]
+    fn the_factory_and_its_devs_come_before_the_machines_and_say_where_they_stand() {
+        let there = |sid: &str, host: &str, cwd: &str, change: &dyn Fn(&mut HubSession)| {
+            let mut session = HubSession {
+                model: "m".into(),
+                ..elsewhere(sid, host, cwd, true)
+            };
+            change(&mut session);
+            session
+        };
+        let sessions = [
+            there("s3", "studio", "~/dev/notes", &|_| {}),
+            there("d2", "studio", "~/dev/web", &|s| {
+                s.dev = true;
+                s.note = "Free".into();
+            }),
+            there("s1", "laptop", "~/dev/tamale", &|s| {
+                s.title = "Fix the login bug".into();
+                s.busy = true;
+            }),
+            there("w1", "laptop", "~/wt/rate-limits", &|s| {
+                s.worker = true;
+                s.title = "Limit each client".into();
+                s.busy = true;
+            }),
+            there("f1", "laptop", "~", &|s| {
+                s.factory = true;
+                s.title = "what needs me?".into();
+                s.note = "1 for your verdict · 1 working".into();
+                s.needs = true;
+            }),
+            there("s2", "laptop", "~/dev/gone", &|s| s.online = false),
+            there("c1", "studio", "~", &|s| s.chef = true),
+            there("d1", "laptop", "~/dev/api", &|s| {
+                s.dev = true;
+                s.title = "Rate limits on search".into();
+                s.note = "Your verdict · T-1".into();
+                s.needs = true;
+            }),
+        ];
+        // Seen from a third machine, so every one of them is the hub's.
+        let rows = listed(&[], &sessions, "desk");
+        let sids: Vec<String> = rows
+            .iter()
+            .map(|row| match row.which() {
+                Which::There(sid) => sid,
+                Which::Here(id) => id.to_string(),
+            })
+            .collect();
+        assert_eq!(sids, ["c1", "f1", "d1", "d2", "s1", "w1", "s2", "s3"]);
+        assert_eq!(
+            named(&rows, "desk"),
+            ["", "Factory", "", "", "laptop", "", "", "studio"]
+        );
+        let kinds: Vec<&str> = rows.iter().map(|row| row.kind().class()).collect();
+        assert_eq!(
+            kinds,
+            ["chef", "factory", "dev", "dev", "", "worker", "", ""]
+        );
+        let titles: Vec<String> = rows.iter().map(Listed::title).collect();
+        assert_eq!(
+            titles,
             [
-                None,
-                Some("laptop"),
-                None,
-                None,
-                Some("box"),
-                Some("vps"),
-                None
+                "tamale chef",
+                "tamale factory",
+                "Rate limits on search",
+                "web",
+                "Fix the login bug",
+                "Limit each client",
+                "gone",
+                "notes"
             ]
         );
-        // With one machine there's nothing to tell apart, as on the hub's page.
-        let alone = listed(&here, &[], "laptop");
-        assert_eq!(groups(&alone, "laptop"), [None, None]);
-        let same = listed(
-            &here,
-            &[elsewhere("l1", "laptop", "~/notes", true)],
-            "laptop",
+        // Waiting for the user is one thing to see: an approval, a verdict, a sign-in.
+        let doing: Vec<Doing> = rows.iter().map(Listed::doing).collect();
+        assert_eq!(
+            doing,
+            [
+                Doing::Idle,
+                Doing::Approval,
+                Doing::Approval,
+                Doing::Idle,
+                Doing::Busy,
+                Doing::Busy,
+                Doing::Offline,
+                Doing::Idle
+            ]
         );
-        assert_eq!(groups(&same, "laptop"), [None, None, None]);
+        let metas: Vec<String> = rows[1..].iter().map(|row| row.meta(true, "desk")).collect();
+        assert_eq!(
+            metas,
+            [
+                "1 for your verdict · 1 working · laptop",
+                "Your verdict · T-1 · api · laptop",
+                "Free · studio",
+                "Working · dev/tamale",
+                "Working · wt/rate-limits",
+                "Offline · dev/gone",
+                "dev/notes · m"
+            ]
+        );
+        // With one machine there's no telling them apart to do; devs with no factory are
+        // just devs.
+        assert_eq!(rows[2].meta(false, "desk"), "Your verdict · T-1 · api");
+        let only = [rows[2].clone()];
+        assert_eq!(named(&only, "desk"), ["Devs"]);
+        let meta_of = |change: &dyn Fn(&mut HubSession)| {
+            Listed::There(there("x", "laptop", "~/dev/x", change)).meta(false, "desk")
+        };
+        assert_eq!(meta_of(&|s| s.factory = true), "The board and its devs");
+        assert_eq!(
+            meta_of(&|s| {
+                s.approval = true;
+                s.busy = true;
+            }),
+            "Needs approval"
+        );
+        assert_eq!(
+            meta_of(&|s| {
+                s.note = "Needs sign-in".into();
+                s.needs = true;
+            }),
+            "Needs sign-in · dev/x"
+        );
+
+        // This machine's own say the same, in the app's own words for where they are.
+        let mut dev = running(4, "/work/api", "Rate limits on search", false);
+        dev.dev = true;
+        dev.note = "T-1 · working".into();
+        dev.state = SessionState::Running;
+        let mut factory = running(2, "/home/me", "hi", false);
+        factory.factory = true;
+        let mut here = vec![running(9, "/work/tamale", "", false), dev, factory];
+        order(&mut here);
+        let rows = listed(&here, &[], "laptop");
+        let ids: Vec<Which> = rows.iter().map(Listed::which).collect();
+        assert_eq!(ids, [Which::Here(2), Which::Here(4), Which::Here(9)]);
+        assert_eq!(named(&rows, "laptop"), ["Factory", "", "laptop (this)"]);
+        assert_eq!(rows[1].meta(false, "laptop"), "T-1 · working · api");
+        assert_eq!(rows[1].doing(), Doing::Busy);
+        assert_eq!(rows[2].meta(false, "laptop"), "/work/tamale");
     }
 
     #[test]

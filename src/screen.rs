@@ -139,6 +139,16 @@ impl Screen {
         }
     }
 
+    /// Whether there's a terminal to run a sign-in in: a server has one only while someone
+    /// is attached.
+    pub fn has_terminal(&self) -> bool {
+        match self {
+            Self::Local { .. } => true,
+            #[cfg(unix)]
+            Self::Hosted(host) => host.attached(),
+        }
+    }
+
     /// Runs a sign-in in the terminal. The outer error means the terminal couldn't be
     /// taken back; the inner one is how the sign-in went.
     pub async fn login(&mut self, login: &mut Backend, mouse: bool) -> Result<Result<()>> {
@@ -175,8 +185,7 @@ impl Screen {
                 }
             }
             host.set_mouse(app.mouse_enabled());
-            let (cwd, session_id, title, state) = app.background_status();
-            host.publish(&cwd, &session_id, title, state);
+            host.publish(app.listing());
         }
         #[cfg(not(unix))]
         let _ = app;

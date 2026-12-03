@@ -1271,12 +1271,23 @@ impl App {
     }
 
     /// A video's blob URL and type, asked of tamale once.
-    pub async fn video(mut self, path: String) -> Result<(String, String), String> {
+    pub async fn video(self, path: String) -> Result<(String, String), String> {
+        self.file("video", path).await
+    }
+
+    /// The same for what an artifact shows, which may be a screenshot.
+    pub async fn media(self, path: String) -> Result<(String, String), String> {
+        self.file("media", path).await
+    }
+
+    /// The file at `path` on the session's machine, as a blob URL and its type: asked of
+    /// tamale once, as a `video` or as `media` (which a picture is too).
+    async fn file(mut self, kind: &'static str, path: String) -> Result<(String, String), String> {
         if let Some(got) = self.mem.read().videos.get(&path) {
             return Ok(got.clone());
         }
         let m = self
-            .request_reply("video", json!({ "path": path }), 180_000)
+            .request_reply(kind, json!({ "path": path }), 180_000)
             .await?;
         if let Some(error) = m.get("error").and_then(Value::as_str) {
             return Err(error.to_string());
@@ -1291,7 +1302,7 @@ impl App {
             .and_then(Value::as_str)
             .and_then(tamale_core::e2e::decode)
             .unwrap_or_default();
-        let url = host::blob_url(&data, &mime).ok_or("Couldn't play the video here.")?;
+        let url = host::blob_url(&data, &mime).ok_or("Couldn't show that here.")?;
         self.mem
             .write()
             .videos

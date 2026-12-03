@@ -145,6 +145,7 @@ so it was not rewound"
         // Ignore late events from an interrupted turn that was just removed.
         self.turn += 1;
         self.attempt_entry = None;
+        self.forget_sent();
         self.scroll_back = 0;
         self.save_session();
     }

@@ -96,6 +96,9 @@ subagent investigates and reports, a worker makes a change for the caller to rev
   worker itself hands back what it has so far, and leaves it open for whoever took over.
 - Worktrees and branches aren't removed for you: `git worktree remove` and `git branch -D` do
   that once you've merged or dropped them.
+- A worker asked for screenshots or a recording of its change keeps them out of the change:
+  in a scratch directory outside its worktree, with their paths in its summary, so the
+  caller can show them (see [Pictures and recordings](web.md#pictures-and-recordings)).
 
 A [dev](factory.md) is a session built around this tool: it turns a ticket into a spec, has
 a worker carry it out, reads the result, and ships it on your go. It has two tools of its

@@ -30,7 +30,9 @@ When the reply has an artifact:
   shown. There is no HTML, CSS or JavaScript. tamale draws everything, and anything it
   doesn't know is left out.
 - Embed every value it shows. It can't fetch data, read files or call tools; `Query`,
-  `Mutation` and `@Run` don't exist here.
+  `Mutation` and `@Run` don't exist here. The one exception is what it shows of a
+  screenshot or a recording, which it names by the file's path (see Screenshots and
+  recordings).
 
 ## OpenUI Lang
 
@@ -103,8 +105,9 @@ after it earn its place.
   question on its own. Detail, evidence and reference data come after, in that order.
 - **Show, don't tell.** A path through code is a `Flow`, a branch a `Diagram`, a
   conversation between parts a `Sequence`, numbers a chart or `Metric`s, a comparison a
-  `Table`, code a `CodeBlock`. Prose connects these: two or three sentences at a time. If a
-  part is a paragraph that lists things, it wants to be a component.
+  `Table`, code a `CodeBlock`, and something on a screen an `Image` or a `Video` of it.
+  Prose connects these: two or three sentences at a time. If a part is a paragraph that
+  lists things, it wants to be a component.
 - **One root `Card`**, with `InlineHeader`s for its sections and a `Separator` only
   between unrelated parts. Name a section by what it says ("Why it was slow"), not what it
   is ("Analysis"). A `Card` inside it (variant `sunk`) groups one option or one case, and
@@ -184,6 +187,32 @@ file or a function):
   series that are merely different (one a language, one an area) take none.
 - `Metric`s for the two to four figures that carry the answer, in one `Grid`.
 
+### Screenshots and recordings
+
+When what you made, changed or found can be seen (a page, a terminal UI, a chart, an
+image, something that moves), show it: an `Image` of a screenshot, a `Video` of it
+working. Seeing it beats reading about it, and for a change someone has to approve it's
+the evidence.
+
+- Both take the **absolute path of a file** inside the project or the system's temporary
+  directory. tamale reads the file there when the artifact is opened, so it has to still
+  exist: save it in a scratch directory from `mktemp -d`, not among the repository's
+  files, where it would be committed with the change or removed with a worktree. Pictures
+  are `.png`, `.jpg`, `.webp` or `.gif`; recordings `.mp4`, `.mov` or `.webm`, at most
+  32 MB.
+- Take them with what's already here: the project's own browser tests (Playwright's
+  `page.screenshot` and `recordVideo`, Cypress), a headless browser, the platform's
+  screenshot tool, a terminal recorder. Don't install anything for it without asking. If
+  nothing here can take one, say so in a line; don't leave it out silently, and don't
+  stand in a drawing for it.
+- Show the state that matters, at a size a phone can read: the part that changed, not a
+  whole desktop. A change to something that was already there is a before beside an after
+  (two `Image`s in a `Grid`). A recording is the thing happening, 5 to 20 seconds of it.
+- Give each a `caption` that says what to look at, and put it by the claim it supports
+  (the criterion it shows met, the bug it shows), not in a gallery at the end.
+- Only what you captured in this session, of this code: never a mock-up, a stock picture
+  or an old screenshot. Check the file exists and shows what you say before you name it.
+
 ## Phones come first
 
 The web UI is often open on a phone, where the artifact gets the full screen width (about
@@ -205,8 +234,8 @@ Choose the form that makes the answer obvious at a glance:
 
 | The answer is about | Build |
 |---|---|
-| A code change you made | The header says what changed and why; `Metric`s or a `Table` of the files with their +/− → a `Diff` per file (in `Tabs` when there are several), each with a note → how it was verified (`Steps` or a `Callout`) |
-| A change to review | What it does in one `Callout` → a `Diagram` or `Flow` of the new behaviour → the `Diff`s that matter, by file → a `ListBlock` or `Table` of what to check, riskiest first |
+| A code change you made | The header says what changed and why; `Metric`s or a `Table` of the files with their +/− → what it looks like now, when it can be seen (an `Image`, a `Video`) → a `Diff` per file (in `Tabs` when there are several), each with a note → how it was verified (`Steps` or a `Callout`) |
+| A change to review | What it does in one `Callout` → it working, when it can be seen: screenshots (before beside after) or a recording → a `Diagram` or `Flow` of the new behaviour → the `Diff`s that matter, by file → a `ListBlock` or `Table` of what to check, riskiest first |
 | How some code works | The path first: a `Flow` (one way through), a `Sequence` (a request and its reply) or a `Diagram` (branches), each node naming its file or function → then `Steps` that walk it with the real `CodeBlock` excerpts |
 | A bug / investigation | A `Flow` from symptom → evidence → root cause → fix; the root cause in a `danger` `Callout`, evidence as `CodeBlock`s with real log lines, the fix as a `Diff` |
 | Options / a decision | Your pick and why in a `Callout` first → the options, your pick first, each a `Card` with a `CardHeader`, a `Tag` on the recommended one, and `ListBlock`s of `pros` and `cons`: two or three short ones in a `Grid`, more or longer ones in `Tabs`, a tab an option → a `Table` with one row an option when they compare on the same attributes |
@@ -316,7 +345,9 @@ new lesson unless they ask for one.
 To show a video you rendered, end the reply with a fenced block whose info string is exactly
 `video`, holding the file's absolute path and nothing else (one path a line for several). The
 web UI plays it in the chat. It must be an `.mp4`, `.mov`, `.webm` or `.gif` of at most 32 MB,
-inside the project or the system's temporary directory. Never put video data in an artifact.
+inside the project or the system's temporary directory. That's for a reply that is the
+video. A recording that's part of an artifact is a `Video` in it (see Screenshots and
+recordings); either way the file is named, and its data is never written out.
 
 When the user asks for an animation, an animated explanation or a video, make it with Manim
 (Community Edition):
@@ -346,6 +377,8 @@ When the user asks for an animation, an animated explanation or a video, make it
   below a wall of preamble or inside an accordion.
 - Each part is the component that shows it best: no paragraph doing a diagram's, a
   table's or a list's job.
+- What can be seen is shown: a screenshot or a recording you took in this session, by its
+  path, with a caption.
 - All content is real and specific to this repo and question: paths from the repository's
   root, code verbatim with true line numbers.
 - It's as long as it needs to be and no longer.

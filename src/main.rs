@@ -9,6 +9,7 @@ mod chef;
 mod cli;
 mod clipboard;
 mod config;
+mod desktop;
 mod dev;
 mod diff;
 mod factory;
@@ -50,6 +51,9 @@ fn main() -> Result<()> {
     if cli.version {
         println!("tamale {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if let Some(args) = &cli.local {
+        return desktop::run(args);
     }
     #[cfg(unix)]
     if cli.server {
@@ -111,6 +115,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
             chef: cli.chef,
             dev: cli.dev,
             factory: cli.factory,
+            worker: cli.worker.is_some(),
         };
         let host = cli
             .server
@@ -212,6 +217,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
             chef: cli.chef,
             dev: cli.dev,
             factory: cli.factory,
+            worker: cli.worker.is_some(),
         };
         return background::client::start_and_attach(kind).await;
     }
@@ -230,13 +236,16 @@ async fn start(cli: cli::Cli) -> Result<()> {
     if cli.dev {
         app.set_dev();
     }
-    match cli.resume {
-        Some(cli::Resume::Latest) => match session::list(Some(&std::env::current_dir()?)).first() {
-            Some(latest) => app.resume(&latest.id),
-            None => app.resume_command(None),
-        },
-        Some(cli::Resume::Pick) => app.resume_command(None),
-        None => {}
+    match (&cli.session, cli.resume) {
+        (Some(id), _) => app.resume(id),
+        (None, Some(cli::Resume::Latest)) => {
+            match session::list(Some(&std::env::current_dir()?)).first() {
+                Some(latest) => app.resume(&latest.id),
+                None => app.resume_command(None),
+            }
+        }
+        (None, Some(cli::Resume::Pick)) => app.resume_command(None),
+        (None, None) => {}
     }
     for note in ignored {
         app.on_web(Err(note));
@@ -258,6 +267,8 @@ async fn start(cli: cli::Cli) -> Result<()> {
     if choose_backend {
         app.ask_for_backend();
     }
+    // A sign-in that's about to run out is said up front, not found out mid-work.
+    app.warn_of_expiry();
     #[cfg(unix)]
     if matches!(screen, Screen::Hosted(_)) {
         app.set_detachable();
@@ -581,7 +592,13 @@ async fn run(
             if app.should_quit {
                 break;
             }
-            if let Some(mut request) = app.take_login_request() {
+            if !screen.has_terminal() {
+                // No terminal to sign in at: the web UI's page takes the user through it.
+                if let Some(request) = app.take_login_request() {
+                    app.sign_in_without_terminal(request);
+                    dirty = true;
+                }
+            } else if let Some(mut request) = app.take_login_request() {
                 // The sign-in prompt needs the real terminal (and its keyboard input).
                 if let Some(Browser {
                     server,
@@ -742,6 +759,13 @@ async fn run(
                             app.take_ticket(id, title, text)
                         }
                         web::WebEvent::Verdict { go, feedback } => app.verdict(go, &feedback),
+                        web::WebEvent::SignIn { op, code } => match op.as_str() {
+                            "start" => app.web_sign_in(),
+                            "code" => app.web_sign_in_code(&code),
+                            "cancel" => app.web_sign_in_cancel(),
+                            "check" => app.web_sign_in_check(),
+                            _ => {}
+                        },
                         web::WebEvent::FactoryOp { tab, seq, request } => {
                             if let Some(web) = &web {
                                 let replier = web.replier();

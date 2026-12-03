@@ -56,7 +56,7 @@ pub(super) trait Cli: Sized {
     /// Runs one turn and reports how it went.
     async fn run(self, turn: Turn, ctx: TurnCtx, tx: mpsc::UnboundedSender<AgentEvent>) {
         if let Err(e) = self.run_turn(turn, ctx, &tx).await {
-            let _ = tx.send(AgentEvent::Error(format!("{e:#}")));
+            let _ = tx.send(failure(e, ""));
         }
         let _ = tx.send(AgentEvent::Done);
     }
@@ -80,9 +80,32 @@ pub(super) trait Cli: Sized {
         }
         .await;
         if let Err(e) = result {
-            let _ = tx.send(AgentEvent::Error(format!("compaction failed: {e:#}")));
+            let _ = tx.send(failure(e, "compaction failed: "));
         }
         let _ = tx.send(AgentEvent::Done);
+    }
+}
+
+/// A run stopped because the CLI isn't signed in: its sign-in expired, or it was signed
+/// out. With what the CLI said.
+#[derive(Debug)]
+pub(super) struct SignedOut(pub(super) String);
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignedOut {}
+
+/// The event for a run that failed with `error` (`what` says what was being done, if it
+/// wasn't a turn). A sign-in that was refused is told apart, so the app can have the user
+/// sign in again rather than show what the CLI said about it.
+fn failure(error: anyhow::Error, what: &str) -> AgentEvent {
+    match error.downcast_ref::<SignedOut>() {
+        Some(SignedOut(said)) => AgentEvent::SignedOut(said.clone()),
+        None => AgentEvent::Error(format!("{what}{error:#}")),
     }
 }
 
@@ -108,11 +131,14 @@ pub(super) fn tools(
 pub(super) struct Outcome {
     pub(super) is_error: bool,
     pub(super) text: String,
+    /// Whether the failure is the sign-in being refused, where the CLI says what kind of
+    /// failure it is (Claude Code does). `None` leaves it to what the error reads like.
+    pub(super) signed_out: Option<bool>,
 }
 
 impl Outcome {
-    /// The run's error, if it failed. One that reads like not being signed in points to
-    /// `/login`.
+    /// The run's error, if it failed. One that says or reads like not being signed in is a
+    /// [`SignedOut`].
     pub(super) fn into_result<C: Cli>(self) -> Result<()> {
         if !self.is_error {
             return Ok(());
@@ -124,8 +150,11 @@ impl Outcome {
             self.text.trim().to_string()
         };
         let lower = text.to_lowercase();
-        if C::SIGN_IN_ERRORS.iter().any(|sign| lower.contains(sign)) {
-            bail!("{text}\nRun /login to sign in to {name}.");
+        let signed_out = self
+            .signed_out
+            .unwrap_or_else(|| C::SIGN_IN_ERRORS.iter().any(|sign| lower.contains(sign)));
+        if signed_out {
+            return Err(SignedOut(text).into());
         }
         bail!("{text}")
     }

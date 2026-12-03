@@ -313,7 +313,7 @@ pub fn ticket_id(key: &str) -> String {
 }
 
 /// The last part of a path.
-fn folder(path: &str) -> Option<&str> {
+pub(super) fn folder(path: &str) -> Option<&str> {
     path.trim_end_matches('/')
         .rsplit('/')
         .next()

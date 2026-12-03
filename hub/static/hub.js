@@ -11,7 +11,10 @@
 // this is the one place that sees them all. The hub only ever gets a key's auth value; a
 // session's page only the handshake's secret, in the fragment of the redirect into it.
 
-import { fromKey, isKey, newKey, qrRows, qrSvg, ticketFits, toBase64Url, unseal, withLabels } from '/seal.js';
+import {
+  fromKey, groupOf, isKey, kindOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf, toBase64Url,
+  unseal, withLabels,
+} from '/seal.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -175,31 +178,6 @@ function el(tag, className, text) {
   return node;
 }
 
-const stateOf = (s) => (!s.online ? 'offline' : s.approval ? 'approval' : s.busy ? 'busy' : 'idle');
-
-/** The last two parts of a path: enough to tell projects apart in a narrow list. */
-function shortPath(path) {
-  const parts = (path || '').split('/').filter(Boolean);
-  return parts.length > 2 ? parts.slice(-2).join('/') : path || '';
-}
-
-const titleOf = (s) => (s.chef ? 'tamale chef' : s.title || shortPath(s.cwd).split('/').pop() || 'New session');
-
-/**
- * The list's order, which only depends on where sessions are: rows that move when one gets
- * busy would be under the pointer one moment and gone the next, and would change what
- * Alt+1 means. The dots say what's going on. Gone machines sink, each to the end of its own.
- */
-function ordered(sessions) {
-  // A chef, which looks after all the others, comes first.
-  const by = (s) => [s.chef ? 0 : 1, s.host || '', s.online ? 0 : 1, s.cwd || '', s.sid];
-  return [...sessions].sort((a, b) => {
-    const [x, y] = [by(a), by(b)];
-    const i = x.findIndex((v, n) => v !== y[n]);
-    return i < 0 ? 0 : x[i] < y[i] ? -1 : 1;
-  });
-}
-
 /** A small inline icon, drawn with stroke like the rest of the page's. */
 function icon(path) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -216,10 +194,11 @@ const CROSS = 'm4.5 4.5 7 7M11.5 4.5l-7 7';
 /** The chef's on/off pill. */
 const chefPill = (on) => el('span', `switch ${on ? 'on' : 'off'}`, on ? 'On' : 'Off');
 
-function sessionItem(s, showKey) {
+function sessionItem(s, showKey, machines) {
   const state = stateOf(s);
+  const kind = kindOf(s);
   const closing = ending.has(s.sid);
-  const link = el('a', `session ${state === 'offline' ? 'offline' : ''}${s.chef ? ' chef' : ''}`);
+  const link = el('a', `session${state === 'offline' ? ' offline' : ''}${kind ? ` ${kind}` : ''}`);
   link.href = s.open;
   link.dataset.sid = s.sid;
   link.append(s.chef ? el('span', 'chef-mark', '🫔') : el('span', `dot ${state}`), el('span', 'title', titleOf(s)));
@@ -227,10 +206,9 @@ function sessionItem(s, showKey) {
   const meta = el('span', `meta ${state}`);
   if (closing) meta.textContent = s.chef ? 'Stopping…' : 'Closing…';
   else if (s.chef) meta.textContent = state === 'offline' ? `Offline · ${s.host}` : state === 'busy' ? 'Asking around…' : `Looks after every session · ${s.host}`;
-  else if (state === 'approval') meta.textContent = 'Needs approval';
-  else if (state === 'busy') meta.textContent = `Working · ${shortPath(s.cwd)}`;
-  else if (state === 'offline') meta.textContent = `Offline · ${shortPath(s.cwd)}`;
-  else meta.textContent = [shortPath(s.cwd), s.model].filter(Boolean).join(' · ');
+  else meta.textContent = metaOf(s, machines);
+  // A dev or a worker says so: its title is the work it has, as any session's is.
+  if (kind === 'dev' || kind === 'worker') meta.prepend(el('span', 'kind', kind), ' ');
   if (!s.encrypted) meta.append(' ', el('span', 'tag', 'not encrypted'));
   link.append(meta);
   const details = [s.host, s.cwd, s.model];
@@ -323,18 +301,18 @@ function setView(view) {
 
 function drawList(showKey = listShowsKey) {
   listShowsKey = showKey;
-  const hosts = new Set(sessions.filter((s) => !s.chef).map((s) => s.host));
+  const machines = new Set(sessions.filter((s) => !s.chef).map((s) => s.host)).size > 1;
   const nodes = [];
   // The chef is a switch: listed first, on or off.
   if (sessions.length && !sessions.some((s) => s.chef)) nodes.push(chefOff());
-  let host = null;
+  let group = null;
   for (const s of sessions) {
-    // A chef stands above the machines, so it starts no group.
-    if (!s.chef) {
-      if (hosts.size > 1 && s.host !== host) nodes.push(el('div', 'group', s.host));
-      host = s.host;
-    }
-    nodes.push(sessionItem(s, showKey));
+    // What it's listed under: the factory with its devs, then each machine by name. A chef
+    // stands above them all, so it starts no group.
+    const under = groupOf(s, sessions);
+    if (under !== null && under !== group) nodes.push(el('div', 'group', under));
+    group = under;
+    nodes.push(sessionItem(s, showKey, machines));
   }
   // Every few seconds: don't take away the row under the keyboard if nothing changed.
   const shape = nodes.map((n) => n.outerHTML).join('');
@@ -351,7 +329,7 @@ function drawCurrent() {
     row.classList.toggle('active', row.dataset.sid === current);
   }
   const showing = sessions?.find((s) => s.sid === current);
-  const waiting = (sessions ?? []).filter((s) => s.approval && s.sid !== current).length;
+  const waiting = (sessions ?? []).filter((s) => (s.approval || s.needs) && s.online && s.sid !== current).length;
   $('back-badge').textContent = waiting;
   $('back-badge').hidden = !waiting;
   $('bar-title').textContent = current ? (showing ? titleOf(showing) : '') : 'Keys';
