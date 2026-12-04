@@ -414,6 +414,88 @@ final class TamaleUITests: XCTestCase {
         XCTAssertTrue(text(app, containing: "Show me the plan").exists)
     }
 
+    /// The factory and a dev, listed first under their machine; the factory's board, a ticket
+    /// up for review with its verdict, a new ticket; and the dev's own verdict card. Needs the
+    /// stand-in factory and dev on the hub: run by apple/scripts/factory.sh --test.
+    func testTheFactorysBoardAndADevsVerdict() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let key = env["TAMALE_DEBUG_KEY"], let hub = env["TAMALE_DEBUG_HUB"],
+              env["TAMALE_DEBUG_FACTORY"] != nil else {
+            throw XCTSkip("run apple/scripts/factory.sh --test")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["TAMALE_DEBUG_KEY": key, "TAMALE_DEBUG_HUB": hub]
+        app.launch()
+
+        let factory = text(app, containing: "tamale factory")
+        wait(factory, app, timeout: 30)
+        wait(text(app, containing: "factory · 1 dev"), app, timeout: 10)
+        attach(app, "the list")
+        factory.tap()
+
+        // The board first, in sections.
+        let review = app.descendants(matching: .any).matching(identifier: "ticket-T-1").firstMatch
+        wait(review, app, timeout: 30)
+        XCTAssertTrue(text(app, containing: "Dark mode for the dashboard").exists)
+        XCTAssertTrue(app.segmentedControls["factory-view"].buttons["Board"].isSelected)
+        attach(app, "the board")
+
+        // A ticket up for review: the review, and the verdict asked once more.
+        review.tap()
+        wait(text(app, containing: "Up for review"), app, timeout: 10)
+        wait(text(app, containing: "token bucket per client key"), app, timeout: 10)
+        let go = app.buttons["verdict-go"]
+        wait(go, app, timeout: 5)
+        attach(app, "a review")
+        go.tap()
+        wait(app.buttons["verdict-go-sure"], app, timeout: 5)
+        XCTAssertTrue(text(app, containing: "Ship it by the ticket's ship plan?").exists)
+        attach(app, "go, asked once more")
+        app.buttons["Not yet"].tap()
+        app.buttons["verdict-nogo"].tap()
+        let feedback = app.textFields["What should change? A fresh worker gets this."]
+        wait(feedback, app, timeout: 5)
+        feedback.typeText("Use a shared store")
+        app.buttons["Send it back"].tap()
+        // Sent back: the stand-in dev takes it on again, for a second round.
+        wait(app.buttons["board-new-ticket"], app, timeout: 10)
+        wait(text(app, containing: "round 2"), app, timeout: 30)
+
+        // A new ticket.
+        app.buttons["board-new-ticket"].tap()
+        let title = app.textFields["ticket-title"]
+        wait(title, app, timeout: 5)
+        title.tap()
+        title.typeText("Written on the phone")
+        app.buttons["ticket-save"].tap()
+        wait(text(app, containing: "Written on the phone"), app, timeout: 15)
+        attach(app, "a new ticket")
+
+        // The chat is a tap away.
+        app.segmentedControls["factory-view"].buttons["Chat"].tap()
+        wait(text(app, containing: "What needs me right now?"), app, timeout: 10)
+
+        // The dev: its ticket, and the verdict card.
+        app.navigationBars.buttons.firstMatch.tap()
+        let dev = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'dev'"))
+            .matching(NSPredicate(format: "label CONTAINS '~/dev/api'")).firstMatch
+        wait(dev, app, timeout: 10)
+        dev.tap()
+        wait(app.descendants(matching: .any).matching(identifier: "dev-ticket").firstMatch, app, timeout: 30)
+        let devGo = app.buttons["dev-go"]
+        wait(devGo, app, timeout: 30)
+        attach(app, "a dev up for review")
+        devGo.tap()
+        wait(app.buttons["dev-go-sure"], app, timeout: 5)
+        attach(app, "the dev's go, asked once more")
+        app.buttons["dev-go-sure"].tap()
+        // It ships: the card goes.
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: app.buttons["dev-go"])
+        waitForExpectations(timeout: 30)
+        attach(app, "the dev shipping")
+    }
+
     /// The agent's questions: options to tap, one or several, an answer of your own, and the
     /// answers sent together.
     func testAnswersTheAgentsQuestions() throws {

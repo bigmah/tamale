@@ -86,6 +86,7 @@ apple/
       Sealed.swift       sealed labels and status
       Channel.swift      one session socket: handshake, box/unbox, reconnect
       Messages.swift     Codable for the /web messages
+      Factory.swift      a factory's board, a dev's word, and what the board asks (factory_op)
       Session.swift      @Observable model: entries, status, approval, artifacts
   Fixtures/              test vectors and message samples produced by Rust
 ```

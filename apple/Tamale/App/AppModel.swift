@@ -28,14 +28,20 @@ struct SessionRow: Identifiable {
     var label: SessionLabel
     var title: String
     var model: String
+    /// Where it stands beyond busy or idle ("1 for your verdict · 2 working"), from its
+    /// sealed status, and whether that waits for the user.
+    var note: String
+    var needs: Bool
 
     init(account: Account, session: HubSession) {
         self.account = account
         self.session = session
-        let shown = session.shown(with: account.key)
-        label = shown.label
-        title = shown.title
-        model = shown.model
+        let opened = session.shownWithNote(with: account.key)
+        label = opened.shown.label
+        title = opened.shown.title
+        model = opened.shown.model
+        note = opened.note
+        needs = opened.needs
     }
 
     /// `host:~/dir`, as the hub's page shows it.
@@ -48,10 +54,20 @@ struct SessionRow: Identifiable {
         }
     }
 
-    var shownTitle: String { isChef ? "tamale chef" : title.isEmpty ? "New session" : title }
+    var shownTitle: String {
+        if isChef { return "tamale chef" }
+        if isFactory { return "tamale factory" }
+        return title.isEmpty ? "New session" : title
+    }
 
     /// The tamale chef, which looks after the key's other sessions (see docs/chef.md).
     var isChef: Bool { label.chef }
+    /// The tamale factory, and a dev it hands tickets to (see docs/factory.md).
+    var isFactory: Bool { label.factory }
+    var isDev: Bool { label.dev }
+
+    /// The machine it's listed under, as on the hub's page.
+    var machine: String { label.host.isEmpty ? "Another machine" : label.host }
 }
 
 enum Route: Hashable {
