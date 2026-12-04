@@ -1,0 +1,219 @@
+{
+  "factory": {
+    "available": [
+      {
+        "cwd": "~/dev/docs",
+        "here": true,
+        "host": "studio",
+        "id": "4f2a9c1e",
+        "model": "claude-opus-4",
+        "name": "",
+        "phase": "",
+        "problem": null,
+        "state": "idle",
+        "step": "",
+        "ticket": ""
+      }
+    ],
+    "devs": [
+      {
+        "cwd": "~/dev/api",
+        "here": true,
+        "host": "studio",
+        "id": "dev-1",
+        "model": "claude-opus-4",
+        "name": "api",
+        "phase": "working",
+        "problem": null,
+        "state": "working",
+        "step": "Run the tests",
+        "ticket": "T-3"
+      },
+      {
+        "cwd": "~/dev/web",
+        "here": true,
+        "host": "studio",
+        "id": "dev-2",
+        "model": "claude-opus-4",
+        "name": "web",
+        "phase": "review",
+        "problem": null,
+        "state": "idle",
+        "step": "",
+        "ticket": "T-4"
+      },
+      {
+        "cwd": "~/dev/infra",
+        "here": false,
+        "host": "laptop",
+        "id": "dev-3",
+        "model": "claude-opus-4",
+        "name": "infra",
+        "phase": "",
+        "problem": "Its machine isn't connected to the hub.",
+        "state": "offline",
+        "step": "",
+        "ticket": ""
+      }
+    ],
+    "host": "studio",
+    "problem": null,
+    "tickets": [
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000001,
+        "description": "Write the changelog, as described.",
+        "dev": "",
+        "effort": "M",
+        "id": "T-1",
+        "note": "",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "round": 0,
+        "ship_plan": "Merge into main and push.",
+        "status": "backlog",
+        "title": "Write the changelog",
+        "updated": 1700000101
+      },
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000002,
+        "description": "Paginate search, as described.",
+        "dev": "dev-1",
+        "effort": "M",
+        "id": "T-2",
+        "note": "",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "round": 0,
+        "ship_plan": "Merge into main and push.",
+        "status": "ready",
+        "title": "Paginate search",
+        "updated": 1700000102
+      },
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000003,
+        "description": "Cache the index, as described.",
+        "dev": "dev-1",
+        "effort": "M",
+        "id": "T-3",
+        "note": "",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "round": 1,
+        "ship_plan": "Merge into main and push.",
+        "status": "working",
+        "title": "Cache the index",
+        "updated": 1700000103
+      },
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000004,
+        "description": "Rate limit search, as described.",
+        "dev": "dev-2",
+        "effort": "M",
+        "id": "T-4",
+        "note": "Search is rate limited per client, with tests.",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "review": {
+          "asked": [
+            {
+              "answer": "It **smooths** bursts.",
+              "error": false,
+              "html": "<p>It <strong>smooths</strong> bursts.</p>",
+              "question": "Why a bucket?"
+            },
+            {
+              "answer": null,
+              "error": false,
+              "html": "",
+              "question": "And across instances?"
+            }
+          ],
+          "branch": "tamale/rate-limits",
+          "code": true,
+          "feedback": [
+            "Use a bucket, not a fixed window."
+          ],
+          "headline": "Search is rate limited per client, with tests.",
+          "html": "<p><strong>Search is rate limited per client, with tests.</strong> Requests past 10 a second get a <code>429</code> with a <code>Retry-After</code>.</p><ul><li><code>src/limit.rs</code> is new: a token bucket per client key, refilled on read.</li><li><code>src/search.rs</code> checks the bucket before it queries, and answers <code>429</code> when it&#39;s empty.</li><li><code>tests/limit.rs</code> covers the burst, the refill and two clients not sharing a bucket.</li></ul><div class=\"artifact\" data-src=\"/artifact/a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0\" data-title=\"Rate limits on search\" data-done=\"1\" data-source=\"title = &quot;Rate limits on search&quot;\nroot = Stack([summary, criteria, risks])\nsummary = Card([CardHeader(&quot;What changed&quot;, &quot;3 files, +142 −6&quot;), TextContent(&quot;A token bucket per client key guards `/api/search`. The bucket holds 10 tokens and refills at 10 a second, so a burst of 10 is fine and the 11th request in a second is refused with how long to wait.&quot;)])\ncriteria = Card([CardHeader(&quot;Against the acceptance criteria&quot;), Table([Col(&quot;Criterion&quot;, [&quot;429 past 10 requests a second&quot;, &quot;Retry-After says how long&quot;, &quot;Clients don&#39;t share a limit&quot;, &quot;Existing search tests pass&quot;]), Col(&quot;Status&quot;, [&quot;Met&quot;, &quot;Met&quot;, &quot;Met&quot;, &quot;Met&quot;]), Col(&quot;Checked by&quot;, [&quot;tests/limit.rs: burst&quot;, &quot;tests/limit.rs: retry_after&quot;, &quot;tests/limit.rs: two_clients&quot;, &quot;cargo test, 48 passed&quot;])])])\nrisks = Callout(&quot;warning&quot;, &quot;One thing to know&quot;, &quot;The buckets live in memory, so the limit is per process: two instances behind a balancer each allow 10 a second. The ticket didn&#39;t ask for a shared store.&quot;)\n\"></div><p>Shipping merges <code>tamale/rate-limits</code> into <code>main</code> and pushes, as the ship plan says.</p>",
+          "md": "**Search is rate limited per client, with tests.** Requests past 10 a second get a `429` with a `Retry-After`.\n\n- `src/limit.rs` is new: a token bucket per client key, refilled on read.\n- `src/search.rs` checks the bucket before it queries, and answers `429` when it's empty.\n- `tests/limit.rs` covers the burst, the refill and two clients not sharing a bucket.\n\n```openui\ntitle = \"Rate limits on search\"\nroot = Stack([summary, criteria, risks])\nsummary = Card([CardHeader(\"What changed\", \"3 files, +142 −6\"), TextContent(\"A token bucket per client key guards `/api/search`. The bucket holds 10 tokens and refills at 10 a second, so a burst of 10 is fine and the 11th request in a second is refused with how long to wait.\")])\ncriteria = Card([CardHeader(\"Against the acceptance criteria\"), Table([Col(\"Criterion\", [\"429 past 10 requests a second\", \"Retry-After says how long\", \"Clients don't share a limit\", \"Existing search tests pass\"]), Col(\"Status\", [\"Met\", \"Met\", \"Met\", \"Met\"]), Col(\"Checked by\", [\"tests/limit.rs: burst\", \"tests/limit.rs: retry_after\", \"tests/limit.rs: two_clients\", \"cargo test, 48 passed\"])])])\nrisks = Callout(\"warning\", \"One thing to know\", \"The buckets live in memory, so the limit is per process: two instances behind a balancer each allow 10 a second. The ticket didn't ask for a shared store.\")\n```\n\nShipping merges `tamale/rate-limits` into `main` and pushes, as the ship plan says.",
+          "round": 2
+        },
+        "round": 2,
+        "ship_plan": "Merge into main and push.",
+        "status": "review",
+        "title": "Rate limit search",
+        "updated": 1700000104
+      },
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000005,
+        "description": "Fix the login redirect, as described.",
+        "dev": "",
+        "effort": "M",
+        "id": "T-5",
+        "note": "Deployed.",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "round": 0,
+        "ship_plan": "Merge into main and push.",
+        "status": "done",
+        "title": "Fix the login redirect",
+        "updated": 1700000105
+      },
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000006,
+        "description": "Upgrade the HTTP client, as described.",
+        "dev": "",
+        "effort": "M",
+        "id": "T-6",
+        "note": "The tests don't build on main.",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "round": 0,
+        "ship_plan": "Merge into main and push.",
+        "status": "failed",
+        "title": "Upgrade the HTTP client",
+        "updated": 1700000106
+      }
+    ],
+    "trash": [
+      {
+        "acceptance": "- It works\n- Tests pass",
+        "created": 1700000007,
+        "description": "An idea for later, as described.",
+        "dev": "",
+        "effort": "M",
+        "id": "T-7",
+        "note": "",
+        "project": "api",
+        "repos": [
+          "~/dev/api"
+        ],
+        "round": 0,
+        "ship_plan": "Merge into main and push.",
+        "status": "backlog",
+        "title": "An idea for later",
+        "trashed": 1700000500,
+        "updated": 1700000107
+      }
+    ]
+  },
+  "t": "factory"
+}

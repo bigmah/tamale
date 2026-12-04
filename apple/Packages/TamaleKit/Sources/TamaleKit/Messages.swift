@@ -133,10 +133,21 @@ public struct SessionStatus: Codable, Equatable, Sendable {
     /// Where the goal stands, as the terminal shows it: "goal 3/20 · 4m", "goal paused 3/20", ….
     public var goalState: String?
     public var queued: [String]
+    /// A dev, which takes tickets and sees them through (its `Dev` says how).
+    public var dev: Bool
+    /// The tamale factory, which hands tickets to devs (its `Factory` is the board).
+    public var factory: Bool
+    /// What a list calls it, where that isn't its first prompt: a dev is called by its ticket.
+    public var listedAs: String
+    /// Where it stands in a few words ("T-3 · working", "1 for your verdict · 2 working"),
+    /// and whether that's waiting for the user.
+    public var note: String
+    public var needs: Bool
 
     enum CodingKeys: String, CodingKey {
         case project, cwd, dirs, model, backend, mode, effort, thinking, running, compacting, since
-        case step, steps, context, window, cost, goal, queued
+        case step, steps, context, window, cost, goal, queued, dev, factory, note, needs
+        case listedAs = "listed_as"
         case stepSince = "step_since", stepKind = "step_kind", subSteps = "sub_steps"
         case signedIn = "signed_in", inputTokens = "input_tokens", outputTokens = "output_tokens"
         case costPartial = "cost_partial", goalState = "goal_state"
@@ -173,6 +184,11 @@ public struct SessionStatus: Codable, Equatable, Sendable {
         goal = get(.goal, nil as String?)
         goalState = get(.goalState, nil as String?)
         queued = get(.queued, [])
+        dev = get(.dev, false)
+        factory = get(.factory, false)
+        listedAs = get(.listedAs, "")
+        note = get(.note, "")
+        needs = get(.needs, false)
     }
 
     public var busy: Bool { running || compacting }
@@ -348,6 +364,12 @@ public enum Incoming: Equatable, Sendable {
     /// A page of history from before `before`.
     case older(before: Int, from: Int, items: [Entry])
     case diff(DiffReply)
+    /// A factory's board.
+    case factory(Factory)
+    /// Where a dev is with its ticket.
+    case dev(Dev?)
+    /// A factory's answer to a `factory_op`, by the `seq` it was asked with.
+    case factoryOp(FactoryOpReply)
     case other(String)
 
     struct Head: Decodable { var t: String }
@@ -357,6 +379,8 @@ public enum Incoming: Equatable, Sendable {
     struct QuestionBody: Decodable { var question: QuestionSet? }
     struct LoadingBody: Decodable { var bytes: Int }
     struct OlderBody: Decodable { var before: Int; var from: Int; var items: [Entry] }
+    struct FactoryBody: Decodable { var factory: Factory }
+    struct DevBody: Decodable { var dev: Dev? }
 
     public static func decode(_ text: String) throws -> Incoming {
         let data = Data(text.utf8)
@@ -376,6 +400,9 @@ public enum Incoming: Equatable, Sendable {
             let body = try d.decode(OlderBody.self, from: data)
             return .older(before: body.before, from: body.from, items: body.items)
         case "diff": return .diff(try d.decode(DiffReply.self, from: data))
+        case "factory": return .factory(try d.decode(FactoryBody.self, from: data).factory)
+        case "dev": return .dev(try d.decode(DevBody.self, from: data).dev)
+        case "factory_op": return .factoryOp(try d.decode(FactoryOpReply.self, from: data))
         default: return .other(t)
         }
     }
@@ -399,6 +426,10 @@ public enum Outgoing: Equatable, Sendable {
     case diff(seq: Int)
     /// Ends the session, as `tamale kill` would on its machine; it stays saved there.
     case close
+    /// Asks a factory's board for something; the reply comes as `factory_op` with `seq`.
+    case factoryOp(seq: Int, FactoryOp)
+    /// A dev's own verdict on what it put up for review, as its page's card sends it.
+    case verdict(go: Bool, feedback: String)
 
     public var json: String {
         var object: [String: Any]
@@ -414,6 +445,11 @@ public enum Outgoing: Equatable, Sendable {
         case .older(let before): object = ["t": "older", "before": before]
         case .diff(let seq): object = ["t": "diff", "seq": seq]
         case .close: object = ["t": "close"]
+        case .factoryOp(let seq, let op):
+            object = op.object
+            object["t"] = "factory_op"
+            object["seq"] = seq
+        case .verdict(let go, let feedback): object = ["t": "verdict", "go": go, "feedback": feedback]
         }
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)

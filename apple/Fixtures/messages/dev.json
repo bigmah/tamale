@@ -1,0 +1,14 @@
+{
+  "dev": {
+    "base": "1111111111111111111111111111111111111111",
+    "branch": "tamale/rate-limits",
+    "headline": "Search is rate limited per client, with tests.",
+    "phase": "review",
+    "review": "**Search is rate limited per client.**",
+    "round": 2,
+    "ticket": "T-4",
+    "title": "Rate limit search",
+    "worktree": "/home/me/.tamale/worktrees/rate-limits"
+  },
+  "t": "dev"
+}

@@ -280,6 +280,7 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
         mirror.update(&view(&history));
         mirror.older(2)
     };
+    let (factory, dev) = factory_messages();
     let entries = fix(&sent[0]);
     let status = fix(&sent[1]);
     let approval = fix(&sent[2]);
@@ -324,7 +325,157 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
             "diff-error.json",
             json!({ "t": "diff", "error": "/tmp is not inside a git repository" }),
         ),
+        ("factory.json", factory),
+        ("dev.json", dev),
+        (
+            "factory-op.json",
+            json!({ "t": "factory_op", "seq": 4, "ok": true, "message": "T-2 is in ready." }),
+        ),
+        (
+            "factory-op-error.json",
+            json!({ "t": "factory_op", "seq": 5, "ok": false, "error": "There's no ticket T-99." }),
+        ),
     ]
+}
+
+/// A factory's board as its page gets it (a ticket in each status, one up for review with
+/// a question asked and a no go before, devs on two machines, one in the trash), and a
+/// dev's word on where it is with its ticket, with the review's artifact id made fixed.
+fn factory_messages() -> (Value, Value) {
+    use crate::web::wire::{Asked, Dev, Factory, FactoryDev, Review, Ticket};
+    let ticket = |id: &str, title: &str, status: &str, n: u64| Ticket {
+        id: id.into(),
+        title: title.into(),
+        project: "api".into(),
+        repos: vec!["~/dev/api".into()],
+        effort: "M".into(),
+        description: format!("{title}, as described."),
+        acceptance: "- It works\n- Tests pass".into(),
+        ship_plan: "Merge into main and push.".into(),
+        status: status.into(),
+        created: 1_700_000_000 + n,
+        updated: 1_700_000_100 + n,
+        ..Ticket::default()
+    };
+    let dev = |id: &str, name: &str, host: &str, cwd: &str| FactoryDev {
+        id: id.into(),
+        name: name.into(),
+        host: host.into(),
+        cwd: cwd.into(),
+        model: "claude-opus-4".into(),
+        state: "idle".into(),
+        here: host == "studio",
+        ..FactoryDev::default()
+    };
+    let board = Factory {
+        tickets: vec![
+            ticket("T-1", "Write the changelog", "backlog", 1),
+            Ticket {
+                dev: "dev-1".into(),
+                ..ticket("T-2", "Paginate search", "ready", 2)
+            },
+            Ticket {
+                dev: "dev-1".into(),
+                round: 1,
+                ..ticket("T-3", "Cache the index", "working", 3)
+            },
+            Ticket {
+                dev: "dev-2".into(),
+                round: 2,
+                note: "Search is rate limited per client, with tests.".into(),
+                review: Some(Review {
+                    round: 2,
+                    headline: "Search is rate limited per client, with tests.".into(),
+                    md: crate::factory::stand_in::REVIEW.into(),
+                    branch: "tamale/rate-limits".into(),
+                    code: true,
+                    asked: vec![
+                        Asked {
+                            question: "Why a bucket?".into(),
+                            answer: Some("It **smooths** bursts.".into()),
+                            ..Asked::default()
+                        },
+                        Asked {
+                            question: "And across instances?".into(),
+                            ..Asked::default()
+                        },
+                    ],
+                    feedback: vec!["Use a bucket, not a fixed window.".into()],
+                    ..Review::default()
+                }),
+                ..ticket("T-4", "Rate limit search", "review", 4)
+            },
+            Ticket {
+                note: "Deployed.".into(),
+                ..ticket("T-5", "Fix the login redirect", "done", 5)
+            },
+            Ticket {
+                note: "The tests don't build on main.".into(),
+                ..ticket("T-6", "Upgrade the HTTP client", "failed", 6)
+            },
+        ],
+        devs: vec![
+            FactoryDev {
+                state: "working".into(),
+                step: "Run the tests".into(),
+                ticket: "T-3".into(),
+                phase: "working".into(),
+                ..dev("dev-1", "api", "studio", "~/dev/api")
+            },
+            FactoryDev {
+                ticket: "T-4".into(),
+                phase: "review".into(),
+                ..dev("dev-2", "web", "studio", "~/dev/web")
+            },
+            FactoryDev {
+                state: "offline".into(),
+                restart: false,
+                problem: Some("Its machine isn't connected to the hub.".into()),
+                ..dev("dev-3", "infra", "laptop", "~/dev/infra")
+            },
+        ],
+        available: vec![dev("4f2a9c1e", "", "studio", "~/dev/docs")],
+        problem: None,
+        trash: vec![Ticket {
+            trashed: 1_700_000_500,
+            ..ticket("T-7", "An idea for later", "backlog", 7)
+        }],
+        host: "studio".into(),
+    };
+    let entries = Vec::new();
+    let mut mirror = Mirror::default();
+    let out = mirror.update(&View {
+        dev: Some(Dev {
+            ticket: "T-4".into(),
+            title: "Rate limit search".into(),
+            phase: "review".into(),
+            round: 2,
+            branch: "tamale/rate-limits".into(),
+            worktree: "/home/me/.tamale/worktrees/rate-limits".into(),
+            base: "1111111111111111111111111111111111111111".into(),
+            headline: "Search is rate limited per client, with tests.".into(),
+            review: "**Search is rate limited per client.**".into(),
+        }),
+        factory: Some(board),
+        ..view(&entries)
+    });
+    let id = mirror
+        .artifacts
+        .lock()
+        .unwrap()
+        .sources
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let find = |t: &str| -> Value {
+        let found = out
+            .iter()
+            .find(|m| m.contains(&format!(r#""t":"{t}""#)))
+            .unwrap();
+        serde_json::from_str(&found.replace(&id, ARTIFACT_ID)).unwrap()
+    };
+    (find("factory"), find("dev"))
 }
 
 fn view(entries: &[Entry]) -> View<'_> {
