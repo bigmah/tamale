@@ -36,10 +36,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let mut command = Command::new(&app);
     command.args(args);
-    // The app runs `tamale` for this machine's sessions: this one, unless it's told another.
-    if std::env::var_os("TAMALE_BIN").is_none()
-        && let Ok(me) = std::env::current_exe()
-    {
+    if let Some(me) = tamale_bin() {
         command.env("TAMALE_BIN", me);
     }
     #[cfg(unix)]
@@ -58,6 +55,11 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// The `tamale` the app runs for this machine's sessions: this one, unless it's told another.
+fn tamale_bin() -> Option<std::ffi::OsString> {
+    std::env::var_os("TAMALE_BIN").or_else(|| std::env::current_exe().ok().map(Into::into))
+}
+
 /// The app's crate in the source this tamale was built from, if it's still there.
 fn source() -> Option<PathBuf> {
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
@@ -66,7 +68,8 @@ fn source() -> Option<PathBuf> {
 
 /// Builds the app in `web`, with cargo's progress on the terminal, and returns its
 /// executable. `web/bundle-desktop.sh` does it where there's a shell: on macOS it puts the
-/// app in a bundle, which is what may use the microphone.
+/// app in a bundle, with the logo, which is what may use the microphone and what the Finder
+/// and the Dock open.
 fn build(web: &Path) -> Result<PathBuf> {
     eprintln!("Building the desktop app in {}…", web.display());
     let mut command = if cfg!(unix) {
@@ -80,6 +83,10 @@ fn build(web: &Path) -> Result<PathBuf> {
     };
     for name in NOT_THE_APPS {
         command.env_remove(name);
+    }
+    // Kept in the macOS bundle, so the app opened from the Finder runs this tamale as well.
+    if let Some(me) = tamale_bin() {
+        command.env("TAMALE_BIN", me);
     }
     let out = command
         .current_dir(web)
@@ -123,7 +130,11 @@ fn installed() -> Option<PathBuf> {
     let applications = [Some(PathBuf::from("/")), home]
         .into_iter()
         .flatten()
-        .map(|root| executable(&root.join("Applications/TamaleWeb.app")));
+        .flat_map(|root| {
+            // `web/macos/package.sh` makes Tamale.app; `web/bundle-desktop.sh`, TamaleWeb.app.
+            ["Tamale.app", "TamaleWeb.app"]
+                .map(|app| executable(&root.join("Applications").join(app)))
+        });
     beside
         .into_iter()
         .chain(on_path)

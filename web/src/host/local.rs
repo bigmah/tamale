@@ -11,11 +11,19 @@ use std::sync::OnceLock;
 
 use super::{Place, Session};
 
-/// The `tamale` to run: `TAMALE_BIN`, else the first on the search path or in the usual
-/// places to install it (an app opened from the Finder gets a short search path).
+/// The `tamale` to run: `TAMALE_BIN`, else the one beside the app (`macos/package.sh` puts
+/// it in the bundle), else the first on the search path or in the usual places to install
+/// it (an app opened from the Finder gets a short search path).
 fn tamale_bin() -> Option<PathBuf> {
     if let Some(bin) = std::env::var_os("TAMALE_BIN") {
         return Some(bin.into());
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|me| me.parent().map(|dir| dir.join("tamale")))
+        .filter(|bin| bin.is_file());
+    if beside.is_some() {
+        return beside;
     }
     let home = home_dir();
     let path = shell_env()
