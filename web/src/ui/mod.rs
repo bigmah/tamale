@@ -319,6 +319,7 @@ fn Page() -> Element {
                 factory::EditorDialog {}
                 factory::RepoPickerDialog {}
                 factory::DevsDialog {}
+                factory::TrashDialog {}
             }
             panels::GalleryDialog {}
             panels::ModelsDialog {}

@@ -43,7 +43,12 @@ pub fn definitions_for(role: crate::agent::Role) -> Vec<ToolDefinition> {
         }
         Role::Worker => {
             let mut defs = definitions();
-            defs.retain(|d| d.name != ASK_USER && d.name != crate::worker::TOOL);
+            // A worker does its spec: it doesn't ask, start workers, or write tickets.
+            defs.retain(|d| {
+                d.name != ASK_USER
+                    && d.name != crate::worker::TOOL
+                    && d.name != crate::tickets::TOOL
+            });
             defs
         }
         Role::Dev => {
@@ -155,6 +160,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         }),
     });
     defs.push(crate::worker::definition());
+    defs.push(crate::tickets::definition());
     with_descriptions(defs)
 }
 
@@ -202,6 +208,7 @@ pub fn describe(name: &str, args: &Value) -> String {
         "bash" => "Run a shell command".into(),
         "agent" => "Hand a task to a subagent".into(),
         crate::worker::TOOL => "Hand a spec to a worker".into(),
+        crate::tickets::TOOL => crate::tickets::describe(args),
         ASK_USER => "Ask you a question".into(),
         _ => match crate::permissions::mcp_tool(name) {
             // `mcp__slack__search_messages` → "slack: search messages".
@@ -240,6 +247,7 @@ pub fn summarize(name: &str, args: &Value) -> String {
             let name = s("name");
             if name.is_empty() { s("spec") } else { name }
         }
+        crate::tickets::TOOL => crate::tickets::summarize(args),
         ASK_USER => ask::summarize(args),
         _ => args.to_string(),
     }

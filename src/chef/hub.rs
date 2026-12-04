@@ -108,7 +108,8 @@ impl Link {
                     return Ok(Heard::Answer { id, text, error });
                 }
                 // A dev's ticket and the agent's questions are for whoever watches it.
-                Event::Message(Incoming::Asking(_) | Incoming::Dev(_)) => {}
+                Event::Message(Incoming::Asking(_) | Incoming::Dev(_) | Incoming::Reply { .. }) => {
+                }
             }
         }
     }

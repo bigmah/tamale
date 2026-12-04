@@ -336,6 +336,7 @@ fn a_factory_asks_before_it_makes_a_dev_act_but_not_to_look_or_to_write_a_ticket
         let own = [
             "write_ticket",
             "delete_ticket",
+            "restore_ticket",
             "add_dev",
             "submit_review",
             "finish_ticket",
@@ -422,4 +423,21 @@ fn mcp_tools_ask_unless_a_rule_or_auto_says_otherwise() {
     ));
     // A rule naming `mcp` doesn't cover tamale's own tools.
     assert!(matches!(p.check("bash", &bash("ls")), Decision::Ask { .. }));
+}
+
+#[test]
+fn writing_tickets_from_a_session_is_asked_about_like_an_edit() {
+    let mut settings = crate::config::Settings::default().permissions;
+    let check = |settings: &PermissionSettings| {
+        Policy::new(settings, "/repo".into()).check("create_tickets", &json!({ "tickets": [] }))
+    };
+    settings.mode = Mode::Ask;
+    assert!(matches!(check(&settings), Decision::Ask { .. }));
+    for mode in [Mode::AcceptEdits, Mode::Auto] {
+        settings.mode = mode;
+        assert_eq!(check(&settings), Decision::Allow, "{mode:?}");
+    }
+    settings.mode = Mode::ReadOnly;
+    assert_eq!(check(&settings), Decision::ReadOnly);
+    assert!(Rule::parse("create_tickets").is_ok());
 }

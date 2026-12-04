@@ -41,6 +41,7 @@ pub const TICKETS: &str = "list_tickets";
 pub const READ_TICKET: &str = "read_ticket";
 pub const WRITE_TICKET: &str = "write_ticket";
 pub const DELETE_TICKET: &str = "delete_ticket";
+pub const RESTORE_TICKET: &str = "restore_ticket";
 pub const DEVS: &str = "list_devs";
 pub const ADD_DEV: &str = "add_dev";
 pub const START_DEV: &str = "start_dev";
@@ -81,6 +82,7 @@ pub fn is_tool(name: &str) -> bool {
             | READ_TICKET
             | WRITE_TICKET
             | DELETE_TICKET
+            | RESTORE_TICKET
             | DEVS
             | ADD_DEV
             | START_DEV
@@ -118,7 +120,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "status": {
                         "type": "string",
-                        "description": "Only tickets in this status"
+                        "description": "Only tickets in this status; `trash` lists the ones in the trash"
                     }
                 }
             }),
@@ -168,8 +170,21 @@ pub fn definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: DELETE_TICKET.into(),
-            description: "Remove a ticket from the board for good. Only when the user asks; a \
-                ticket a dev is working on has to be finished or taken back first."
+            description: "Move a ticket off the board into the trash, when the user asks. It \
+                stays there for 30 days, and restore_ticket puts it back; only the user \
+                empties the trash. A ticket a dev is working on has to be finished or taken \
+                back first."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "ticket": ticket },
+                "required": ["ticket"]
+            }),
+        },
+        ToolDefinition {
+            name: RESTORE_TICKET.into(),
+            description: "Put a ticket back on the board from the trash, where it was. \
+                list_tickets with status `trash` lists what's there."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -330,7 +345,8 @@ pub fn describe(name: &str, args: &Value) -> Option<String> {
         READ_TICKET => format!("Read ticket {}", s("ticket")),
         WRITE_TICKET if s("ticket").is_empty() => "Write a ticket".into(),
         WRITE_TICKET => format!("Change ticket {}", s("ticket")),
-        DELETE_TICKET => format!("Delete ticket {}", s("ticket")),
+        DELETE_TICKET => format!("Move ticket {} to the trash", s("ticket")),
+        RESTORE_TICKET => format!("Restore ticket {} from the trash", s("ticket")),
         DEVS => "Look at the devs".into(),
         ADD_DEV => format!("Take on dev session {}", s("session")),
         START_DEV if s("dir").is_empty() => format!("Start {} again", s("dev")),
@@ -350,7 +366,7 @@ pub fn summarize(name: &str, args: &Value) -> Option<String> {
     let s = |k: &str| arg(args, k).to_string();
     Some(match name {
         TICKETS => s("status"),
-        READ_TICKET | DELETE_TICKET => s("ticket"),
+        READ_TICKET | DELETE_TICKET | RESTORE_TICKET => s("ticket"),
         WRITE_TICKET => match (s("ticket"), s("title")) {
             (id, title) if id.is_empty() => title,
             (id, title) if title.is_empty() => id,
@@ -392,7 +408,8 @@ ship it. Devs move tickets from working on; you and the user move them before th
 Your tools:\n\
 - list_tickets, read_ticket: what's on the board, and one ticket in full with its review.\n\
 - write_ticket: add a ticket, or change one (its fields, its place among backlog, ready and \
-done, the dev it's assigned to). delete_ticket removes one.\n\
+done, the dev it's assigned to). delete_ticket moves one to the trash, and restore_ticket \
+puts it back.\n\
 - list_devs: the devs on the board and what each is doing, and dev sessions that could be \
 taken on. add_dev takes on one that's running; start_dev starts a new one in a repository on \
 this machine, or one of the board's again that isn't running; remove_dev takes one off the \
@@ -572,6 +589,11 @@ pub struct Shop {
 /// what was done, or what went wrong.
 type Notify = Box<dyn Fn(Option<Result<String, String>>) + Send + Sync>;
 
+/// Where this machine's board is kept.
+pub fn board_path() -> Result<PathBuf, String> {
+    board::path().map_err(|e| format!("{e:#}"))
+}
+
 /// One line on where a dev is.
 fn place(host: &str, cwd: &str) -> String {
     crate::chef::place(host, cwd)
@@ -713,11 +735,21 @@ impl Shop {
                 ticket_view(ticket, here)
             })
             .collect();
+        // The latest to go, first.
+        let trash = state
+            .board
+            .trash
+            .iter()
+            .rev()
+            .map(|ticket| ticket_view(ticket, false))
+            .collect();
         wire::Factory {
             tickets,
             devs,
             available,
             problem: state.problem.clone(),
+            trash,
+            host: crate::web::hostname(),
         }
     }
 
@@ -805,10 +837,57 @@ impl Shop {
                 ticket.status.as_str()
             ));
         }
-        let id = ticket.id.clone();
-        state.board.tickets.retain(|t| t.id != id);
+        let (id, title) = (ticket.id.clone(), ticket.title.clone());
+        state.board.trash_ticket(&id, Self::now());
         self.commit(&state);
-        Ok(format!("Deleted {id}."))
+        Ok(format!(
+            "Moved {id} “{title}” to the trash; restore_ticket puts it back."
+        ))
+    }
+
+    /// Puts a ticket in the trash back on the board.
+    pub fn restore_ticket(&self, key: &str) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        let ticket = state
+            .board
+            .restore_ticket(key, Self::now())
+            .ok_or_else(|| not_trashed(key))?;
+        let said = format!(
+            "{} “{}” is back on the board, in {}.",
+            ticket.id,
+            ticket.title,
+            ticket.status.as_str()
+        );
+        self.commit(&state);
+        Ok(said)
+    }
+
+    /// Removes a ticket in the trash for good.
+    pub fn purge_ticket(&self, key: &str) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        let id = state
+            .board
+            .trashed(key)
+            .map(|t| t.id.clone())
+            .ok_or_else(|| not_trashed(key))?;
+        state.board.purge_ticket(&id);
+        self.commit(&state);
+        Ok(format!("Deleted {id} for good."))
+    }
+
+    /// Removes everything in the trash for good.
+    pub fn empty_trash(&self) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        let n = state.board.trash.len();
+        if n == 0 {
+            return Ok("The trash is empty.".into());
+        }
+        state.board.trash.clear();
+        self.commit(&state);
+        Ok(format!(
+            "Deleted {n} ticket{} for good.",
+            if n == 1 { "" } else { "s" }
+        ))
     }
 
     /// Takes a ticket back from its dev, which is told to stop: the ticket is ready again,
@@ -1443,6 +1522,9 @@ impl Shop {
             "start" => self.start(s("ticket"), Some(s("dev"))).await,
             "take_back" => self.take_back(s("ticket")),
             "delete" => self.delete_ticket(s("ticket")),
+            "restore" => self.restore_ticket(s("ticket")),
+            "purge" => self.purge_ticket(s("ticket")),
+            "empty_trash" => self.empty_trash(),
             "verdict" => {
                 let go = request.get("go").and_then(Value::as_bool).unwrap_or(false);
                 self.give_verdict(s("ticket"), go, s("feedback")).await
@@ -1483,6 +1565,7 @@ impl Shop {
                 self.write_ticket(&request)
             }
             DELETE_TICKET => self.delete_ticket(s("ticket")),
+            RESTORE_TICKET => self.restore_ticket(s("ticket")),
             DEVS => Ok(self.list_devs()),
             ADD_DEV => self.add_dev(s("session"), s("name")),
             START_DEV if s("dir").is_empty() && !s("dev").is_empty() => {
@@ -1510,6 +1593,9 @@ impl Shop {
     }
 
     fn list_tickets(&self, status: &str) -> Result<String, String> {
+        if matches!(status.trim().to_lowercase().as_str(), "trash" | "trashed") {
+            return Ok(self.list_trash());
+        }
         let only = match status {
             "" => None,
             text => {
@@ -1523,21 +1609,26 @@ impl Shop {
             .iter()
             .filter(|t| only.is_none_or(|status| t.status == status))
             .collect();
+        let trash = match state.board.trash.len() {
+            0 => String::new(),
+            n => format!(" ({n} in the trash: list_tickets with status `trash`)"),
+        };
         if tickets.is_empty() {
             return Ok(match only {
                 Some(status) => format!("No tickets in {}.", status.as_str()),
-                None => "The board is empty. write_ticket adds a ticket.".into(),
+                None => format!("The board is empty{trash}. write_ticket adds a ticket."),
             });
         }
         let count = |status| tickets.iter().filter(|t| t.status == status).count();
         let mut out = format!(
-            "{} ticket{} ({} in review, {} working, {} ready, {} in the backlog):\n",
+            "{} ticket{} ({} in review, {} working, {} ready, {} in the backlog){}:\n",
             tickets.len(),
             if tickets.len() == 1 { "" } else { "s" },
             count(Status::Review),
             count(Status::Working) + count(Status::Shipping),
             count(Status::Ready),
             count(Status::Backlog),
+            if only.is_none() { trash.as_str() } else { "" },
         );
         // What needs the user first, then what's moving, then the rest.
         let rank = |status| match status {
@@ -1576,14 +1667,47 @@ impl Shop {
         Ok(out)
     }
 
+    /// What's in the trash, the latest to go first.
+    fn list_trash(&self) -> String {
+        let state = self.state.lock().unwrap();
+        if state.board.trash.is_empty() {
+            return "The trash is empty.".into();
+        }
+        let n = state.board.trash.len();
+        let mut out = format!(
+            "{n} ticket{} in the trash (restore_ticket puts one back; each goes for good {} \
+             days after it was put there):\n",
+            if n == 1 { "" } else { "s" },
+            board::TRASH_DAYS
+        );
+        for t in state.board.trash.iter().rev() {
+            out.push_str(&format!(
+                "- [{}] was {} · “{}”\n",
+                t.id,
+                t.status.as_str(),
+                t.title
+            ));
+        }
+        out
+    }
+
     fn read_ticket(&self, key: &str) -> Result<String, String> {
         let state = self.state.lock().unwrap();
-        let t = state.board.ticket(key).ok_or_else(|| no_ticket(key))?;
+        let t = state
+            .board
+            .ticket(key)
+            .or_else(|| state.board.trashed(key))
+            .ok_or_else(|| no_ticket(key))?;
         let mut out = format!(
-            "{} “{}”\nStatus: {}{}\nDev: {}\n",
+            "{} “{}”\nStatus: {}{}{}\nDev: {}\n",
             t.id,
             t.title,
             t.status.as_str(),
+            if t.trashed > 0 {
+                " (in the trash: restore_ticket puts it back)"
+            } else {
+                ""
+            },
             if t.round > 0 {
                 format!(" (round {})", t.round)
             } else {
@@ -2036,6 +2160,10 @@ fn no_ticket(key: &str) -> String {
     format!("There's no ticket “{key}”. list_tickets has their ids.")
 }
 
+fn not_trashed(key: &str) -> String {
+    format!("There's no ticket “{key}” in the trash. list_tickets with status `trash` lists it.")
+}
+
 fn no_dev(key: &str) -> String {
     format!("There's no dev “{key}” on the board. list_devs has their ids.")
 }
@@ -2229,6 +2357,7 @@ fn ticket_view(ticket: &Ticket, here: bool) -> wire::Ticket {
         note: ticket.note.clone(),
         created: ticket.created,
         updated: ticket.updated,
+        trashed: ticket.trashed,
         review: ticket.review.as_ref().map(|review| wire::Review {
             round: review.round,
             headline: review.headline.clone(),

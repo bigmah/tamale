@@ -95,7 +95,17 @@ pub struct Ticket {
     pub taken: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// When it went in the trash (Unix seconds); 0 for one on the board.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub trashed: u64,
 }
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// How long a ticket stays in the trash before it's gone for good.
+pub const TRASH_DAYS: u64 = 30;
 
 /// What a dev put up for a go or a no go.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -144,6 +154,10 @@ pub struct DevEntry {
 #[serde(default)]
 pub struct Board {
     pub tickets: Vec<Ticket>,
+    /// Tickets taken off the board, which can be put back: oldest first. Nothing else
+    /// looks at them, and each goes for good [`TRASH_DAYS`] after it was put here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trash: Vec<Ticket>,
     pub devs: Vec<DevEntry>,
     /// The numbers the next ticket and the next dev get.
     next_ticket: u32,
@@ -220,6 +234,57 @@ impl Board {
         self.tickets
             .iter_mut()
             .find(|t| t.id.eq_ignore_ascii_case(&id))
+    }
+
+    /// A ticket in the trash.
+    pub fn trashed(&self, id: &str) -> Option<&Ticket> {
+        let id = ticket_id(id);
+        self.trash.iter().find(|t| t.id.eq_ignore_ascii_case(&id))
+    }
+
+    /// Moves ticket `id` off the board into the trash, and empties the trash of what's been
+    /// there longer than [`TRASH_DAYS`]. Whether there was one.
+    pub fn trash_ticket(&mut self, id: &str, now: u64) -> bool {
+        let id = ticket_id(id);
+        let Some(at) = self
+            .tickets
+            .iter()
+            .position(|t| t.id.eq_ignore_ascii_case(&id))
+        else {
+            return false;
+        };
+        let mut ticket = self.tickets.remove(at);
+        ticket.trashed = now.max(1);
+        self.trash.push(ticket);
+        let keep = TRASH_DAYS * 24 * 3600;
+        self.trash.retain(|t| now.saturating_sub(t.trashed) < keep);
+        true
+    }
+
+    /// Puts ticket `id` back on the board from the trash, where it was. One assigned to a
+    /// dev that's no longer on the board is assigned to no one.
+    pub fn restore_ticket(&mut self, id: &str, now: u64) -> Option<&Ticket> {
+        let id = ticket_id(id);
+        let at = self
+            .trash
+            .iter()
+            .position(|t| t.id.eq_ignore_ascii_case(&id))?;
+        let mut ticket = self.trash.remove(at);
+        ticket.trashed = 0;
+        ticket.updated = now;
+        if !ticket.dev.is_empty() && !self.devs.iter().any(|d| d.id == ticket.dev) {
+            ticket.dev.clear();
+        }
+        self.tickets.push(ticket);
+        self.tickets.last()
+    }
+
+    /// Removes ticket `id` from the trash for good. Whether it was there.
+    pub fn purge_ticket(&mut self, id: &str) -> bool {
+        let id = ticket_id(id);
+        let before = self.trash.len();
+        self.trash.retain(|t| !t.id.eq_ignore_ascii_case(&id));
+        self.trash.len() != before
     }
 
     /// The dev `key` names: its id, or else its name, its folder or its session.
@@ -480,6 +545,37 @@ mod tests {
         let mut read = read;
         assert_eq!(read.add_ticket(fields("Next"), 11).unwrap().id, "T-2");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_trashed_ticket_leaves_the_board_until_its_put_back_or_its_time_is_up() {
+        let mut board = Board::default();
+        board.add_ticket(fields("Rate limits"), 10);
+        board.add_ticket(fields("Dark mode"), 11);
+        board.tickets[0].dev = "dev-9".into();
+        assert!(board.trash_ticket("1", 100));
+        assert!(!board.trash_ticket("1", 100), "it's gone from the board");
+        assert!(board.ticket("1").is_none());
+        assert_eq!(board.trashed("t1").unwrap().trashed, 100);
+        // Back where it was, with the dev that's gone meanwhile let go of.
+        let back = board.restore_ticket("T-1", 200).unwrap();
+        assert_eq!(
+            (back.trashed, back.updated, back.dev.as_str()),
+            (0, 200, "")
+        );
+        assert!(board.trashed("1").is_none());
+        assert!(board.restore_ticket("1", 200).is_none());
+        // Gone for good: by hand, or once it's been there long enough.
+        board.trash_ticket("2", 300);
+        assert!(board.purge_ticket("2"));
+        assert!(!board.purge_ticket("2"));
+        board.trash_ticket("1", 300);
+        board.add_ticket(fields("Next"), 400);
+        board.trash_ticket("3", 300 + TRASH_DAYS * 24 * 3600);
+        let ids: Vec<&str> = board.trash.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["T-3"]);
+        // A number isn't used again while its ticket is in the trash, or after.
+        assert_eq!(board.add_ticket(fields("Later"), 500).unwrap().id, "T-4");
     }
 
     #[test]

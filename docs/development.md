@@ -119,6 +119,8 @@ The agent:
   question
 - `src/dev.rs`, `src/app/dev.rs` – devs: a dev's two tools and its instructions, and where it
   is with its ticket (its phase), which its tool calls and the verdicts it's sent move
+- `src/tickets.rs` – `create_tickets` and `tamale tickets add`: tickets onto this machine's
+  factory board from any session or script.
 - `src/factory.rs`, `src/factory/`, `src/app/factory.rs` – the tamale factory: the board and
   the devs (`Shop`, shared by the agent's tools, the page and the terminal's panel), the
   board on disk (`board.rs`), a connection to each dev, on this machine or through the hub

@@ -276,13 +276,19 @@ stopped. pullspace is compiled in the same way, from the same crate.
 
 <a id="the-session-list"></a>Around the session is what a [hub's page](remote-access.md)
 puts around one: **the list of sessions**, in a pane on the left, beside the one showing.
-It's in parts, each under a heading, the same on the hub's page and in the app:
+It's in parts, the same on the hub's page and in the app: a **chef** first, then one part
+for each **machine**. A machine is where the work of one place gets done, with a
+[factory](factory.md) of its own, so everything that runs there is under its name:
 
 | Part | What's in it |
 | --- | --- |
 | *(no heading)* | A **chef**, which looks after the others: first, in amber. |
-| **Factory** | The [factory](factory.md), in teal, then its **devs** wherever they run. A dev is called by the ticket it has (its folder when it has none) and tagged `DEV`. With devs and no factory, the heading is **Devs**. |
-| **A machine's name** | That machine's other sessions: this machine's first in the app, marked *this machine*, then each of your other machines'. A [worker](tools.md#workers) is among them, tagged `WORKER`. |
+| **A machine's name** | That machine's sessions: its [factory](factory.md) first, in teal; then its **devs**, each called by the ticket it has (its folder when it has none) and tagged `DEV`; then its other sessions, a [worker](tools.md#workers) among them, tagged `WORKER`. This machine's comes first in the app, marked *this machine*, then each of your other machines', by name. |
+
+A machine's heading is a band that says whether it's connected (a green square; hollow, and
+*offline*, when none of its sessions is), how many of its sessions wait for you (an amber
+count), and what runs there: `factory · 2 devs · 3 sessions`. Since every row is under its
+machine's name, a row's line doesn't say the machine again.
 
 Each row has what the session was first asked (or its folder), a line under it, and a dot
 for what it's doing: grey for idle with how long, violet while it works, amber when it

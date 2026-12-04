@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::app::{App, Layer, View, spawn_session};
 use crate::host;
-use crate::wire::{Dev, Factory, Ticket};
+use crate::wire::{Dev, Factory, FactoryDev, Ticket};
 
 /// How long the factory gets to answer the board. Starting a dev waits for it to come up.
 const OP_TIMEOUT: u64 = 30_000;
@@ -38,6 +38,8 @@ pub struct BoardUi {
     pub busy: Option<String>,
     /// The repository picker, open over the ticket's form.
     pub repos: Option<RepoPicker>,
+    /// Whether the trash is open.
+    pub trash: bool,
 }
 
 /// Browsing for a repository to put in a ticket: the directories on the machine tamale
@@ -211,6 +213,20 @@ pub fn devs_dir(board: &BoardUi, factory: Option<&Factory>) -> String {
         _ => None,
     }
     .unwrap_or_default()
+}
+
+/// Devs by the machine they run on: the factory's own (`this`) first, then the others by
+/// name, each in the order given.
+pub fn by_machine<'a>(devs: &'a [FactoryDev], this: &str) -> Vec<(String, Vec<&'a FactoryDev>)> {
+    let mut machines: Vec<(String, Vec<&FactoryDev>)> = Vec::new();
+    for dev in devs {
+        match machines.iter_mut().find(|(host, _)| *host == dev.host) {
+            Some((_, on)) => on.push(dev),
+            None => machines.push((dev.host.clone(), vec![dev])),
+        }
+    }
+    machines.sort_by(|(a, _), (b, _)| (a != this, a).cmp(&(b != this, b)));
+    machines
 }
 
 /// The board's columns: what each is called, and the statuses in it, in the order its
@@ -604,6 +620,29 @@ impl App {
         self.drop_layer(Layer::Devs);
     }
 
+    // ------------------------------------------------------------ the trash
+
+    pub fn open_trash(mut self) {
+        if self.board.peek().trash {
+            return;
+        }
+        self.board.write().trash = true;
+        self.push_layer(Layer::Trash);
+    }
+
+    pub fn close_trash(mut self) {
+        if !self.board.peek().trash {
+            return;
+        }
+        self.board.write().trash = false;
+        self.drop_layer(Layer::Trash);
+    }
+
+    /// Moves ticket `id` off the board into the trash, where it can be put back from.
+    pub fn trash_ticket(self, id: &str) {
+        self.board_op(json!({ "op": "delete", "ticket": id }), true);
+    }
+
     // ------------------------------------------------------------ a dev's own page
 
     pub(crate) fn apply_dev(mut self, dev: Dev) {
@@ -771,6 +810,36 @@ mod tests {
         assert_eq!(request["ticket"], "T-3");
         // Where it is on the board isn't the form's to say once it's there.
         assert!(request.get("status").is_none());
+    }
+
+    #[test]
+    fn devs_are_listed_by_machine_the_factorys_own_first() {
+        let dev = |id: &str, host: &str| FactoryDev {
+            id: id.into(),
+            host: host.into(),
+            ..FactoryDev::default()
+        };
+        let devs = [
+            dev("dev-1", "studio"),
+            dev("dev-2", "laptop"),
+            dev("dev-3", "box"),
+            dev("dev-4", "studio"),
+        ];
+        let grouped: Vec<(String, Vec<String>)> = by_machine(&devs, "studio")
+            .into_iter()
+            .map(|(host, on)| (host, on.iter().map(|d| d.id.clone()).collect()))
+            .collect();
+        assert_eq!(
+            grouped,
+            [
+                (
+                    "studio".to_string(),
+                    vec!["dev-1".to_string(), "dev-4".to_string()]
+                ),
+                ("box".to_string(), vec!["dev-3".to_string()]),
+                ("laptop".to_string(), vec!["dev-2".to_string()]),
+            ]
+        );
     }
 
     #[test]

@@ -155,12 +155,14 @@ export function titleOf(s) {
  * The list's order, which only depends on what sessions are and where: rows that move when
  * one gets busy would be under the pointer one moment and gone the next, and would change
  * what Alt+1 means. The dots say what's going on. A chef, which looks after all the others,
- * comes first; then the factory and the devs it hands tickets to, wherever they run; then
- * every machine's other sessions. Gone ones sink, each to the end of its own machine's.
+ * comes first; then each machine, by name, with its factory first, then its devs, then its
+ * other sessions. Gone ones sink, each to the end of its own machine's.
  */
 export function ordered(sessions) {
-  const section = (s) => (s.chef ? 0 : s.factory ? 1 : s.dev ? 2 : 3);
-  const by = (s) => [section(s), s.host || '', s.online ? 0 : 1, s.cwd || '', s.sid];
+  const rank = (s) => (s.factory ? 0 : s.dev ? 1 : 2);
+  const by = (s) => (s.chef
+    ? [0, '', 0, 0, '', s.sid]
+    : [1, s.host || '', rank(s), s.online ? 0 : 1, s.cwd || '', s.sid]);
   return [...sessions].sort((a, b) => {
     const [x, y] = [by(a), by(b)];
     const i = x.findIndex((v, n) => v !== y[n]);
@@ -169,27 +171,43 @@ export function ordered(sessions) {
 }
 
 /**
- * The heading a session is listed under: the factory with its devs, or else its machine.
- * `null` for a chef, which stands above them all.
+ * The machine a session is listed under, by name. `null` for a chef, which stands above
+ * them all. Each machine is the work of one place, with a factory of its own.
  */
-export function groupOf(s, sessions) {
+export function groupOf(s) {
   if (s.chef) return null;
-  if (s.factory || s.dev) return sessions.some((other) => other.factory) ? 'Factory' : 'Devs';
   return s.host || 'Another machine';
 }
 
 /**
- * The line under a session's title: what it's doing or where it stands, then where it is.
- * A dev or the factory isn't under its machine's name, so with `machines` (more than one in
- * the list) the line says which it's on. A dev is called by its ticket, so the line says
- * which project it's in; one with no ticket is called by its project already.
+ * What a machine's heading says of it: whether it's connected (any of its sessions is),
+ * what runs there ("factory · 2 devs · 3 sessions"), and how many wait for the user.
  */
-export function metaOf(s, machines) {
+export function machineOf(name, sessions) {
+  const on = sessions.filter((s) => groupOf(s) === name);
+  const count = (n, one, many) => (n === 0 ? '' : n === 1 ? `1 ${one}` : `${n} ${many}`);
+  const what = [
+    on.some((s) => s.factory) ? 'factory' : '',
+    count(on.filter((s) => s.dev).length, 'dev', 'devs'),
+    count(on.filter((s) => !s.factory && !s.dev).length, 'session', 'sessions'),
+  ];
+  return {
+    online: on.some((s) => s.online),
+    what: what.filter(Boolean).join(' · '),
+    waiting: on.filter((s) => stateOf(s) === 'approval').length,
+  };
+}
+
+/**
+ * The line under a session's title: what it's doing or where it stands, then where it is.
+ * It's under its machine's name, so that isn't said again. A dev is called by its ticket,
+ * so the line says which project it's in; one with no ticket is called by its project
+ * already, and the factory by what it is.
+ */
+export function metaOf(s) {
   const state = stateOf(s);
   const under = s.factory || s.dev;
-  const where = under
-    ? [s.dev && s.title ? folderOf(s.cwd) : '', machines ? s.host : ''].filter(Boolean).join(' · ')
-    : shortPath(s.cwd);
+  const where = under ? (s.dev && s.title ? folderOf(s.cwd) : '') : shortPath(s.cwd);
   const line = (...parts) => parts.filter(Boolean).join(' · ');
   if (state === 'offline') return line('Offline', where);
   if (s.approval) return line('Needs approval', under ? where : '');

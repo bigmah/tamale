@@ -152,6 +152,7 @@ impl Rule {
             && tool != "bash"
             && tool != MCP
             && tool != crate::worker::TOOL
+            && tool != crate::tickets::TOOL
             && !crate::chef::is_tool(tool)
             && !crate::factory::is_tool(tool)
         {
@@ -299,7 +300,8 @@ impl Policy {
         let needs_approval = match self.mode {
             Mode::Auto | Mode::ReadOnly => false,
             Mode::AcceptEdits => acts,
-            Mode::Ask => acts || EDIT_TOOLS.contains(&tool),
+            // Writing tickets changes the factory's board, as an edit changes a file.
+            Mode::Ask => acts || EDIT_TOOLS.contains(&tool) || tool == crate::tickets::TOOL,
         } && !READ_ONLY_TOOLS.contains(&tool);
         if needs_approval {
             Decision::Ask {

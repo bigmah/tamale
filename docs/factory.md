@@ -98,9 +98,16 @@ top bar shows either alone; `⌘B` flips between them).
   or start one, and **Start a new dev…** opens the devs with the ticket's repository
   ready to start one in. A working one shows what its dev is doing now.
 - **+ Ticket** opens the form. Click a ticket that hasn't started to change it.
-- **Devs**, along the bottom: each dev, whether it can be reached, and what it's on. Click
-  for the list, where you take on a running dev, start one in a repository on this
-  machine, or remove one from the board (its session keeps running).
+- **The trash**, beside **+ Ticket**: **Move to trash** in a ticket's form, or a card
+  dragged onto it, takes the ticket off the board. Open it to **Restore** one where it was,
+  or **Delete** it for good; **Empty trash** deletes them all. A ticket goes for good 30
+  days after it was put there. One a dev has has to be taken back first.
+- The header names the factory's **machine**: a machine has one factory, and its board is
+  for the work done there.
+- **Devs**, along the bottom: each dev, whether it can be reached, and what it's on (one on
+  another machine says which). Click for the list, by machine (the factory's own first),
+  where you take on a running dev, start one in a repository on this machine, or remove
+  one from the board (its session keeps running).
 
 ### Reviewing
 
@@ -168,7 +175,8 @@ doesn't edit files or run commands.
 | Tool | What it does | Asks first? |
 | --- | --- | --- |
 | `list_tickets`, `read_ticket` | The board, and one ticket in full with its review | No |
-| `write_ticket`, `delete_ticket` | Adds, changes, moves, assigns or removes a ticket | No |
+| `write_ticket` | Adds, changes, moves or assigns a ticket | No |
+| `delete_ticket`, `restore_ticket` | Moves a ticket to the trash, or back on the board; only you delete one for good | No |
 | `list_devs` | The devs, what each is doing, and dev sessions that could join | No |
 | `add_dev`, `remove_dev` | Takes a running dev onto the board, or off it | No |
 | `start_dev` | Starts a dev in a repository on this machine | In `ask` and `accept-edits` modes |
@@ -189,10 +197,18 @@ haven't.
 > (`shift+tab`, or `/permissions ask`) to approve each of those first, or do them from the
 > board, where a go always asks once more.
 
+## Tickets from anywhere
+
+Any session on the machine can write tickets onto its factory's board with its
+`create_tickets` tool: ask it for a ticket, or to turn a larger directive into tickets, and
+it writes them with what it knows from the conversation and the code. `tamale tickets add`
+does the same from a script. See [Tickets](tools.md#tickets).
+
 ## What's kept where
 
-- The board is one file, `factory/board.json` beside your saved sessions. A machine has one
-  factory, which is its only writer.
+- The board is one file, `factory/board.json` beside your saved sessions, its trash in it. A
+  machine has one factory, which is its only writer: tickets written from elsewhere are
+  handed to it, or written while it isn't running, under its lock.
 - Stopping the factory keeps the board, and devs keep working. What they did while it was
   stopped shows when it's back.
 - A worker's branch is `tamale/<name>` and its worktree `.tamale/worktrees/<name>` in the
@@ -205,6 +221,6 @@ haven't.
   a ticket that spans several needs a dev in each, or splitting.
 - The code view on the factory's review screen needs the dev on the same machine.
 - The iPhone app lists the factory and devs as ordinary sessions. (The hub's page and the
-  desktop app list them together, under **Factory**: see [The session
+  desktop app list each machine's factory and devs first under its name: see [The session
   list](web.md#the-session-list).) The board itself is in the session's page, which all
   three open.

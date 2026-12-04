@@ -21,6 +21,7 @@ mod screen;
 mod secure;
 mod session;
 mod syntax;
+mod tickets;
 mod tools;
 mod update;
 mod web;
@@ -86,9 +87,37 @@ async fn stop_chef(cli: &cli::Cli) -> Result<()> {
     }
 }
 
+/// `tamale tickets add`: the tickets on stdin, onto this machine's factory board.
+async fn add_tickets() -> Result<()> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let read: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("The tickets on stdin aren't JSON: {e}"))?;
+    // A bare list, or the tool's own arguments.
+    let args = match read {
+        serde_json::Value::Array(_) => serde_json::json!({ "tickets": read }),
+        serde_json::Value::Object(_) if read.get("title").is_some() => {
+            serde_json::json!({ "tickets": [read] })
+        }
+        other => other,
+    };
+    let cwd = std::env::current_dir()?;
+    match tickets::create(&args, &cwd).await {
+        Ok(written) => {
+            println!("{written}");
+            Ok(())
+        }
+        Err(e) => bail!(e),
+    }
+}
+
 async fn start(cli: cli::Cli) -> Result<()> {
     if cli.command == Some(cli::Command::Update) {
         return update::run().await;
+    }
+    if cli.command == Some(cli::Command::AddTickets) {
+        return add_tickets().await;
     }
     #[cfg(unix)]
     let (host, chef_lock, factory_lock) = {

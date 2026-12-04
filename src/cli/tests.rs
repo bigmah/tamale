@@ -148,6 +148,12 @@ fn parses_background_subcommands() {
         parse(&["web", "factory"]).unwrap().command,
         Some(Command::Web(Web::Factory))
     );
+    assert_eq!(
+        parse(&["tickets", "add"]).unwrap().command,
+        Some(Command::AddTickets)
+    );
+    assert!(parse(&["tickets"]).is_err());
+    assert!(parse(&["tickets", "add", "more"]).is_err());
     assert!(parse(&["web", "factory", "now"]).is_err());
     assert!(parse(&["web", "chef"]).is_err());
     assert!(parse(&["web"]).is_err());

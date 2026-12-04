@@ -75,6 +75,8 @@ pub async fn run_command(command: &Command) -> Result<()> {
             attach(id).await
         }
         Command::Update => crate::update::run().await,
+        // Run before any of these (see `main`).
+        Command::AddTickets => bail!("tamale tickets add runs on its own"),
         Command::Kill(id) => {
             stop(*id).await?;
             println!("Ended session {id}. `tamale --continue` can pick it back up.");

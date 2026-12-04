@@ -253,6 +253,8 @@ pub enum Layer {
     /// The repository picker, over a ticket being written.
     RepoPicker,
     Devs,
+    /// The factory's trash: tickets taken off the board.
+    Trash,
 }
 
 /// The connection's own state, which nothing draws.
@@ -1169,6 +1171,7 @@ impl App {
             Some(Layer::TicketEditor) => self.close_editor(),
             Some(Layer::RepoPicker) => self.close_repo_picker(),
             Some(Layer::Devs) => self.close_devs(),
+            Some(Layer::Trash) => self.close_trash(),
             None => {}
         }
     }

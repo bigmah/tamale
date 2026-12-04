@@ -12,7 +12,7 @@
 // session's page only the handshake's secret, in the fragment of the redirect into it.
 
 import {
-  fromKey, groupOf, isKey, kindOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf, toBase64Url,
+  fromKey, groupOf, isKey, kindOf, machineOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf, toBase64Url,
   unseal, withLabels,
 } from '/seal.js';
 
@@ -194,7 +194,7 @@ const CROSS = 'm4.5 4.5 7 7M11.5 4.5l-7 7';
 /** The chef's on/off pill. */
 const chefPill = (on) => el('span', `switch ${on ? 'on' : 'off'}`, on ? 'On' : 'Off');
 
-function sessionItem(s, showKey, machines) {
+function sessionItem(s, showKey) {
   const state = stateOf(s);
   const kind = kindOf(s);
   const closing = ending.has(s.sid);
@@ -206,7 +206,7 @@ function sessionItem(s, showKey, machines) {
   const meta = el('span', `meta ${state}`);
   if (closing) meta.textContent = s.chef ? 'Stopping…' : 'Closing…';
   else if (s.chef) meta.textContent = state === 'offline' ? `Offline · ${s.host}` : state === 'busy' ? 'Asking around…' : `Looks after every session · ${s.host}`;
-  else meta.textContent = metaOf(s, machines);
+  else meta.textContent = metaOf(s);
   // A dev or a worker says so: its title is the work it has, as any session's is.
   if (kind === 'dev' || kind === 'worker') meta.prepend(el('span', 'kind', kind), ' ');
   if (!s.encrypted) meta.append(' ', el('span', 'tag', 'not encrypted'));
@@ -299,20 +299,32 @@ function setView(view) {
   document.body.dataset.view = view;
 }
 
+/** A machine's heading: its name, whether it's connected, and what runs there. */
+function machineHeading(name) {
+  const machine = machineOf(name, sessions);
+  const head = el('div', `group machine ${machine.online ? 'online' : 'offline'}`);
+  head.dataset.machine = name;
+  head.append(el('span', 'machine-dot'), el('span', 'machine-name', name));
+  if (!machine.online) head.append(el('span', 'here', 'offline'));
+  if (machine.waiting) head.append(el('span', 'machine-waiting', String(machine.waiting)));
+  head.append(el('span', 'machine-what', machine.what));
+  head.title = `${name}: ${machine.online ? 'connected' : 'not connected'}${machine.what ? ` · ${machine.what}` : ''}`;
+  return head;
+}
+
 function drawList(showKey = listShowsKey) {
   listShowsKey = showKey;
-  const machines = new Set(sessions.filter((s) => !s.chef).map((s) => s.host)).size > 1;
   const nodes = [];
   // The chef is a switch: listed first, on or off.
   if (sessions.length && !sessions.some((s) => s.chef)) nodes.push(chefOff());
   let group = null;
   for (const s of sessions) {
-    // What it's listed under: the factory with its devs, then each machine by name. A chef
+    // What it's listed under: its machine, with its factory, devs and sessions. A chef
     // stands above them all, so it starts no group.
-    const under = groupOf(s, sessions);
-    if (under !== null && under !== group) nodes.push(el('div', 'group', under));
+    const under = groupOf(s);
+    if (under !== null && under !== group) nodes.push(machineHeading(under));
     group = under;
-    nodes.push(sessionItem(s, showKey, machines));
+    nodes.push(sessionItem(s, showKey));
   }
   // Every few seconds: don't take away the row under the keyboard if nothing changed.
   const shape = nodes.map((n) => n.outerHTML).join('');

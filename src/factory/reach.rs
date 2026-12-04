@@ -125,7 +125,9 @@ async fn watching(shop: Weak<Shop>, id: String) {
         while let Some(event) = events.recv().await {
             let Some(shop) = shop.upgrade() else { return };
             let stopped = matches!(event, Event::Stopped(_));
-            shop.heard(&id, heard(event));
+            if let Some(event) = heard(event) {
+                shop.heard(&id, event);
+            }
             if stopped {
                 break;
             }
@@ -324,9 +326,9 @@ impl Shop {
     }
 }
 
-/// A connection's event, as the shop hears it.
-fn heard(event: Event) -> Heard {
-    match event {
+/// A connection's event, as the shop hears it, if it's one the shop listens for.
+fn heard(event: Event) -> Option<Heard> {
+    Some(match event {
         Event::Connecting(why) => Heard::Connecting(why),
         Event::Live => Heard::Live,
         Event::Stopped(why) => Heard::Stopped(why),
@@ -336,7 +338,9 @@ fn heard(event: Event) -> Heard {
         Event::Message(Incoming::Asking(asking)) => Heard::Asking(asking),
         Event::Message(Incoming::Dev(dev)) => Heard::Dev(dev),
         Event::Message(Incoming::Answer { id, text, error }) => Heard::Answer { id, text, error },
-    }
+        // Only what asks a factory's board for something hears its replies.
+        Event::Message(Incoming::Reply { .. }) => return None,
+    })
 }
 
 #[cfg(test)]

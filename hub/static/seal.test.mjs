@@ -4,7 +4,7 @@
 // Prints the QR code it drew and a key it made, for tamale to check.
 import assert from 'node:assert/strict';
 import {
-  fromKey, groupOf, isKey, kindOf, machineId, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf,
+  fromKey, groupOf, isKey, kindOf, machineId, machineOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf,
   toBase64Url, unseal, withLabels,
 } from './seal.js';
 
@@ -70,9 +70,9 @@ assert.deepEqual(
 const dev = withLabels(row, { dev: true, host: 'h', cwd: '~/dev/api' }, { title: 'Rate limits', note: 'Your verdict · T-1', needs: true });
 assert.deepEqual([dev.dev, dev.factory, dev.worker, dev.note, dev.needs], [true, false, false, 'Your verdict · T-1', true]);
 
-// The list: a chef first, then the factory and its devs wherever they run, then each
-// machine's other sessions under its name. The desktop app's list does the same
-// (web/src/rail.rs, which has these cases too).
+// The list: a chef first, then each machine under its name, with its factory, its devs and
+// then its other sessions. The desktop app's list does the same (web/src/rail.rs, which has
+// these cases too).
 const on = (sid, host, cwd, more = {}) => ({ sid, host, cwd, online: true, title: '', model: 'm', ...plain, ...more });
 const list = ordered([
   on('s3', 'studio', '~/dev/notes'),
@@ -84,34 +84,36 @@ const list = ordered([
   on('c1', 'studio', '~', { chef: true }),
   on('d1', 'laptop', '~/dev/api', { dev: true, title: 'Rate limits on search', note: 'Your verdict · T-1', needs: true }),
 ]);
-assert.deepEqual(list.map((s) => s.sid), ['c1', 'f1', 'd1', 'd2', 's1', 'w1', 's2', 's3']);
+assert.deepEqual(list.map((s) => s.sid), ['c1', 'f1', 'd1', 's1', 'w1', 's2', 'd2', 's3']);
 assert.deepEqual(
-  list.map((s) => groupOf(s, list)),
-  [null, 'Factory', 'Factory', 'Factory', 'laptop', 'laptop', 'laptop', 'studio'],
+  list.map(groupOf),
+  [null, 'laptop', 'laptop', 'laptop', 'laptop', 'laptop', 'studio', 'studio'],
 );
-assert.deepEqual(list.map(kindOf), ['chef', 'factory', 'dev', 'dev', '', 'worker', '', '']);
+assert.deepEqual(list.map(kindOf), ['chef', 'factory', 'dev', '', 'worker', '', 'dev', '']);
 assert.deepEqual(
   list.map(titleOf),
-  ['tamale chef', 'tamale factory', 'Rate limits on search', 'web', 'Fix the login bug', 'Limit each client', 'gone', 'notes'],
+  ['tamale chef', 'tamale factory', 'Rate limits on search', 'Fix the login bug', 'Limit each client', 'gone', 'web', 'notes'],
 );
 // Waiting for the user is one thing to see, whether it's an approval, a verdict or a sign-in.
-assert.deepEqual(list.map(stateOf), ['idle', 'approval', 'approval', 'idle', 'busy', 'busy', 'offline', 'idle']);
-assert.deepEqual(list.slice(1).map((s) => metaOf(s, true)), [
-  '1 for your verdict · 1 working · laptop',
-  'Your verdict · T-1 · api · laptop',
-  'Free · studio',
+assert.deepEqual(list.map(stateOf), ['idle', 'approval', 'approval', 'busy', 'busy', 'offline', 'idle', 'idle']);
+// Under its machine's name, a row doesn't say it again.
+assert.deepEqual(list.slice(1).map(metaOf), [
+  '1 for your verdict · 1 working',
+  'Your verdict · T-1 · api',
   'Working · dev/tamale',
   'Working · wt/rate-limits',
   'Offline · dev/gone',
+  'Free',
   'dev/notes · m',
 ]);
-// With one machine there's no telling them apart to do; devs with no factory are just devs.
-assert.equal(metaOf(list[2], false), 'Your verdict · T-1 · api');
-assert.equal(metaOf(on('f', 'laptop', '~', { factory: true }), false), 'The board and its devs');
-assert.equal(metaOf(on('s', 'laptop', '~/dev/x', { approval: true, busy: true }), false), 'Needs approval');
-assert.equal(metaOf(on('s', 'laptop', '~/dev/x', { note: 'Needs sign-in', needs: true }), false), 'Needs sign-in · dev/x');
-assert.equal(groupOf(list[2], [list[2]]), 'Devs');
-assert.equal(groupOf(on('s', '', '~'), []), 'Another machine');
+// Each machine says whether it's connected, what runs there, and what waits for the user.
+assert.deepEqual(machineOf('laptop', list), { online: true, what: 'factory · 1 dev · 3 sessions', waiting: 2 });
+assert.deepEqual(machineOf('studio', list), { online: true, what: '1 dev · 1 session', waiting: 0 });
+assert.equal(machineOf('nas', [on('z', 'nas', '~', { online: false })]).online, false);
+assert.equal(metaOf(on('f', 'laptop', '~', { factory: true })), 'The board and its devs');
+assert.equal(metaOf(on('s', 'laptop', '~/dev/x', { approval: true, busy: true })), 'Needs approval');
+assert.equal(metaOf(on('s', 'laptop', '~/dev/x', { note: 'Needs sign-in', needs: true })), 'Needs sign-in · dev/x');
+assert.equal(groupOf(on('s', '', '~')), 'Another machine');
 
 // A session gets a key's secret only if the hub let it in with that key. Its `mid` isn't enough.
 const held = { mid: v.mid, id: v.id };

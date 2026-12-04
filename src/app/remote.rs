@@ -120,7 +120,10 @@ impl App {
             RemoteEvent::Message(Incoming::Status(status)) => view.status = *status,
             // Only a chef or a factory asks side questions or follows a dev's ticket.
             RemoteEvent::Message(
-                Incoming::Answer { .. } | Incoming::Asking(_) | Incoming::Dev(_),
+                Incoming::Answer { .. }
+                | Incoming::Asking(_)
+                | Incoming::Dev(_)
+                | Incoming::Reply { .. },
             ) => {}
             RemoteEvent::Message(Incoming::Approval(approval)) => {
                 let same = |prompt: &Prompt| Some(&prompt.approval) == approval.as_ref();

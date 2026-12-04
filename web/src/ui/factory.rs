@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::thread::Prose;
 use crate::app::{App, ago, spawn_session};
-use crate::board::{COLUMNS, Draft, column, devs_dir, first_repo, visible_dirs};
+use crate::board::{COLUMNS, Draft, by_machine, column, devs_dir, first_repo, visible_dirs};
 use crate::host;
 use crate::icons::{I, icon};
 use crate::wire::{Factory, FactoryDev, Ticket};
@@ -86,12 +86,16 @@ pub fn Board() -> Element {
         div { class: "b-hdr",
             span { class: "b-mark", "🏭" }
             span { class: "b-title", "Board" }
+            if !factory.host.is_empty() {
+                span { class: "b-host", id: "b-host", title: "This factory's machine: its board, and the devs it starts, are for the work done here", {icon(I::Machine)} "{factory.host}" }
+            }
             div { class: "b-stats", id: "b-stats",
                 for (st, n, label) in stats {
                     span { class: "k-stat st-{st}", b { "{n}" } " {label}" }
                 }
             }
             div { class: "spacer" }
+            TrashButton { count: factory.trash.len() }
             button {
                 class: "btn primary",
                 id: "b-new",
@@ -391,6 +395,137 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
     }
 }
 
+/// The way to the trash, in the board's header: what's in it, and somewhere to drop a card
+/// to put it there.
+#[component]
+fn TrashButton(count: usize) -> Element {
+    let mut app = use_context::<App>();
+    let dragging = app.board.read().dragging.is_some();
+    let mut over = use_signal(|| false);
+    let class = format!(
+        "iconbtn b-trash{}{}{}",
+        if count > 0 { " full" } else { "" },
+        if dragging { " droppable" } else { "" },
+        if dragging && over() { " over" } else { "" },
+    );
+    let title = match count {
+        0 => "The trash is empty. Drop a card here to put it there.".to_string(),
+        n => format!(
+            "The trash: {n} ticket{} to put back or delete for good",
+            if n == 1 { "" } else { "s" }
+        ),
+    };
+    rsx! {
+        button {
+            class,
+            id: "b-trash",
+            title: "{title}",
+            "aria-label": "{title}",
+            onclick: move |_| app.open_trash(),
+            ondragover: move |ev| {
+                ev.prevent_default();
+                if !*over.peek() {
+                    over.set(true);
+                }
+            },
+            ondragleave: move |_| over.set(false),
+            ondrop: move |ev| {
+                ev.prevent_default();
+                over.set(false);
+                let dragged = app.board.write().dragging.take();
+                if let Some(id) = dragged {
+                    app.trash_ticket(&id);
+                }
+            },
+            {icon(I::Trash)}
+            if count > 0 { span { class: "b-trash-n", "{count}" } }
+        }
+    }
+}
+
+/// What's in the trash: each ticket to put back on the board or delete for good.
+#[component]
+pub fn TrashDialog() -> Element {
+    let mut app = use_context::<App>();
+    // Asked once more before it's all gone.
+    let mut emptying = use_signal(|| false);
+    if !app.board.read().trash {
+        return rsx! {};
+    }
+    let trash = app
+        .factory
+        .read()
+        .as_ref()
+        .map(|f| f.trash.clone())
+        .unwrap_or_default();
+    let now = host::now_ms() / 1000.0;
+    let days = |trashed: u64| {
+        let left = 30.0 - (now - trashed as f64) / 86400.0;
+        match left.ceil() as i64 {
+            ..=1 => "goes for good within a day".to_string(),
+            n => format!("goes for good in {n} days"),
+        }
+    };
+    rsx! {
+        div {
+            class: "pickmask",
+            id: "trash",
+            onmousedown: move |_| app.close_trash(),
+            div {
+                class: "pickbox dvbox trashbox",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-labelledby": "tr-heading",
+                onmousedown: move |ev| ev.stop_propagation(),
+                div { class: "tk-form-hdr",
+                    h2 { id: "tr-heading", "Trash" }
+                    div { class: "spacer" }
+                    button { class: "iconbtn sm", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_trash(), {icon(I::Close)} }
+                }
+                div { class: "dv-body",
+                    if trash.is_empty() {
+                        div { class: "dv-none", id: "tr-empty", "Nothing in the trash. A ticket moved here stays 30 days, to put back on the board." }
+                    } else {
+                        p { class: "dv-lede", "Tickets taken off the board. Restore puts one back where it was; each is deleted for good 30 days after it came here." }
+                    }
+                    for ticket in trash.iter() {
+                        {
+                            let (restore, purge) = (ticket.id.clone(), ticket.id.clone());
+                            rsx! {
+                                div { class: "dv-row tr-row", key: "{ticket.id}", "data-id": "{ticket.id}",
+                                    div { class: "dv-who",
+                                        span { class: "dv-name", span { class: "tk-id", "{ticket.id}" } " {ticket.title}" }
+                                        span { class: "dv-doing",
+                                            "was {status_label(&ticket.status)}"
+                                            if !ticket.project.is_empty() { " · {ticket.project}" }
+                                            " · trashed {ago(ticket.trashed as f64)} · {days(ticket.trashed)}"
+                                        }
+                                    }
+                                    button { class: "btn primary sm", title: "Put it back on the board", onclick: move |_| app.board_op(json!({ "op": "restore", "ticket": restore.clone() }), true), {icon(I::Reload)} span { "Restore" } }
+                                    button { class: "btn sm danger", title: "Delete it for good: it can't be put back", onclick: move |_| app.board_op(json!({ "op": "purge", "ticket": purge.clone() }), true), "Delete" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !trash.is_empty() {
+                    div { class: "tk-form-foot",
+                        if emptying() {
+                            span { class: "rv-sure", "Delete all {trash.len()} for good?" }
+                            div { class: "spacer" }
+                            button { class: "btn", onclick: move |_| emptying.set(false), "Not yet" }
+                            button { class: "btn danger", id: "tr-empty-sure", onclick: move |_| { emptying.set(false); app.board_op(json!({ "op": "empty_trash" }), true); }, "Delete them" }
+                        } else {
+                            div { class: "spacer" }
+                            button { class: "btn danger", id: "tr-empty-all", onclick: move |_| emptying.set(true), {icon(I::Trash)} span { "Empty trash" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The devs, along the bottom of the board.
 #[component]
 fn DevStrip(factory: Factory) -> Element {
@@ -406,6 +541,10 @@ fn DevStrip(factory: Factory) -> Element {
                     onclick: move |_| app.open_devs(None),
                     span { class: "tk-dot" }
                     span { class: "b-dev-name", "{dev.name}" }
+                    // One on another machine says which: the board is this machine's.
+                    if !dev.here && !dev.host.is_empty() && dev.host != factory.host {
+                        span { class: "b-dev-host", title: "It runs on {dev.host}", {icon(I::Machine)} "{dev.host}" }
+                    }
                     span { class: "b-dev-doing", "{dev_doing(dev)}" }
                 }
             }
@@ -835,11 +974,13 @@ pub fn EditorDialog() -> Element {
                         button {
                             class: "btn danger",
                             id: "tk-delete",
+                            title: "Take it off the board. The trash keeps it for 30 days, to put back.",
                             onclick: move |_| {
-                                app.board_op(json!({ "op": "delete", "ticket": delete_id.clone() }), true);
+                                app.trash_ticket(&delete_id);
                                 app.close_editor();
                             },
-                            "Delete"
+                            {icon(I::Trash)}
+                            span { "Move to trash" }
                         }
                     }
                     div { class: "spacer" }
@@ -1015,28 +1156,36 @@ pub fn DevsDialog() -> Element {
                     if factory.devs.is_empty() {
                         div { class: "dv-none", "No devs on the board yet. Starting a ticket that says which repository it's for starts one there." }
                     }
-                    for dev in factory.devs.iter() {
-                        DevRow { key: "{dev.id}", dev: dev.clone() }
+                    for (host, devs) in by_machine(&factory.devs, &factory.host) {
+                        MachineLine { key: "{host}", host: host.clone(), this: host == factory.host, devs: devs.iter().map(|d| (*d).clone()).collect::<Vec<_>>() }
+                        for dev in devs {
+                            DevRow { key: "{dev.id}", dev: dev.clone() }
+                        }
                     }
                     if !factory.available.is_empty() {
                         h3 { "Running, not on the board" }
-                        for found in factory.available.iter() {
-                            {
-                                let session = found.id.clone();
-                                rsx! {
-                                    div { class: "dv-row st-{found.state}", key: "{found.id}",
-                                        span { class: "tk-dot" }
-                                        div { class: "dv-who",
-                                            span { class: "dv-name", "{place(found)}" }
-                                            span { class: "dv-doing", "{found.state} · {found.id}" }
+                        for (host, found) in by_machine(&factory.available, &factory.host) {
+                            MachineLine { key: "a-{host}", host: host.clone(), this: host == factory.host, devs: found.iter().map(|d| (*d).clone()).collect::<Vec<_>>() }
+                            for found in found {
+                                {
+                                    let session = found.id.clone();
+                                    rsx! {
+                                        div { class: "dv-row st-{found.state}", key: "{found.id}",
+                                            span { class: "tk-dot" }
+                                            div { class: "dv-who",
+                                                span { class: "dv-name", "{found.cwd}" }
+                                                span { class: "dv-doing", "{found.state} · {found.id}" }
+                                            }
+                                            button { class: "btn primary sm", onclick: move |_| app.board_op(json!({ "op": "add_dev", "session": session.clone() }), true), "Take on" }
                                         }
-                                        button { class: "btn primary sm", onclick: move |_| app.board_op(json!({ "op": "add_dev", "session": session.clone() }), true), "Take on" }
                                     }
                                 }
                             }
                         }
                     }
-                    h3 { "Start one on this machine" }
+                    h3 {
+                        if factory.host.is_empty() { "Start one on this machine" } else { "Start one on {factory.host}" }
+                    }
                     if let Some(id) = &for_ticket {
                         p { class: "dv-hint", "For {id}" }
                     }
@@ -1057,6 +1206,31 @@ pub fn DevsDialog() -> Element {
                         p { class: "dv-problem", "Other machines' devs can't be listed: {problem}" }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A machine's name over its devs in the list: which is the factory's own, and whether any
+/// of them can be reached.
+#[component]
+fn MachineLine(host: String, this: bool, devs: Vec<FactoryDev>) -> Element {
+    let reached = devs.iter().filter(|d| d.state != "offline").count();
+    let online = this || reached > 0;
+    let name = if host.is_empty() {
+        "Another machine".to_string()
+    } else {
+        host
+    };
+    rsx! {
+        div { class: if online { "dv-machine online" } else { "dv-machine offline" },
+            span { class: "machine-dot" }
+            span { class: "dv-machine-name", "{name}" }
+            if this { span { class: "here", "the factory's machine" } }
+            span { class: "dv-machine-what",
+                "{devs.len()} dev"
+                if devs.len() != 1 { "s" }
+                if !this { " · {reached} reachable" }
             }
         }
     }

@@ -68,6 +68,12 @@ pub enum Incoming {
         text: String,
         error: bool,
     },
+    /// A factory's reply to something asked of its board (`{"t":"factory_op"}`), by the
+    /// `seq` it was asked with: what was done, or why it couldn't be.
+    Reply {
+        seq: u64,
+        result: Result<String, String>,
+    },
 }
 
 fn parse_incoming(text: &str) -> Option<Incoming> {
@@ -102,6 +108,17 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
             text: message["text"].as_str().unwrap_or("").to_string(),
             error: message["error"].as_bool().unwrap_or(false),
         }),
+        "factory_op" => {
+            let text = |key: &str| message[key].as_str().unwrap_or("").to_string();
+            Some(Incoming::Reply {
+                seq: message["seq"].as_u64()?,
+                result: if message["ok"].as_bool() == Some(true) {
+                    Ok(text("message"))
+                } else {
+                    Err(text("error"))
+                },
+            })
+        }
         _ => None,
     }
 }

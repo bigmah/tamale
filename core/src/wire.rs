@@ -300,6 +300,11 @@ pub struct Factory {
     pub available: Vec<FactoryDev>,
     /// Why devs on other machines can't be reached (no key, the hub's down), if they can't.
     pub problem: Option<String>,
+    /// Tickets taken off the board, which can be put back: the latest to go first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trash: Vec<Ticket>,
+    /// The machine the factory runs on: the one its board is for.
+    pub host: String,
 }
 
 /// A piece of work on the board.
@@ -330,8 +335,15 @@ pub struct Ticket {
     /// Unix seconds.
     pub created: u64,
     pub updated: u64,
+    /// When it went in the trash; 0 for one on the board.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub trashed: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What a dev put up for a go or a no go.

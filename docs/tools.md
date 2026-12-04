@@ -105,6 +105,26 @@ a worker carry it out, reads the result, and ships it on your go. It has two too
 own besides a coding agent's: `submit_review` puts the work up for your verdict, and
 `finish_ticket` records how the ticket ended.
 
+## Tickets
+
+`create_tickets` writes tickets onto this machine's [factory](factory.md) board, from any
+session or dev: ask for "a ticket for that", or hand it a larger directive ("turn this plan
+into tickets") and it splits it into tickets with the context from the conversation and the
+code. Each has a title, `details`, acceptance criteria, a ship plan, its repositories (this
+one when it names none), a project and an effort. They go in the backlog, or picked up
+with `status: "ready"`; nothing starts until you start it from the board.
+
+- With the factory running, the tickets are asked of it as its page asks for one, so they're
+  on the board at once. Without it, they're written onto its board for when it starts.
+- It's asked about in `ask` mode, like an edit, and refused in `read-only`; workers don't
+  have it.
+- `tamale tickets add` does the same for a script, with the tickets as JSON on stdin: an
+  array of them, or `{"tickets": [...], "status": "ready"}`.
+
+```sh
+echo '[{"title": "Rate limits on search", "details": "…", "repos": ["~/dev/api"]}]' | tamale tickets add
+```
+
 ## Questions
 
 When the model needs a decision only you can make, it calls `ask_user` with 1–4 questions,

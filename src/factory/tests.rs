@@ -493,6 +493,74 @@ async fn the_page_and_the_agent_work_the_same_board() {
     assert!(!failed && read.contains("**Agent:** On it."), "{read}");
 }
 
+#[tokio::test]
+async fn a_deleted_ticket_goes_in_the_trash_until_its_put_back_or_deleted_for_good() {
+    let bench = bench();
+    let first = bench.ticket("Rate limits");
+    let second = bench.ticket("Dark mode");
+    let (said, failed) = bench
+        .shop
+        .call(DELETE_TICKET, &json!({ "ticket": first }))
+        .await;
+    assert!(!failed && said.contains("trash"), "{said}");
+    let view = bench.shop.view();
+    assert_eq!(view.tickets.len(), 1);
+    assert_eq!(view.trash[0].id, "T-1");
+    assert!(view.trash[0].trashed > 0);
+    // The agent sees it's there, and can read it and put it back.
+    let (listed, _) = bench.shop.call(TICKETS, &json!({})).await;
+    assert!(listed.contains("1 in the trash"), "{listed}");
+    let (listed, _) = bench
+        .shop
+        .call(TICKETS, &json!({ "status": "trash" }))
+        .await;
+    assert!(
+        listed.contains("[T-1] was backlog · “Rate limits”"),
+        "{listed}"
+    );
+    let (read, failed) = bench
+        .shop
+        .call(READ_TICKET, &json!({ "ticket": "1" }))
+        .await;
+    assert!(!failed && read.contains("in the trash"), "{read}");
+    // What's in the trash can't be started or written to: it isn't on the board.
+    assert!(bench.shop.start_ticket(&first, None).is_err());
+    let (said, failed) = bench
+        .shop
+        .call(RESTORE_TICKET, &json!({ "ticket": "T-1" }))
+        .await;
+    assert!(
+        !failed && said.contains("back on the board, in backlog"),
+        "{said}"
+    );
+    assert!(bench.shop.view().trash.is_empty());
+    // Only the page deletes for good.
+    bench
+        .shop
+        .op(&json!({ "op": "delete", "ticket": second }))
+        .await
+        .unwrap();
+    bench
+        .shop
+        .op(&json!({ "op": "delete", "ticket": first }))
+        .await
+        .unwrap();
+    bench
+        .shop
+        .op(&json!({ "op": "purge", "ticket": second }))
+        .await
+        .unwrap();
+    assert!(bench.shop.restore_ticket(&second).is_err());
+    let said = bench
+        .shop
+        .op(&json!({ "op": "empty_trash" }))
+        .await
+        .unwrap();
+    assert_eq!(said, "Deleted 1 ticket for good.");
+    let read = Board::load(&bench.dir.join("board.json")).unwrap();
+    assert!(read.tickets.is_empty() && read.trash.is_empty());
+}
+
 #[test]
 fn the_factory_is_told_the_verdict_is_the_users() {
     let workspace = Workspace {

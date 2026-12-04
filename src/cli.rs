@@ -16,6 +16,7 @@ pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--c
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
        tamale web <id> | web new | web factory
+       tamale tickets add < tickets.json
        tamale --local [<address>]
        tamale update
 
@@ -33,6 +34,9 @@ web <id>          Serve a background session's web page and print its address.
 web new           Start a session in the background here and print its page's address.
 web factory       Print the factory's page's address, starting the factory if it isn't
                   running.
+tickets add       Write tickets onto this machine's factory board: a JSON array of them on
+                  stdin (title, details, acceptance, ship_plan, repos, project, effort), or
+                  {\"tickets\": [...], \"status\": \"ready\"}.
 update            Install the latest release of tamale, if this one is older.
 
 -b, --backend      api (ANTHROPIC_API_KEY), claude-code (your Claude Code sign-in),
@@ -93,6 +97,8 @@ pub enum Command {
     Web(Web),
     /// Install the latest release (see `update`).
     Update,
+    /// `tickets add`: write the tickets on stdin onto this machine's board (see `tickets`).
+    AddTickets,
 }
 
 #[derive(Default, Debug)]
@@ -167,6 +173,13 @@ impl Cli {
                     id => Web::Session(session_id(id)?),
                 };
                 cli.command = Some(Command::Web(web));
+            }
+            Some("tickets" | "ticket") => {
+                args.next();
+                match args.next().as_deref() {
+                    Some("add" | "new") => cli.command = Some(Command::AddTickets),
+                    _ => bail!("tickets needs add: `tamale tickets add < tickets.json`"),
+                }
             }
             Some("update" | "upgrade") => {
                 args.next();
