@@ -1712,6 +1712,25 @@ fn a_dev_and_a_factory_tell_their_pages_what_only_they_have() {
     assert!(has(&all, "dev") && has(&all, "factory"));
 }
 
+/// With TAMALE_HUB_URL and TAMALE_HUB_KEY set, puts a stand-in page on that hub too, under
+/// `label`, so the iOS app can open it (`apple/scripts/factory.sh`). Prints `SID=<sid>`.
+fn fake_on_hub(server: &mut Server, label: Label) {
+    let (Ok(hub), Ok(key)) = (
+        std::env::var("TAMALE_HUB_URL"),
+        std::env::var("TAMALE_HUB_KEY"),
+    ) else {
+        return;
+    };
+    let key = tamale_hub_protocol::decode_key(&key).expect("a key");
+    server.connect_hub(
+        &hub,
+        &tamale_hub_protocol::auth_value(&key),
+        label,
+        Some(e2e::Keys::from_key(&key)),
+    );
+    println!("SID={}", relay::sid());
+}
+
 /// A factory's page, on a board with tickets in every column and stand-in devs that go
 /// through the motions of a ticket (see `factory::stand_in`): start one, give a verdict,
 /// ask a question, and they answer a few seconds later. Prints `URL=<url>`, `OP=…` for
@@ -1789,6 +1808,16 @@ async fn fake_factory_page() {
         }
     }
     server.sync(board(&entries, &shop));
+    fake_on_hub(
+        &mut server,
+        Label {
+            host: "fake-host".into(),
+            cwd: "~".into(),
+            model: "fake-model".into(),
+            factory: true,
+            ..Default::default()
+        },
+    );
     println!("URL={}", server.url);
     let end = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
     loop {
@@ -1900,6 +1929,16 @@ async fn fake_dev_page() {
     }
     let mut server = Server::start(false).await.unwrap();
     server.sync(page(&entries, &dev, &repo, false));
+    fake_on_hub(
+        &mut server,
+        Label {
+            host: "fake-host".into(),
+            cwd: "~/dev/api".into(),
+            model: "fake-model".into(),
+            dev: true,
+            ..Default::default()
+        },
+    );
     println!("URL={}", server.url);
     let end = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
     let step = std::time::Duration::from_millis(2500);

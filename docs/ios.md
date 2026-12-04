@@ -13,8 +13,10 @@ phone (below).
    code (**Show**).
 2. In the app, tap **Add a key** and point the camera at the code. Or paste the key (`thk_…`); a
    bare key is for tamale-hub.com unless you change the hub.
-3. Your sessions are listed, every key's together: waiting for approval first, then busy, then
-   the rest. Pull to refresh; the list also refreshes every few seconds while it's open.
+3. Your sessions are listed, every key's together, under the machine they run on: its
+   [factory](#the-factory) and devs first, then the others, waiting for approval first, then
+   busy, then the rest. Pull to refresh; the list also refreshes every few seconds while it's
+   open.
 4. Tap one to open it. The conversation streams in over the same end-to-end encrypted channel the
    web page uses. Send prompts (they queue while tamale is working), stop a run with the stop
    button, and answer approvals with **Yes**, **Always** or **No** (with a reason). When the agent
@@ -72,6 +74,44 @@ answer tamale's questions. When tamale asks permission, Gemini reads the request
 only after you say yes or no. It never picks "always"; that's on the card, for you to tap. The
 conversation keeps going with the screen locked. The web UI has the same conversation (see
 [Web UI](web.md#web-ui)); its key is kept by tamale rather than on the phone.
+
+## The factory
+
+The [tamale factory](factory.md) and its devs are listed first under their machine: the list
+has a section for each machine, with its factory (🏭) at the top, then its devs (marked
+**dev**), then its other sessions. A factory's or a dev's row says what's waiting on you, as
+the hub's page does: "1 for your verdict · 2 working".
+
+**The board.** A factory's session opens on its board; the **Board / Chat** switch under the
+top bar goes to its conversation and back. The board has a section for each place a ticket can
+be (Backlog, In progress, Review, then Shipping and Failed when there's something in them,
+and Done), its devs under them, and at the top what needs a look, the trash and **+ Ticket**.
+Each ticket says who has it, the latest word on it, and what its dev is doing now. Long-press
+one for its quick actions (**Pick up**, **Start**, **Take back**, **Move to trash**…); tap it to
+open it:
+
+- **What it asks for**: project, repositories, effort, description, acceptance and ship plan.
+- **The dev's review**, with its artifact, what was sent back so far, and what was asked of
+  the dev. **Ask** puts a question to the dev about it; the answer shows under the review.
+- **What can be done with it** where it is: pick the dev it goes to (or **Start a new
+  dev…**), **Start** or **Start again**, **Take back**, and from the ⋯ menu **Edit**, **Move
+  to…** and **Move to trash**.
+- **The verdict**, on a ticket up for review: **Go** asks once more ("Ship it by the ticket's
+  ship plan?") before it ships; **No go…** takes your feedback first, which a fresh worker gets.
+
+**+ Ticket** writes a new one (title, project, effort, where it goes, repositories,
+description, acceptance and ship plan). **Devs** lists them by machine, the factory's own first:
+take on a dev that's running but not on the board, start one in a repository on the factory's
+machine, start a stopped one again, or remove one (its session keeps running). The **trash**
+puts a ticket back where it was, or deletes it for good. When the factory can't do something
+it says why.
+
+**A dev's session** shows its ticket and where it is under the top bar. When its work is up
+for review, a card above the composer asks for the verdict: **Go** (asked once more) or **No
+go…** with feedback, as the dev's own page does. **Review** reads what the dev wrote.
+
+The board has no code view: read a change on the factory's page, in a browser or the desktop
+app.
 
 ## What it keeps, and where
 

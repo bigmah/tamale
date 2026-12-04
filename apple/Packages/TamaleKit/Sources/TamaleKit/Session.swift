@@ -34,6 +34,15 @@ public final class SessionModel {
     public private(set) var pages: [String: ArtifactReply] = [:]
     /// The latest gallery (`artifacts` reply).
     public private(set) var gallery: Gallery?
+    /// A factory's board, once it has sent it.
+    public private(set) var factory: Factory?
+    /// Where a dev is with its ticket, once it has said.
+    public private(set) var dev: Dev?
+    /// What the board is waiting on the factory for (`start T-3`), so its button can say so.
+    public private(set) var busyOps: Set<String> = []
+    /// `factory_op` replies awaited, by seq.
+    @ObservationIgnored private var awaited: [Int: CheckedContinuation<FactoryOpReply?, Never>] = [:]
+    @ObservationIgnored private var opSeq = 0
     /// Ids asked for and not yet answered.
     @ObservationIgnored private var due: Set<String> = []
     @ObservationIgnored private var gallerySeq = 0
@@ -127,6 +136,14 @@ public final class SessionModel {
             if reply.html != nil { onArtifact(reply) }
         case .artifacts(let gallery):
             if gallery.seq == nil || gallery.seq == gallerySeq { self.gallery = gallery }
+        case .factory(let factory):
+            self.factory = factory
+        case .dev(let dev):
+            self.dev = dev
+        case .factoryOp(let reply):
+            if let seq = reply.seq, let waiting = awaited.removeValue(forKey: seq) {
+                waiting.resume(returning: reply)
+            }
         case .other:
             break
         }
@@ -204,6 +221,40 @@ public final class SessionModel {
     public func requestGallery() {
         gallerySeq += 1
         channel?.send(.artifacts(seq: gallerySeq))
+    }
+
+    // MARK: - The factory
+
+    /// How long the factory gets to answer the board. Starting a dev waits for it to come up.
+    public nonisolated static let factoryOpTimeout: Duration = .seconds(30)
+
+    /// Asks the factory for something on its board and waits for its answer: what was done,
+    /// or why it couldn't be (the factory's word, not connected, or no answer in time).
+    public func factoryOp(_ op: FactoryOp, timeout: Duration = SessionModel.factoryOpTimeout) async -> Result<String, FactoryOpError> {
+        opSeq += 1
+        let seq = opSeq
+        let what = op.what
+        guard channel?.send(.factoryOp(seq: seq, op)) == true else { return .failure(.notConnected) }
+        busyOps.insert(what)
+        defer { busyOps.remove(what) }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            self?.awaited.removeValue(forKey: seq)?.resume(returning: nil)
+        }
+        let reply = await withCheckedContinuation { awaited[seq] = $0 }
+        timer.cancel()
+        guard let reply else { return .failure(.timedOut) }
+        return reply.result
+    }
+
+    /// Whether the board is waiting on the factory for `what` (`start T-3`).
+    public func factoryBusy(_ what: String) -> Bool { busyOps.contains(what) }
+
+    /// The verdict on what this dev put up for review, from its own session.
+    @discardableResult
+    public func verdict(go: Bool, feedback: String = "") -> Bool {
+        channel?.send(.verdict(go: go, feedback: feedback)) ?? false
     }
 
     // MARK: - Derived

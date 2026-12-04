@@ -89,7 +89,8 @@ in the conversation that has it.
 ## The board
 
 The factory's page has the chat on one side and the board on the other (the switch in the
-top bar shows either alone; `⌘B` flips between them).
+top bar shows either alone; `⌘B` flips between them). The iPhone app has a board of its own, with
+the same actions: see [The factory](ios.md#the-factory) there.
 
 - **Columns**: Backlog, In progress, Review, Done. Drag a card between Backlog, In progress
   and Done, or use the buttons on it. A ticket only reaches Review through a dev.
@@ -227,7 +228,5 @@ does the same from a script. See [Tickets](tools.md#tickets).
 - A dev works in one repository. A ticket's repositories are for you and the dev to read;
   a ticket that spans several needs a dev in each, or splitting.
 - The code view on the factory's review screen needs the dev on the same machine.
-- The iPhone app lists the factory and devs as ordinary sessions. (The hub's page and the
-  desktop app list each machine's factory and devs first under its name: see [The session
-  list](web.md#the-session-list).) The board itself is in the session's page, which all
-  three open.
+- The iPhone app's board has no code view and no repository picker: read a change, or
+  browse for a ticket's repository, on the factory's page.

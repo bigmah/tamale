@@ -35,11 +35,15 @@ public struct HubSession: Decodable, Equatable, Identifiable, Sendable {
     /// Whether the session says it's the tamale chef, in the clear. A sealed label's `chef`
     /// is what to go by when there is one (see `shown(with:)`).
     public var chef: Bool
+    /// Whether it says it's a dev or the factory, in the clear (hubs may not say; the sealed
+    /// label does).
+    public var dev: Bool
+    public var factory: Bool
 
     public var id: String { sid }
 
     enum CodingKeys: String, CodingKey {
-        case sid, key, host, cwd, model, title, mid, e2e, busy, approval, online, viewers, idle, chef
+        case sid, key, host, cwd, model, title, mid, e2e, busy, approval, online, viewers, idle, chef, dev, factory
         case sealedLabel = "sealed_label", sealedStatus = "sealed_status"
     }
 
@@ -64,23 +68,38 @@ public struct HubSession: Decodable, Equatable, Identifiable, Sendable {
         viewers = get(.viewers, 0)
         idle = get(.idle, 0)
         chef = get(.chef, false)
+        dev = get(.dev, false)
+        factory = get(.factory, false)
     }
 
     /// The label and title, opened with `key` when they're sealed.
     public func shown(with key: TamaleKey) -> (label: SessionLabel, title: String, model: String) {
+        shownWithNote(with: key).shown
+    }
+
+    /// `shown(with:)`, with what a sealed status says of where it stands ("1 for your
+    /// verdict · 2 working") and whether that waits for the user.
+    public func shownWithNote(with key: TamaleKey)
+        -> (shown: (label: SessionLabel, title: String, model: String), note: String, needs: Bool) {
         // Unsealed, there's only the hub's word for it.
-        var label = SessionLabel(host: host, cwd: cwd, model: model, chef: sealedLabel == nil && chef)
+        let clear = sealedLabel == nil
+        var label = SessionLabel(host: host, cwd: cwd, model: model, chef: clear && chef,
+                                 dev: clear && dev, factory: clear && factory)
         var title = self.title
         var model = self.model
+        var note = ""
+        var needs = false
         if let sealed = sealedLabel, let open = try? Sealed.label(sealed, key: key, sid: sid) {
             label = open
             model = open.model
         }
         if let sealed = sealedStatus, let open = try? Sealed.status(sealed, key: key, sid: sid) {
             title = open.title
+            note = open.note
+            needs = open.needs
             if !open.model.isEmpty { model = open.model }
         }
-        return (label, title, model)
+        return ((label, title, model), note, needs)
     }
 }
 

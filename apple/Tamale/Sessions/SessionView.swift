@@ -34,15 +34,54 @@ struct SessionView: View {
     /// Revise asked for the composer, which can't take focus until the cover over it has gone.
     @State private var focusAfterCover = false
     @FocusState private var composing: Bool
+    /// In a factory: the board, or the chat with its agent. The board is what a factory is for.
+    @State private var showingBoard = true
+    @State private var readingDevReview = false
+    @State private var verdictProblem = false
+
+    /// The tamale factory, by its label, its status, or its board having come.
+    private var isFactory: Bool { row.isFactory || model.status?.factory == true || model.factory != nil }
+    /// A dev, with its ticket.
+    private var isDev: Bool { row.isDev || model.status?.dev == true || model.dev != nil }
+    private var onBoard: Bool { isFactory && showingBoard }
+    private var title: String {
+        model.title.isEmpty || row.isChef || isFactory ? (isFactory ? "tamale factory" : row.shownTitle) : model.title
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.awaitingEntries {
+            if model.awaitingEntries && !onBoard {
                 ConversationLoadBar(model: model)
             } else {
                 ConnectionBanner(state: model.connection)
             }
-            Conversation(model: model, open: { viewing = $0 })
+            if isFactory {
+                Picker("Show", selection: $showingBoard) {
+                    Text("Board").tag(true)
+                    Text("Chat").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(Theme.surface)
+                .accessibilityIdentifier("factory-view")
+            }
+            if isDev, DevTicketBar.shows(model.dev), let dev = model.dev {
+                DevTicketBar(dev: dev) { readingDevReview = true }
+            }
+            if onBoard {
+                BoardView(model: model)
+            } else {
+                Conversation(model: model, open: { viewing = $0 })
+            }
+            if isDev, let dev = model.dev, dev.inReview, model.approval == nil, model.question == nil {
+                VerdictCard(dev: dev, verdict: { go, feedback in
+                    if !model.verdict(go: go, feedback: feedback) { verdictProblem = true }
+                }, open: { readingDevReview = true })
+                // The next round's review starts with nothing typed.
+                .id("\(dev.ticket) \(dev.round)")
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let approval = model.approval {
                 ApprovalCard(approval: approval) { choice, reason in
                     model.approve(choice, reason: reason)
@@ -57,9 +96,12 @@ struct SessionView: View {
                 .id(question)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            Composer(model: model, draft: $draft, focused: $composing)
+            if !onBoard {
+                Composer(model: model, draft: $draft, focused: $composing)
+            }
         }
         .animation(.snappy, value: model.approval)
+        .animation(.snappy, value: model.dev?.inReview)
         .animation(.snappy, value: model.question)
         // With the keyboard up as well, there'd be no conversation left to see what it's about.
         .onChange(of: model.approval == nil) { _, none in
@@ -69,12 +111,12 @@ struct SessionView: View {
             if !none { composing = false }
         }
         .background(Theme.background)
-        .navigationTitle(model.title.isEmpty || row.isChef ? row.shownTitle : model.title)
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(model.title.isEmpty || row.isChef ? row.shownTitle : model.title)
+                    Text(title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     Text(row.place)
@@ -101,7 +143,7 @@ struct SessionView: View {
                     .tint(Theme.chef)
                     .disabled(app.closing.contains(row.id))
                 }
-            } else {
+            } else if !isFactory {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Changes", systemImage: "plus.forwardslash.minus") { showingDiff = true }
                 }
@@ -151,6 +193,12 @@ struct SessionView: View {
             SessionVoiceView(row: row, model: model)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        .sheet(isPresented: $readingDevReview) {
+            if let dev = model.dev { DevReviewSheet(dev: dev) }
+        }
+        .alert("The session isn't connected right now.", isPresented: $verdictProblem) {
+            Button("OK", role: .cancel) {}
         }
         .sheet(isPresented: $showingStatus) {
             StatusSheet(row: row, model: model)

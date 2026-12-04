@@ -1,5 +1,7 @@
-// Every key's sessions, as the hub's sidebar lists them: waiting for approval first, then
-// busy, then online, then by recent activity. Refreshes every few seconds while on screen.
+// Every key's sessions, as the hub's sidebar lists them: the chef first, then each machine by
+// name with its factory and devs first (docs/factory.md), and its other sessions waiting for
+// approval first, then busy, then online, then by recent activity. Refreshes every few seconds
+// while on screen.
 
 import SwiftUI
 import TamaleKit
@@ -45,6 +47,18 @@ struct SessionListView: View {
     }
 
     private var chefs: [SessionRow] { app.rows.filter(\.isChef) }
+
+    /// Each machine's sessions, by its name: its factory, then its devs, then the rest in the
+    /// list's order.
+    private var machines: [(name: String, rows: [SessionRow])] {
+        let rest = app.rows.filter { !$0.isChef }
+        let rank = { (row: SessionRow) in row.isFactory ? 0 : row.isDev ? 1 : 2 }
+        return Dictionary(grouping: rest, by: \.machine)
+            .map { name, rows in
+                (name, rows.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element))
+            }
+            .sorted { $0.name < $1.name }
+    }
 
     private func sessionLink(_ row: SessionRow) -> some View {
         NavigationLink(value: Route.session(row.id)) {
@@ -105,12 +119,14 @@ struct SessionListView: View {
                 } header: {
                     Text("Chef")
                 }
-                Section {
-                    ForEach(app.rows.filter { !$0.isChef }) { row in
-                        sessionLink(row)
+                ForEach(machines, id: \.name) { machine in
+                    Section {
+                        ForEach(machine.rows) { row in
+                            sessionLink(row)
+                        }
+                    } header: {
+                        MachineHeader(name: machine.name, rows: machine.rows)
                     }
-                } header: {
-                    Text("Sessions")
                 }
             }
         }
@@ -164,6 +180,8 @@ struct SessionRowView: View {
         HStack(alignment: .top, spacing: 12) {
             if row.isChef {
                 Text("🫔").font(.body).padding(.top, 1)
+            } else if row.isFactory {
+                Text("🏭").font(.body).padding(.top, 1)
             } else {
                 StatusDot(session: row.session)
                     .padding(.top, 6)
@@ -182,10 +200,17 @@ struct SessionRowView: View {
                     if row.isChef {
                         ChefSwitch(on: row.session.online && !closing)
                     }
+                    if row.isDev {
+                        Badge(text: "dev", color: Theme.violet)
+                    }
                     if closing {
                         Badge(text: row.isChef ? "Stopping…" : "Closing…", color: Theme.faint)
                     } else if row.session.approval {
                         Badge(text: "Needs approval", color: Theme.warning)
+                    } else if !row.note.isEmpty && row.session.online {
+                        // "1 for your verdict · 2 working": what a factory or a dev has for you.
+                        Badge(text: row.note, color: row.needs ? Theme.warning : Theme.accent)
+                            .lineLimit(1)
                     } else if row.session.busy {
                         Badge(text: "Working", color: Theme.accent)
                     } else if !row.session.online {
@@ -213,6 +238,42 @@ struct SessionRowView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// A machine's name over its sessions: whether it's connected, what runs there ("factory ·
+/// 2 devs · 3 sessions"), as on the hub's page.
+struct MachineHeader: View {
+    var name: String
+    var rows: [SessionRow]
+
+    var body: some View {
+        let online = rows.contains { $0.session.online }
+        HStack(spacing: 6) {
+            Circle()
+                .fill(online ? Theme.added : Theme.faint.opacity(0.6))
+                .frame(width: 7, height: 7)
+            Text(name)
+            if !online { Text("offline").foregroundStyle(Theme.faint) }
+            Spacer(minLength: 4)
+            Text(what)
+                .font(.caption2)
+                .textCase(nil)
+                .foregroundStyle(Theme.faint)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var what: String {
+        func count(_ n: Int, _ one: String, _ many: String) -> String {
+            n == 0 ? "" : n == 1 ? "1 \(one)" : "\(n) \(many)"
+        }
+        return [
+            rows.contains(where: \.isFactory) ? "factory" : "",
+            count(rows.filter(\.isDev).count, "dev", "devs"),
+            count(rows.filter { !$0.isFactory && !$0.isDev }.count, "session", "sessions"),
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
