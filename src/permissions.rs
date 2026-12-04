@@ -32,11 +32,13 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "agent",
     // Questions only reach the user; their answers are the result.
     "ask_user",
-    // A chef's looking: listing sessions, reading them and side questions, which change
-    // nothing there (see `crate::chef`).
+    // A chef's looking: listing sessions, reading them, side questions and factories'
+    // boards, which change nothing there (see `crate::chef`).
     crate::chef::LIST,
     crate::chef::READ,
     crate::chef::ASK,
+    crate::chef::FACTORIES,
+    crate::chef::READ_FACTORY,
     // A factory's looking: its board, its devs, and questions a dev answers without
     // them joining its conversation (see `crate::factory`).
     crate::factory::TICKETS,

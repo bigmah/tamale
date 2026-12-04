@@ -29,7 +29,7 @@ use rig_core::completion::ToolDefinition;
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
-pub use board::{Asked, Board, DevEntry, Fields, Review, Status, Ticket};
+pub use board::{Asked, Board, DevEntry, Fields, Review, Status, Ticket, ticket_id};
 
 use crate::config::HubSettings;
 use crate::dev::Phase;
@@ -2337,6 +2337,26 @@ async fn launch(
             _ => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     }
+}
+
+/// This machine's board as it's kept on disk, for reading when its factory isn't there to
+/// ask: `None` if there's none. Its devs show as offline, since nothing here reaches them.
+pub fn board_on_disk() -> Result<Option<wire::Factory>, String> {
+    let path = board::path().map_err(|e| format!("{e:#}"))?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let board = Board::load(&path).map_err(|e| format!("{e:#}"))?;
+    Ok(Some(wire::Factory {
+        tickets: board
+            .tickets
+            .iter()
+            .map(|t| ticket_view(t, false))
+            .collect(),
+        devs: board.devs.iter().map(|d| dev_view(d, None)).collect(),
+        host: crate::web::hostname(),
+        ..wire::Factory::default()
+    }))
 }
 
 /// A ticket as the board shows it. `here` is whether its dev runs on this machine, which is

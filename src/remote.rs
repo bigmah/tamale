@@ -62,6 +62,8 @@ pub enum Incoming {
     Asking(bool),
     /// Where a dev is with its ticket (see [`crate::dev`]).
     Dev(Box<wire::Dev>),
+    /// A factory's board (see [`crate::factory`]).
+    Factory(Box<wire::Factory>),
     /// The answer to a side question asked with `{"t":"ask"}`, by its id.
     Answer {
         id: String,
@@ -102,6 +104,9 @@ fn parse_incoming(text: &str) -> Option<Incoming> {
         "question" => Some(Incoming::Asking(!message["question"].is_null())),
         "dev" => Some(Incoming::Dev(Box::new(
             serde_json::from_value(message["dev"].take()).ok()?,
+        ))),
+        "factory" => Some(Incoming::Factory(Box::new(
+            serde_json::from_value(message["factory"].take()).ok()?,
         ))),
         "answer" => Some(Incoming::Answer {
             id: message["id"].as_str()?.to_string(),
@@ -586,6 +591,27 @@ mod tests {
             parse_incoming(r#"{"t":"question","question":null}"#),
             Some(Incoming::Asking(false))
         ));
+    }
+
+    #[test]
+    fn a_factorys_board_reads_too() {
+        let board = json!({ "t": "factory", "factory": {
+            "host": "laptop",
+            "tickets": [{ "id": "T-2", "title": "Rate limits", "status": "review", "later": 1 }],
+            "devs": [{ "id": "dev-1", "state": "idle" }],
+        }});
+        let Some(Incoming::Factory(board)) = parse_incoming(&board.to_string()) else {
+            panic!("not a board");
+        };
+        assert_eq!(board.host, "laptop");
+        assert_eq!(
+            (
+                board.tickets[0].id.as_str(),
+                board.tickets[0].status.as_str()
+            ),
+            ("T-2", "review")
+        );
+        assert_eq!(board.devs[0].id, "dev-1");
     }
 
     #[test]

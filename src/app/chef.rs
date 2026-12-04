@@ -2,8 +2,9 @@
 //! and in the web UI, `/chef` to go to it, and every session's side of a chef's side
 //! questions.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -23,10 +24,16 @@ use crate::backend;
 use crate::chef;
 use crate::permissions::Approval;
 use crate::session::Entry;
+use crate::web::wire::KitchenFactory;
 use crate::web::{Kitchen, KitchenSession};
 
 /// How often the kitchen is looked at again.
 const KITCHEN_REFRESH: Duration = Duration::from_secs(8);
+/// How often a factory on another machine is asked for its board again, for the kitchen:
+/// that takes a connection of its own, unlike the hub's list. This machine's is read from
+/// disk at every look.
+#[cfg(unix)]
+const BOARD_REFRESH: Duration = Duration::from_secs(30);
 /// How often other sessions look at whether the chef is running, for the Chef tab.
 #[cfg(unix)]
 const CHEF_WATCH: Duration = Duration::from_secs(15);
@@ -41,7 +48,13 @@ pub(super) const CHEF: Color = Color::Yellow;
 pub(super) struct ChefState {
     kitchen: Kitchen,
     fetching: bool,
+    /// The boards of factories on other machines, by session: when each was last asked
+    /// for, and what it said last.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    boards: Boards,
 }
+
+type Boards = Arc<Mutex<HashMap<String, (Instant, Option<KitchenFactory>)>>>;
 
 impl App {
     /// Makes this session a tamale chef. Its kitchen is looked at from now on.
@@ -52,6 +65,7 @@ impl App {
                 ..Kitchen::default()
             },
             fetching: false,
+            boards: Boards::default(),
         });
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -216,12 +230,27 @@ impl App {
             let hub = self.settings.hub.clone();
             let own = crate::web::sid().to_string();
             let tx = self.tx.clone();
+            let boards = state.boards.clone();
             tokio::spawn(async move {
                 let result = crate::remote::sessions(&hub).await.map(|sessions| {
+                    let here = crate::web::hostname();
+                    // This machine's factory is read from its board on disk, which is cheap.
+                    let on_disk = sessions
+                        .iter()
+                        .any(|s| s.factory && s.host == here)
+                        .then(crate::factory::board_on_disk)
+                        .and_then(Result::ok)
+                        .flatten()
+                        .map(|board| KitchenFactory::of(&board));
                     sessions
                         .into_iter()
                         .filter(|s| s.sid != own)
                         .map(|s| KitchenSession {
+                            factory: match s.factory {
+                                false => None,
+                                true if s.host == here => on_disk.clone(),
+                                true => factory_board(&hub, &boards, &s),
+                            },
                             id: chef::short_id(&s.sid),
                             state: if !s.online {
                                 "offline"
@@ -255,7 +284,7 @@ impl App {
             Ok(mut sessions) => {
                 // What needs the user first, then what's busy, then the rest.
                 let rank = |s: &KitchenSession| match s.state.as_str() {
-                    "approval" => 0,
+                    _ if s.needs_user() => 0,
                     "working" => 1,
                     "idle" => 2,
                     _ => 3,
@@ -585,6 +614,10 @@ impl App {
         }
         for session in &kitchen.sessions {
             let (icon, label, color) = match session.state.as_str() {
+                // A factory's tickets up for review wait for the user.
+                "working" | "idle" if session.needs_user() => {
+                    ("◆", "review waiting", Color::LightRed)
+                }
                 "working" => ("◉", "working", Color::Yellow),
                 "approval" => ("◆", "needs you", Color::LightRed),
                 "idle" => ("●", "idle", Color::Green),
@@ -643,6 +676,9 @@ impl App {
                 meta.push(Span::styled(format!(" · {} viewing", session.viewers), dim));
             }
             lines.push(Line::from(meta));
+            if let Some(board) = &session.factory {
+                lines.extend(board_lines(board, width.saturating_sub(3)));
+            }
             lines.push(Line::default());
         }
         frame.render_widget(Paragraph::new(lines), inner);
@@ -668,8 +704,59 @@ const IDEAS: [&str; 3] = [
     "Ask all sessions whether their tests pass",
 ];
 
+/// A factory's tickets at a glance, under its row, in as many lines as it takes: what's up
+/// for review stands out, since that waits for the user.
+fn board_lines(board: &KitchenFactory, width: usize) -> Vec<Line<'static>> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let parts = board.parts();
+    if parts.is_empty() {
+        return vec![Line::from(vec![
+            Span::raw("   "),
+            Span::styled("no tickets", dim),
+        ])];
+    }
+    let mut lines = Vec::new();
+    let mut spans = vec![Span::raw("   ")];
+    let mut used = 0;
+    for (n, what) in parts {
+        let text = format!("{n} {what}");
+        if used > 0 && used + 3 + text.width() > width {
+            lines.push(Line::from(std::mem::replace(
+                &mut spans,
+                vec![Span::raw("   ")],
+            )));
+            used = 0;
+        }
+        if used > 0 {
+            spans.push(Span::styled(" · ", dim));
+            used += 3;
+        }
+        used += text.width();
+        spans.push(Span::styled(
+            text,
+            match what {
+                "review" => Style::new().fg(Color::LightRed).bold(),
+                "working" | "shipping" => Style::new().fg(Color::Yellow),
+                "failed" => Style::new().fg(Color::Red),
+                _ => Style::new().fg(Color::Gray),
+            },
+        ));
+    }
+    lines.push(Line::from(spans));
+    lines
+}
+
 fn kitchen_summary(sessions: &[KitchenSession]) -> Vec<Span<'static>> {
-    let count = |state| sessions.iter().filter(|s| s.state == state).count();
+    let count = |state| {
+        sessions
+            .iter()
+            .filter(|s| match state {
+                // A factory with tickets up for review needs the user too.
+                "approval" => s.needs_user(),
+                _ => s.state == state && !s.needs_user(),
+            })
+            .count()
+    };
     let n = sessions.len();
     if n == 0 {
         return vec![Span::styled(
@@ -694,6 +781,39 @@ fn kitchen_summary(sessions: &[KitchenSession]) -> Vec<Span<'static>> {
         }
     }
     spans
+}
+
+/// What's known of `session`'s board, a factory on another machine. Asks for it again in
+/// the background when it's been [`BOARD_REFRESH`] since it last was, so the kitchen never
+/// waits on a factory; an answer shows at the kitchen's next look.
+#[cfg(unix)]
+fn factory_board(
+    hub: &crate::config::HubSettings,
+    boards: &Boards,
+    session: &crate::remote::HubSession,
+) -> Option<KitchenFactory> {
+    if !session.online || !session.e2e {
+        return None;
+    }
+    let mut known = boards.lock().unwrap();
+    let entry = known.get(&session.sid).cloned();
+    if entry
+        .as_ref()
+        .is_none_or(|(asked, _)| asked.elapsed() >= BOARD_REFRESH)
+    {
+        let last = entry.as_ref().and_then(|(_, board)| board.clone());
+        known.insert(session.sid.clone(), (Instant::now(), last));
+        let (hub, boards, session) = (hub.clone(), boards.clone(), session.clone());
+        tokio::spawn(async move {
+            // A hiccup keeps what was there.
+            if let Ok(board) = chef::read_board(&hub, &session).await
+                && let Some((_, last)) = boards.lock().unwrap().get_mut(&session.sid)
+            {
+                *last = Some(KitchenFactory::of(&board));
+            }
+        });
+    }
+    entry.and_then(|(_, board)| board)
 }
 
 /// The end of `s`, at most `max` columns, with an ellipsis if cut.

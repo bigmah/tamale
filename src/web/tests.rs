@@ -1400,6 +1400,7 @@ async fn fake_chef_page() {
             model: "claude-opus-5-5".into(),
             state: state.into(),
             viewers,
+            factory: None,
         };
     let kitchen = Kitchen {
         sessions: vec![
@@ -1428,6 +1429,16 @@ async fn fake_chef_page() {
                 0,
             ),
             session("77aa11", "mini", "~/dev/old-thing", "", "offline", 0),
+            KitchenSession {
+                factory: Some(crate::web::wire::KitchenFactory {
+                    working: 2,
+                    review: 1,
+                    backlog: 4,
+                    done: 6,
+                    ..Default::default()
+                }),
+                ..session("f00d42", "laptop", "~", "Factory", "idle", 0)
+            },
         ],
         problem: None,
         loading: false,

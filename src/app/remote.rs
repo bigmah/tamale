@@ -118,11 +118,13 @@ impl App {
                 view.transcript.invalidate_from(from);
             }
             RemoteEvent::Message(Incoming::Status(status)) => view.status = *status,
-            // Only a chef or a factory asks side questions or follows a dev's ticket.
+            // Only a chef or a factory asks side questions, follows a dev's ticket or reads a
+            // board.
             RemoteEvent::Message(
                 Incoming::Answer { .. }
                 | Incoming::Asking(_)
                 | Incoming::Dev(_)
+                | Incoming::Factory(_)
                 | Incoming::Reply { .. },
             ) => {}
             RemoteEvent::Message(Incoming::Approval(approval)) => {

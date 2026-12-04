@@ -1090,8 +1090,10 @@ impl App {
         {
             let mem = self.mem.read();
             for s in &k.sessions {
-                seen.insert(s.id.clone(), s.state.clone());
-                if !mem.kitchen_seen.is_empty() && mem.kitchen_seen.get(&s.id) != Some(&s.state) {
+                // A factory's card flashes, too, when a ticket comes up for review.
+                let review = s.factory.as_ref().map_or(0, |f| f.review);
+                seen.insert(s.id.clone(), format!("{}/{review}", s.state));
+                if !mem.kitchen_seen.is_empty() && mem.kitchen_seen.get(&s.id) != seen.get(&s.id) {
                     changed.insert(s.id.clone());
                 }
             }

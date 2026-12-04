@@ -1,15 +1,19 @@
 //! The tamale chef: a session whose agent looks after the others instead of working in a
 //! project. It reaches every session on the hub key's machines through the same encrypted
-//! channel `/sessions` drives them with (see [`crate::remote`]), and has four tools:
+//! channel `/sessions` drives them with (see [`crate::remote`]), and has six tools:
 //!
 //! - `list_sessions`: what's running where, and what each is doing;
 //! - `read_session`: a session's transcript and status, without disturbing it;
 //! - `ask_sessions`: a side question, answered by a session's own agent from its whole
 //!   context, without anything being added to its conversation (see `App::side_question`);
-//! - `message_session`: a real prompt into a session, which acts on it.
+//! - `message_session`: a real prompt into a session, which acts on it;
+//! - `list_factories`, `read_factory`: every factory's board (see [`crate::factory`]), read
+//!   but never changed.
 //!
 //! A chef has only these (and `ask_user`): it oversees, the sessions do the work.
 
+#[cfg(unix)]
+mod boards;
 #[cfg(unix)]
 mod hub;
 
@@ -27,6 +31,8 @@ pub const LIST: &str = "list_sessions";
 pub const READ: &str = "read_session";
 pub const ASK: &str = "ask_sessions";
 pub const MESSAGE: &str = "message_session";
+pub const FACTORIES: &str = "list_factories";
+pub const READ_FACTORY: &str = "read_factory";
 
 /// What starts a message the chef sends into a session, so whoever reads it there knows
 /// where it came from.
@@ -37,6 +43,8 @@ pub const ASKED_PREFIX: &str = "🫔 The chef asked: ";
 
 /// How long reaching a session may take before giving up on it.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+/// How long a factory gets to send its board after its welcome.
+const BOARD_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long a side question may take to answer: the agent may read files to answer it.
 const ASK_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long `message_session` waits for the reply by default, and at most.
@@ -50,7 +58,7 @@ const MAX_ENTRY_CHARS: usize = 2_500;
 const DEFAULT_ENTRIES: usize = 30;
 
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, LIST | READ | ASK | MESSAGE)
+    matches!(name, LIST | READ | ASK | MESSAGE | FACTORIES | READ_FACTORY)
 }
 
 /// The chef's tools, before `tools::definitions_for` adds the `description` every tool takes.
@@ -145,6 +153,38 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 "required": ["session", "message"]
             }),
         },
+        ToolDefinition {
+            name: FACTORIES.into(),
+            description: "List the tamale factories on the user's machines (a machine has at \
+                most one): each one's short id, where it runs, whether it's online, how many \
+                tickets are at each status (backlog, ready, working, review, shipping, done, \
+                failed), the tickets waiting for the user's review, and its devs and what each \
+                is doing. This machine's board is read from disk when its factory isn't on \
+                the hub. Read-only."
+                .into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDefinition {
+            name: READ_FACTORY.into(),
+            description: "Read one factory's board: every ticket (id, status, title, project, \
+                dev, round, latest note) and its devs. With `ticket`, that ticket in full: \
+                description, acceptance criteria, ship plan, note, the dev's review and the \
+                user's no goes so far. Read-only: it changes nothing on the board."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "factory": {
+                        "type": "string",
+                        "description": "The factory's short id from list_factories, or its host (or \"here\" for this machine's); may be left out when there's only one"
+                    },
+                    "ticket": {
+                        "type": "string",
+                        "description": "A ticket's id, like T-12, to read in full"
+                    }
+                }
+            }),
+        },
     ]
 }
 
@@ -161,6 +201,15 @@ pub fn describe(name: &str, args: &Value) -> Option<String> {
         READ => format!("Read session {}", s("session")),
         ASK => format!("Ask {}", sessions_arg(args).join(", ")),
         MESSAGE => format!("Message session {}", s("session")),
+        FACTORIES => "Look over the factories".into(),
+        READ_FACTORY => match (s("factory"), s("ticket")) {
+            (factory, ticket) if !ticket.is_empty() && !factory.is_empty() => {
+                format!("Read {ticket} on factory {factory}")
+            }
+            (_, ticket) if !ticket.is_empty() => format!("Read ticket {ticket}"),
+            (factory, _) if !factory.is_empty() => format!("Read factory {factory}'s board"),
+            _ => "Read the factory's board".into(),
+        },
         _ => return None,
     })
 }
@@ -178,6 +227,12 @@ pub fn summarize(name: &str, args: &Value) -> Option<String> {
         READ => s("session"),
         ASK => format!("{} → {}", sessions_arg(args).join(", "), s("question")),
         MESSAGE => format!("{} → {}", s("session"), s("message")),
+        FACTORIES => String::new(),
+        READ_FACTORY => [s("factory"), s("ticket")]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
         _ => return None,
     })
 }
@@ -214,7 +269,18 @@ without anything being added to its conversation. Use it for what a transcript d
 (why it chose an approach, what's left to do, whether it touched some file). Ask several \
 sessions in one call; [\"all\"] asks every online session.\n\
 - message_session: a real prompt into a session, which it acts on. Only use it when the user \
-asks you to direct a session; say exactly what you sent, and to which session.\n\n\
+asks you to direct a session; say exactly what you sent, and to which session.\n\
+- list_factories and read_factory: the user's factories. A tamale factory is a session that \
+keeps a board of tickets (pieces of work, each with a description, acceptance criteria and a \
+ship plan) and hands each to a dev, a session in a repository that has workers make the change \
+and puts it up for review. A ticket goes backlog → ready → working → review → shipping → done \
+(or failed). list_factories shows every factory at a glance, with the tickets waiting for \
+review; read_factory reads one board, or one ticket in full with its review. Both only read.\n\n\
+Factories: starting tickets and every verdict (go or no go on a review) are the user's, on the \
+board. You only report: what's in review and waiting for them, what's stuck or failed, what \
+each dev is on. When the user wants something done on a board, tell them to use the board, or, \
+only when they ask you to, pass it to the factory session with message_session. Never give a \
+verdict the user hasn't.\n\n\
 Guidelines:\n\
 - Refer to a session by its place and short id, like `laptop:~/dev/api` (a1b2c3), and give \
 its title when that helps tell sessions apart.\n\
@@ -279,6 +345,8 @@ impl Kitchen {
             READ => self.read(args).await,
             ASK => self.ask(args).await,
             MESSAGE => self.message(args).await,
+            FACTORIES => self.list_factories().await,
+            READ_FACTORY => self.read_factory(args).await,
             other => Err(format!("unknown tool: {other}")),
         };
         match result {
@@ -362,6 +430,15 @@ pub async fn stop(hub: &HubSettings) -> Result<Option<String>, String> {
     }
 }
 
+/// `session`'s board, as the factory sends it after its welcome.
+#[cfg(unix)]
+pub async fn read_board(
+    hub: &HubSettings,
+    session: &crate::remote::HubSession,
+) -> Result<crate::web::wire::Factory, String> {
+    hub::Link::open(hub, session).await?.board().await
+}
+
 /// Where a session runs, as `host:cwd`.
 pub fn place(host: &str, cwd: &str) -> String {
     match (host.is_empty(), cwd.is_empty()) {
@@ -434,7 +511,7 @@ mod tests {
     #[test]
     fn every_tool_has_a_label_and_a_summary() {
         for def in definitions() {
-            let args = json!({ "session": "a1b2c3", "sessions": ["all"], "question": "q", "message": "m" });
+            let args = json!({ "session": "a1b2c3", "sessions": ["all"], "question": "q", "message": "m", "factory": "laptop", "ticket": "T-2" });
             assert!(describe(&def.name, &args).is_some(), "{}", def.name);
             assert!(summarize(&def.name, &args).is_some(), "{}", def.name);
             assert!(is_tool(&def.name));

@@ -416,11 +416,7 @@ fn Topbar() -> Element {
         changes.files.to_string()
     };
     let kitchen = app.kitchen.read().clone().unwrap_or_default();
-    let needs = kitchen
-        .sessions
-        .iter()
-        .filter(|s| s.state == "approval")
-        .count();
+    let needs = kitchen.sessions.iter().filter(|s| s.needs_user()).count();
     let kitchen_count = if needs > 0 {
         needs.to_string()
     } else if kitchen.sessions.is_empty() {

@@ -216,6 +216,7 @@ fn read_only_mode_refuses_changes_even_when_allowed() {
         ("web_fetch", json!({ "url": "https://example.com" })),
         ("agent", json!({ "prompt": "look" })),
         (crate::chef::READ, json!({})),
+        (crate::chef::READ_FACTORY, json!({ "ticket": "T-1" })),
     ] {
         assert_eq!(policy.check(tool, &args), Decision::Allow, "{tool}");
     }

@@ -180,8 +180,17 @@ pub fn KitchenPanel() -> Element {
     let k = app.kitchen.read().clone().unwrap_or_default();
     let changed = app.kitchen_changed.read().clone();
     let mut sessions = k.sessions.clone();
-    sessions.sort_by_key(|s| rank(&s.state));
-    let count = |st: &str| sessions.iter().filter(|s| s.state == st).count();
+    // What needs the user first: approvals, and factories with tickets up for review.
+    sessions.sort_by_key(|s| if s.needs_user() { 0 } else { rank(&s.state) });
+    let count = |st: &str| {
+        sessions
+            .iter()
+            .filter(|s| match st {
+                "approval" => s.needs_user(),
+                _ => s.state == st && !s.needs_user(),
+            })
+            .count()
+    };
     let stats: Vec<(&str, usize, &str)> = [
         ("approval", count("approval"), "need you"),
         ("working", count("working"), "working"),
@@ -272,11 +281,26 @@ fn KitchenCard(s: KitchenSession, changed: bool) -> Element {
         .map_or(s.state.as_str(), |st| st.1)
         .to_string();
     let who = format!("{} ({place})", s.id);
+    let board = s.factory.clone();
+    let review = board.as_ref().map_or(0, |b| b.review);
+    // A factory with tickets up for review waits for the user like an approval does.
+    let shown = if s.needs_user() && s.state != "offline" {
+        "approval"
+    } else {
+        s.state.as_str()
+    };
+    let label = if review > 0 && s.state != "approval" && s.state != "offline" {
+        "review waiting".to_string()
+    } else {
+        label
+    };
     let id = s.id.clone();
     let narrow = app.media.read().narrow;
     let run = std::rc::Rc::new(move |which: &'static str| {
         match which {
             "needs" => app.ask(&format!("What is session {who} waiting for me to approve, and should I?")),
+            "reviews" => app.ask(&format!("What's waiting for my review on factory {who}? Summarize each ticket's review.")),
+            "board" => app.ask(&format!("How do things stand on factory {who}'s board?")),
             "catchup" => app.ask(&format!("Catch me up on session {who}: what was it asked, what has it done, and where is it now?")),
             "ask" => app.set_input(format!("Ask {id}: ")),
             _ => app.ask(&format!("What is session {who} working on right now?")),
@@ -297,7 +321,7 @@ fn KitchenCard(s: KitchenSession, changed: bool) -> Element {
     };
     rsx! {
         div {
-            class: format!("k-card st-{}{}", s.state, if changed { " changed" } else { "" }),
+            class: format!("k-card st-{shown}{}", if changed { " changed" } else { "" }),
             tabindex: "0",
             title: "{place}\nClick to ask what it's doing",
             onclick: act("open"),
@@ -308,6 +332,14 @@ fn KitchenCard(s: KitchenSession, changed: bool) -> Element {
                 span { class: "k-id", "{s.id}" }
             }
             div { class: "k-cwd", "{s.cwd}" }
+            if let Some(board) = &board {
+                div { class: "k-board", title: "The factory's tickets",
+                    if board.parts().is_empty() { i { "No tickets" } }
+                    for (n, what) in board.parts() {
+                        span { class: "k-tickets t-{what}", b { "{n}" } " {what}" }
+                    }
+                }
+            }
             div { class: "k-what", if s.title.is_empty() { i { "Nothing asked yet" } } else { "{s.title}" } }
             div { class: "k-meta",
                 span { class: "k-state", "{label}" }
@@ -316,7 +348,9 @@ fn KitchenCard(s: KitchenSession, changed: bool) -> Element {
             }
             div { class: "k-actions",
                 if s.state == "approval" { button { class: "primary", onclick: act("needs"), "What does it need?" } }
-                button { onclick: act("catchup"), "Catch me up" }
+                if review > 0 { button { class: "primary", onclick: act("reviews"), "What's in review?" } }
+                if board.is_some() && review == 0 { button { onclick: act("board"), "The board" } }
+                if board.is_none() { button { onclick: act("catchup"), "Catch me up" } }
                 button { onclick: act("ask"), "Ask…" }
             }
         }

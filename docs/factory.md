@@ -197,6 +197,13 @@ haven't.
 > (`shift+tab`, or `/permissions ask`) to approve each of those first, or do them from the
 > board, where a go always asks once more.
 
+## The chef
+
+The [chef](chef.md) reads every factory's board on the machines that share your hub key, and
+this machine's from disk when its factory isn't running: ask it what's waiting for review
+anywhere, or where a ticket stands. It only reads. Its kitchen shows each factory's tickets
+by status, and counts one with a review waiting as needing you.
+
 ## Tickets from anywhere
 
 Any session on the machine can write tickets onto its factory's board with its

@@ -1212,6 +1212,13 @@ body.chef .msg.user { border-color: rgba(242, 169, 59, 0.18); }
   overflow: hidden;
 }
 .k-what i { color: var(--fg-faint); }
+.k-board { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; font-size: 11px; color: var(--fg-dim); }
+.k-board i { color: var(--fg-faint); }
+.k-tickets { padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--bg-3); white-space: nowrap; }
+.k-tickets b { color: var(--fg-bright); font-weight: 650; font-variant-numeric: tabular-nums; }
+.k-tickets.t-review { border-color: rgba(224, 108, 117, 0.45); color: #f0a3a9; }
+.k-tickets.t-working, .k-tickets.t-shipping { border-color: rgba(226, 179, 76, 0.35); }
+.k-tickets.t-failed { color: var(--deleted); }
 .k-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; font-size: 11px; color: var(--fg-faint); }
 .k-state { color: var(--k-color); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; font-size: 10.5px; }
 .k-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }

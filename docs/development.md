@@ -114,9 +114,9 @@ The agent:
 - `src/worker.rs`, `src/app/worker.rs` – workers: the `worker` tool (a worktree and a
   background session for a spec, waited on), and a worker session's side (its prompt and the
   summary it hands back)
-- `src/chef.rs`, `src/chef/hub.rs`, `src/app/chef.rs` – the tamale chef: its tools and prompt,
-  reaching sessions through the hub, its kitchen panel and every session's side of a side
-  question
+- `src/chef.rs`, `src/chef/{hub,boards}.rs`, `src/app/chef.rs` – the tamale chef: its tools
+  and prompt, reaching sessions through the hub, reading factories' boards, its kitchen panel
+  and every session's side of a side question
 - `src/dev.rs`, `src/app/dev.rs` – devs: a dev's two tools and its instructions, and where it
   is with its ticket (its phase), which its tool calls and the verdicts it's sent move
 - `src/tickets.rs` – `create_tickets` and `tamale tickets add`: tickets onto this machine's

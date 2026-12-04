@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::remote::{self, Connection, Event, HubSession, Incoming};
-use crate::web::{Approval, Status};
+use crate::web::{Approval, Status, wire};
 
 /// An open channel to one session, with what it has said so far.
 pub(super) struct Link {
@@ -17,6 +17,8 @@ pub(super) struct Link {
     pub(super) entries: Vec<Entry>,
     status: Option<Status>,
     approval: Option<Approval>,
+    /// A factory's board, once it has sent it.
+    factory: Option<Box<wire::Factory>>,
     problem: Option<String>,
 }
 
@@ -55,6 +57,7 @@ impl Link {
             entries: Vec::new(),
             status: None,
             approval: None,
+            factory: None,
             problem: None,
         };
         let welcome = async {
@@ -107,10 +110,33 @@ impl Link {
                 Event::Message(Incoming::Answer { id, text, error }) => {
                     return Ok(Heard::Answer { id, text, error });
                 }
+                Event::Message(Incoming::Factory(board)) => {
+                    self.factory = Some(board);
+                    return Ok(Heard::Changed);
+                }
                 // A dev's ticket and the agent's questions are for whoever watches it.
                 Event::Message(Incoming::Asking(_) | Incoming::Dev(_) | Incoming::Reply { .. }) => {
                 }
             }
+        }
+    }
+
+    /// A factory's board, which it sends just after its welcome. An error if it doesn't
+    /// come in a few seconds: not a factory, or a tamale too old to send it.
+    pub(super) async fn board(mut self) -> Result<wire::Factory, String> {
+        let wait = async {
+            while self.factory.is_none() {
+                self.next().await?;
+            }
+            Ok::<(), String>(())
+        };
+        match tokio::time::timeout(BOARD_TIMEOUT, wait).await {
+            Ok(Ok(())) => Ok(*self.factory.take().expect("just sent")),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(format!(
+                "{} didn't send its board; its tamale may be too old to (update it there)",
+                self.name
+            )),
         }
     }
 
@@ -195,7 +221,7 @@ fn state(session: &HubSession) -> &'static str {
 
 impl Kitchen {
     /// The key's sessions, without this chef.
-    async fn sessions(&self) -> Result<Vec<HubSession>, String> {
+    pub(super) async fn sessions(&self) -> Result<Vec<HubSession>, String> {
         let sessions = remote::sessions(&self.hub).await?;
         Ok(sessions
             .into_iter()

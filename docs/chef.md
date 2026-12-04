@@ -46,7 +46,7 @@ says. Without a hub key, the one-chef rule holds per machine.
 
 ## What it can do
 
-The chef has four tools, and none of the usual ones: it doesn't edit files or run commands.
+The chef has six tools, and none of the usual ones: it doesn't edit files or run commands.
 
 | Tool | What it does | Asks first? |
 | --- | --- | --- |
@@ -54,6 +54,8 @@ The chef has four tools, and none of the usual ones: it doesn't edit files or ru
 | `read_session` | A session's recent transcript and status, without disturbing it. | No |
 | `ask_sessions` | A **side question** to one or more sessions, or `all` of them, asked at once. | No |
 | `message_session` | A real prompt into a session, which acts on it. By default it waits for the reply. | In `ask` and `accept-edits` modes (refused in `read-only`) |
+| `list_factories` | Every [factory](factory.md) on the hub: where it runs, whether it's online, its tickets by status, those waiting for your review, and its devs and what each is on. | No |
+| `read_factory` | One factory's board, a line per ticket, or one ticket in full: its description, acceptance criteria, ship plan, the dev's review and your no goes so far. | No |
 
 A side question is answered by the session's own agent, from its whole conversation, on a copy
 of its history. It can read and search files to answer, but edits and shell commands are refused,
@@ -64,15 +66,25 @@ acts on it like anything you type there.
 
 Side questions run on the asked session's backend and model, and are paid for there.
 
+The factory tools only read. Starting a ticket and every go or no go stay yours, on the board:
+the chef tells you what's waiting for you, and messages a factory only when you ask it to. A
+factory sends its board to the chef as it does to its page, so one on an older tamale can't be
+read (the chef says so). This machine's board is read from disk when its factory isn't running
+or isn't on the hub; then what its devs are doing isn't known.
+
 ## How it looks
 
 **In the terminal**, the chef greets you with suggestions above an empty conversation, and keeps
 a **Kitchen** panel beside the chat (on terminals at least 100 columns wide) with every session:
-what needs you first, then what's working, then the rest. It refreshes every few seconds.
+what needs you first, then what's working, then the rest. It refreshes every few seconds. A
+factory's row says how its tickets stand (`3 working · 1 review · 5 backlog`), and a factory
+with tickets waiting for your review counts as needing you. This machine's board is read at each
+refresh; another machine's factory is asked for its board every 30 seconds.
 
 **On the web and on your phone**, the chef's page is tamale's web UI in amber, with the same
 kitchen as a column of cards. Tap a card to ask what that session is doing, or use **Catch me up**,
-**Ask…** and, on a session waiting for approval, **What does it need?**. Drag the line beside the
+**Ask…** and, on a session waiting for approval, **What does it need?**. A factory's card has its
+tickets by status, and **What's in review?** when something waits for you. Drag the line beside the
 kitchen to resize it (double-click resets it). On a phone the kitchen
 slides in from the 🫔 button in the top bar, which shows a red count when sessions need you. The
 chef connects to the hub as soon as it starts, if a key is set, so it's in your session list on

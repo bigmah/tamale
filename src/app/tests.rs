@@ -3223,6 +3223,7 @@ async fn a_chef_shows_its_kitchen_beside_a_welcome() {
             model: "claude-opus-5-5".into(),
             state: String::from(state),
             viewers: 0,
+            factory: None,
         };
     app.on_app_event(AppEvent::Kitchen(Ok(vec![
         session(
@@ -3234,6 +3235,15 @@ async fn a_chef_shows_its_kitchen_beside_a_welcome() {
         ),
         session("d4e5f6", "vps-1", "~/web", "fix the login page", "idle"),
         session("0a9b8c", "laptop", "~/dev/tamale", "", "approval"),
+        crate::web::KitchenSession {
+            factory: Some(crate::web::wire::KitchenFactory {
+                working: 3,
+                review: 1,
+                backlog: 5,
+                ..Default::default()
+            }),
+            ..session("f00d42", "mini", "~", "Factory", "idle")
+        },
     ])));
     let lines = screen_lines(&mut app, 120, 40);
     let text = lines.join("\n");
@@ -3247,7 +3257,12 @@ async fn a_chef_shows_its_kitchen_beside_a_welcome() {
     let working = text.find("a1b2c3").unwrap();
     assert!(approval < working, "{text}");
     assert!(text.contains("needs you"));
-    assert!(text.contains("3 sessions"));
+    assert!(text.contains("4 sessions"));
+    // A factory says how its tickets stand, and one with a review waiting needs you.
+    assert!(text.contains("3 working · 1 review"), "{text}");
+    assert!(text.contains("5 backlog"), "{text}");
+    assert!(text.contains("review waiting"), "{text}");
+    assert!(text.find("f00d42").unwrap() < working, "{text}");
 
     // Too narrow for the panel: the chat keeps the width.
     let narrow = screen_lines(&mut app, 80, 30).join("\n");

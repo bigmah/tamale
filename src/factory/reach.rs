@@ -338,8 +338,9 @@ fn heard(event: Event) -> Option<Heard> {
         Event::Message(Incoming::Asking(asking)) => Heard::Asking(asking),
         Event::Message(Incoming::Dev(dev)) => Heard::Dev(dev),
         Event::Message(Incoming::Answer { id, text, error }) => Heard::Answer { id, text, error },
-        // Only what asks a factory's board for something hears its replies.
-        Event::Message(Incoming::Reply { .. }) => return None,
+        // Only what asks a factory's board for something hears its replies, and a dev has
+        // no board.
+        Event::Message(Incoming::Reply { .. } | Incoming::Factory(_)) => return None,
     })
 }
 

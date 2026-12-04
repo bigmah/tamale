@@ -265,6 +265,79 @@ pub struct KitchenSession {
     /// `working`, `approval`, `idle` or `offline`.
     pub state: String,
     pub viewers: usize,
+    /// A factory's board at a glance, when the session is a factory and its board could be
+    /// read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factory: Option<KitchenFactory>,
+}
+
+impl KitchenSession {
+    /// Whether it waits for the user: an approval, or a factory's tickets up for review.
+    pub fn needs_user(&self) -> bool {
+        self.state == "approval" || self.factory.as_ref().is_some_and(|f| f.review > 0)
+    }
+}
+
+/// How many of a factory's tickets are at each step (see [`Ticket`]'s `status`).
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct KitchenFactory {
+    pub backlog: usize,
+    pub ready: usize,
+    pub working: usize,
+    pub review: usize,
+    pub shipping: usize,
+    pub done: usize,
+    pub failed: usize,
+}
+
+impl KitchenFactory {
+    /// The counts of `factory`'s board.
+    pub fn of(factory: &Factory) -> Self {
+        let mut counts = Self::default();
+        for ticket in &factory.tickets {
+            match ticket.status.as_str() {
+                "backlog" => counts.backlog += 1,
+                "ready" => counts.ready += 1,
+                "working" => counts.working += 1,
+                "review" => counts.review += 1,
+                "shipping" => counts.shipping += 1,
+                "done" => counts.done += 1,
+                "failed" => counts.failed += 1,
+                _ => {}
+            }
+        }
+        counts
+    }
+
+    /// The counts there are, in a ticket's order: (count, status).
+    pub fn parts(&self) -> Vec<(usize, &'static str)> {
+        [
+            (self.working, "working"),
+            (self.review, "review"),
+            (self.shipping, "shipping"),
+            (self.ready, "ready"),
+            (self.backlog, "backlog"),
+            (self.failed, "failed"),
+            (self.done, "done"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .collect()
+    }
+
+    /// One line, like `3 working · 1 review · 5 backlog`.
+    pub fn line(&self) -> String {
+        let parts = self.parts();
+        if parts.is_empty() {
+            return "no tickets".into();
+        }
+        parts
+            .iter()
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 /// Where a dev is with its ticket (see tamale's `docs/factory.md`): what its own page
@@ -451,6 +524,32 @@ mod tests {
         // A kind from a newer tamale reads as one to leave out, rather than failing the lot.
         let entry: Entry = serde_json::from_str(r#"{"kind":"not_yet_known"}"#).unwrap();
         assert_eq!(entry, Entry::Unknown);
+    }
+
+    #[test]
+    fn a_factory_in_the_kitchen_counts_its_tickets_and_an_older_kitchen_still_reads() {
+        let ticket = |status: &str| Ticket {
+            status: status.into(),
+            ..Ticket::default()
+        };
+        let board = Factory {
+            tickets: ["working", "working", "review", "backlog", "done", "odd"]
+                .map(ticket)
+                .to_vec(),
+            ..Factory::default()
+        };
+        let counts = KitchenFactory::of(&board);
+        assert_eq!(counts.line(), "2 working · 1 review · 1 backlog · 1 done");
+        assert_eq!(KitchenFactory::default().line(), "no tickets");
+        let session = KitchenSession {
+            state: "idle".into(),
+            factory: Some(counts),
+            ..KitchenSession::default()
+        };
+        assert!(session.needs_user());
+        let plain: KitchenSession = serde_json::from_str(r#"{"id":"a1","state":"idle"}"#).unwrap();
+        assert!(plain.factory.is_none() && !plain.needs_user());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("factory"));
     }
 
     #[test]
