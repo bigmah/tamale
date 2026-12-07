@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub use tamale_core::wire::{
-    Answer, Approval, Artifact, Dev, Entry, Factory, FactoryDev, Kitchen, KitchenSession, Model,
-    Questions, Status, Ticket,
+    Answer, Approval, Artifact, BackendRow, Dev, Entry, Factory, FactoryDev, Kitchen,
+    KitchenSession, Model, Questions, Status, Ticket,
 };
 
 /// Saved artifacts of one session, for the gallery.

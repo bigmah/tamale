@@ -773,6 +773,16 @@ async fn run(
                                 });
                             }
                         }
+                        web::WebEvent::Backends { tab, seq } => {
+                            if let Some(web) = &web {
+                                let replier = web.replier();
+                                let rows = app.web_backends(seq);
+                                tokio::spawn(async move {
+                                    replier.send(tab, rows.await.to_string());
+                                });
+                            }
+                        }
+                        web::WebEvent::Backend(id) => app.web_choose_backend(&id),
                         web::WebEvent::Mcp { tab, seq, toggle } => {
                             if let Some(web) = &web {
                                 let replier = web.replier();

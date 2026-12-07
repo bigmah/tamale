@@ -73,6 +73,40 @@ pub struct Status {
     /// about it, above the prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
+    /// There's no backend yet (no `ANTHROPIC_API_KEY`, and none configured): the page asks
+    /// which to use, above the prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_needed: Option<BackendNeeded>,
+}
+
+/// A session with no backend yet. The page lists the backends there are (`{"t":"backends"}`,
+/// answered with [`BackendRow`]s) and has it use one (`{"t":"backend","id":…}`).
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct BackendNeeded {
+    /// What's missing: "ANTHROPIC_API_KEY isn't set."
+    pub text: String,
+    /// Whether something that was asked waits for it, and goes out once one is chosen.
+    pub waiting: bool,
+}
+
+/// One of the backends a session could use, as the page's backend picker lists it.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct BackendRow {
+    /// What choosing it sends back: `api`, `provider:<name>`, `login:<kind>:<dir>`, `add:<kind>`.
+    pub id: String,
+    /// "Claude Code · Max · me@home.dev", "Anthropic API", "Sign in to another Claude Code account…"
+    pub label: String,
+    /// More about it, in a few words: "not signed in", "needs ANTHROPIC_API_KEY".
+    pub detail: String,
+    /// Whether it's the one in use.
+    pub current: bool,
+    /// Whether it can be used without signing in or setting anything first.
+    pub ready: bool,
+    /// Whether it can be chosen from the page at all (an API with no key can't; some CLIs'
+    /// sign-ins take a terminal).
+    pub enabled: bool,
 }
 
 /// A CLI login's sign-in that ran out, isn't there, or is being made again. The page says

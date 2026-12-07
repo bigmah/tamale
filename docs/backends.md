@@ -21,8 +21,12 @@ each CLI) switch directly. Codex logins work like Claude Code logins below (see
 [Codex](#codex)); Antigravity has a single login (see [Antigravity](#antigravity)).
 
 If the `api` backend is selected and `ANTHROPIC_API_KEY` isn't set, tamale opens with this
-picker so you can choose (`-p` runs exit with an error instead). To skip it next time, set
-`kind` in `~/.config/tamale/config.toml` or `TAMALE_BACKEND`.
+picker so you can choose (`-p` runs exit with an error instead); in the web UI and the
+desktop app, a card above the prompt lists the backends to pick from (see [the backend
+picker](web.md)). What's asked before one is chosen isn't lost: it goes out once there's a
+backend, signed in. To skip the question next time, set `kind` in
+`~/.config/tamale/config.toml` or `TAMALE_BACKEND`. Sessions started from one that has a
+backend (`/dev`, and the devs a [factory](factory.md) starts) use the same one.
 
 **Several Claude Code logins.** Each signed-in Claude Code account is its own row in the
 picker, e.g. `Claude Code · Max · me@home.dev` and `Claude Code · Team · me@work.dev`.

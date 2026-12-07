@@ -211,11 +211,16 @@ pub fn Dock() -> Element {
             if voice_open { super::voice::VoiceCard {} }
             ApprovalCard {}
             QuestionCard {}
+            BackendCard {}
             SignInCard {}
             super::factory::VerdictCard {}
             Composer {}
             div { class: "hints",
-                span { id: "hint-left", "{hint}" }
+                if status.as_ref().is_some_and(|s| s.goal.is_none()) {
+                    button { id: "hint-left", class: "hint-backend", title: "Choose the backend (/backend)", onclick: move |_| app.open_backends(), "{hint}" }
+                } else {
+                    span { id: "hint-left", "{hint}" }
+                }
                 span { class: "keys-only", kbd { "⏎" } " send " kbd { "⇧⏎" } " newline " kbd { "/" } " commands" }
             }
         }
@@ -272,6 +277,39 @@ fn ApprovalCard() -> Element {
                 }
                 button { class: "btn danger", onclick: move |_| app.approve("no", Some(reason.peek().clone())), "Deny" }
             }
+        }
+    }
+}
+
+/// There's no backend yet (no `ANTHROPIC_API_KEY` where the session runs, and none
+/// configured): the backends there are, to pick one with a click. What was asked meanwhile
+/// (a factory's ticket, say) goes out once one is picked and signed in.
+#[component]
+fn BackendCard() -> Element {
+    let app = use_context::<App>();
+    let needed = app
+        .status
+        .read()
+        .as_ref()
+        .and_then(|s| s.backend_needed.clone());
+    let showing = needed.is_some();
+    use_effect(use_reactive!(|showing| {
+        if showing && !app.backends.peek().requested {
+            app.load_backends();
+        }
+    }));
+    let Some(n) = needed else {
+        return rsx! { div { class: "approval backend-card", id: "backend-card", hidden: true } };
+    };
+    let backends = app.backends.read().clone();
+    rsx! {
+        div { class: "approval backend-card", id: "backend-card",
+            div { class: "ap-title", "Choose a backend" }
+            div { class: "ap-desc",
+                "{n.text} "
+                if n.waiting { "What was asked is kept, and goes out once you've chosen." }
+            }
+            super::panels::BackendList { backends }
         }
     }
 }

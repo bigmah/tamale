@@ -153,6 +153,14 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   `/models` endpoint, so all of OpenRouter's for OpenRouter), with the one in use ticked.
   Type to filter by id or name, `↑`/`↓` and `Enter` (or tap) to switch; an id that isn't
   listed can still be typed and used. `/model <id>` switches directly.
+- **Backend picker.** `/backend` in the page (or a click on **via …** under the prompt)
+  lists the backends the session's machine has: each Claude Code, Codex and Antigravity
+  login, the Anthropic API, the providers with a key, and a row to sign in to another
+  Claude Code account. Click one to switch; the conversation carries over. A login that
+  isn't signed in signs in when chosen, through the sign-in card (Claude Code's from the
+  page; the others' take a terminal). A session with **no backend** (no `ANTHROPIC_API_KEY`
+  where it runs, and none configured) shows the list in a card above the prompt, and what
+  was asked meanwhile, a factory's ticket included, goes out once one is chosen.
 - **Talking to the session with Gemini.** As in the [iOS app](ios.md), Gemini can drive
   the session for you by voice. The waveform button in the top bar (or `/voice`) opens a
   card above the prompt and starts a conversation through Gemini's Live API: ask "is there
@@ -215,8 +223,8 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
     screen. The key stays out of the prompt: tamale hands it (and the chosen voice) to the
     agent's commands as `TAMALE_GEMINI_KEY` and `TAMALE_GEMINI_VOICE`. Ask for a silent
     video to skip it; if the speech fails, the video renders silently at the same pace.
-- Commands that open a picker in the terminal (`/effort`, `/resume`, `/backend` with no
-  arguments, `/rewind`) explain their argument forms instead. `/login` still runs in the
+- Commands that open a picker in the terminal (`/effort`, `/resume`, `/rewind`) explain
+  their argument forms instead. `/login` still runs in the
   terminal.
 
 The address works the same way as `/browser`'s: the server listens only on 127.0.0.1
@@ -303,6 +311,7 @@ where it is:
 | `Free`, `Free · shipped T-3` | A dev with nothing in hand. |
 | `1 for your verdict · 2 working · 1 failed` | The factory's board. `2 to start` or `Nothing to do` when nothing is under way. |
 | `Needs sign-in` | Its backend's login ran out (see [Backends](backends.md#when-a-sign-in-runs-out)). |
+| `Needs a backend` | It has none yet: choose one on its page. |
 | `Working · dev/api` | It's in the middle of a turn. |
 | `dev/api · model` | Idle, in that folder, with what it runs. |
 

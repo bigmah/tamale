@@ -148,6 +148,13 @@ loop with you in its own session:
 - In its page, the verdict is a card above the prompt, its ticket is in the top bar, and
   the code view reads the worker's branch while the ticket is open.
 
+A dev the factory starts (or `/dev` starts) uses the factory's backend, the login it's
+signed in with included, even one chosen in its picker rather than set in your config. A
+dev with no backend at all, one you started yourself on a machine without
+`ANTHROPIC_API_KEY`, say, says **Needs a backend** on the board and in the session lists;
+its page lists the backends to choose from, and a ticket sent to it meanwhile starts as
+soon as one is chosen.
+
 `tamale dev -c` starts a dev again on its last conversation, ticket and all. A factory
 finds a dev on its own machine again when that happens.
 

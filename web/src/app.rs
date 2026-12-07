@@ -13,7 +13,8 @@ use crate::host::{self, Place};
 use crate::html;
 use crate::voice::Voice;
 use crate::wire::{
-    self, Approval, Dev, Entry, Factory, Kitchen, Model, Questions, SavedSession, Status,
+    self, Approval, BackendRow, Dev, Entry, Factory, Kitchen, Model, Questions, SavedSession,
+    Status,
 };
 
 thread_local! {
@@ -184,6 +185,19 @@ pub struct Picker {
     pub at: usize,
 }
 
+/// The backend picker: where the session's inference comes from. Opened by `/backend`
+/// and the footer, and shown in a card above the prompt while there's none.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Backends {
+    pub open: bool,
+    /// The list has been asked for, and isn't to be asked for again until it's stale.
+    pub requested: bool,
+    pub loaded: bool,
+    pub rows: Vec<BackendRow>,
+    /// CLIs that couldn't be listed, and why.
+    pub errors: Vec<String>,
+}
+
 /// `/mcp`: the Claude Code login's MCP servers, each on or off for tamale's runs.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct McpPanel {
@@ -245,6 +259,7 @@ pub enum Layer {
     Gallery,
     GalleryPane,
     Models,
+    Backends,
     Kitchen,
     Mcp,
     /// A factory's dialogs: a ticket open for review, one being written, and its devs.
@@ -356,6 +371,7 @@ pub struct App {
     pub media: Signal<Media>,
     pub gallery: Signal<Gallery>,
     pub picker: Signal<Picker>,
+    pub backends: Signal<Backends>,
     pub mcp: Signal<McpPanel>,
     pub ending: Signal<Ending>,
     pub help: Signal<bool>,
@@ -445,6 +461,7 @@ impl App {
             media: Signal::new(Media::now()),
             gallery: Signal::new(Gallery::default()),
             picker: Signal::new(Picker::default()),
+            backends: Signal::new(Backends::default()),
             mcp: Signal::new(McpPanel::default()),
             ending: Signal::new(Ending::default()),
             help: Signal::new(false),
@@ -619,6 +636,14 @@ impl App {
                 }
             }
             "mcp" => self.on_mcp(&m, seq, latest("mcp")),
+            "backends" => {
+                if seq.is_some() && seq == latest("backends") {
+                    let mut backends = self.backends.write();
+                    backends.rows = wire::read(m.get("rows"));
+                    backends.errors = wire::read(m.get("errors"));
+                    backends.loaded = true;
+                }
+            }
             "models" => {
                 if seq.is_some() && seq == latest("models") {
                     let mut picker = self.picker.write();
@@ -1036,6 +1061,10 @@ impl App {
                 self.open_models();
                 true
             }
+            "/backend" | "/backends" if arg.is_empty() => {
+                self.open_backends();
+                true
+            }
             "/mcp" => {
                 self.open_mcp();
                 true
@@ -1167,6 +1196,7 @@ impl App {
             Some(Layer::Gallery) => self.close_gallery(),
             Some(Layer::GalleryPane) => self.close_gallery_pane(),
             Some(Layer::Models) => self.close_models(),
+            Some(Layer::Backends) => self.close_backends(),
             Some(Layer::Kitchen) => self.close_kitchen(),
             Some(Layer::Mcp) => self.close_mcp(),
             Some(Layer::Ticket) => self.close_ticket(),
@@ -1574,6 +1604,45 @@ impl App {
         });
     }
 
+    // ------------------------------------------------------------ the backend picker
+
+    pub fn open_backends(mut self) {
+        if self.backends.peek().open {
+            return;
+        }
+        self.backends.write().open = true;
+        self.load_backends();
+        self.push_layer(Layer::Backends);
+    }
+
+    /// Asks for the list afresh: the logins may have changed since.
+    pub fn load_backends(mut self) {
+        {
+            let mut backends = self.backends.write();
+            backends.requested = true;
+            backends.loaded = false;
+        }
+        self.request("backends", json!({}), "backends");
+    }
+
+    pub fn close_backends(mut self) {
+        if !self.backends.peek().open {
+            return;
+        }
+        self.backends.write().open = false;
+        self.drop_layer(Layer::Backends);
+        self.focus_prompt();
+    }
+
+    /// Uses the backend of row `id`. A login that isn't signed in starts signing in, which
+    /// the sign-in card takes the user through.
+    pub fn choose_backend(mut self, id: String) {
+        self.close_backends();
+        // What it's chosen from is out of date now.
+        self.backends.write().requested = false;
+        self.send(json!({ "t": "backend", "id": id }), false);
+    }
+
     // ------------------------------------------------------------ closing the session
 
     pub fn open_end_dialog(mut self) {
@@ -1629,9 +1698,6 @@ fn terminal_only(name: &str) -> Option<&'static str> {
         "/effort" => "Set it with `/effort <level>`: low, medium, high, xhigh, max or default.",
         "/resume" | "/continue" => {
             "Resume with `/resume <n|id>` here, or `/resume` in the terminal for the list."
-        }
-        "/backend" => {
-            "Use `/backend api|claude-code|codex` here, or `/backend` in the terminal for the list."
         }
         "/rewind" => "`/rewind` picks a turn in the terminal; `/undo` works here.",
         "/login" => "Sign-in runs in the terminal tamale is running in.",

@@ -130,6 +130,13 @@ pub enum WebEvent {
         tab: u64,
         seq: u64,
     },
+    /// Tab `tab` opened the backend picker and wants the list, for its request `seq`.
+    Backends {
+        tab: u64,
+        seq: u64,
+    },
+    /// The page chose a backend: the id of one of the rows it was sent.
+    Backend(String),
     /// Tab `tab` opened `/mcp` (or turned server `toggle` on or off there) and wants the
     /// servers, for its request `seq`.
     Mcp {
@@ -895,6 +902,12 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
         }
         "models" => {
             let _ = shared.events.send(WebEvent::Models { tab: id, seq });
+        }
+        "backends" => {
+            let _ = shared.events.send(WebEvent::Backends { tab: id, seq });
+        }
+        "backend" => {
+            let _ = shared.events.send(WebEvent::Backend(str_field("id")));
         }
         "mcp" => {
             let toggle = Some(str_field("toggle")).filter(|name| !name.is_empty());

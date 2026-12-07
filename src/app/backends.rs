@@ -40,6 +40,15 @@ enum ChoiceKey {
     AddLogin(Kind),
 }
 
+/// Something asked before there was a backend to ask it of: it goes out once one is
+/// chosen (and signed in), so a ticket a factory sent a dev that had none isn't lost.
+pub(super) struct Held {
+    /// What was typed or sent, or what the conversation shows of `prompt`.
+    pub shown: String,
+    /// What goes to the model, when that isn't `shown` handled as if typed again.
+    pub prompt: Option<String>,
+}
+
 /// A CLI sign-in for the event loop to run (it needs the terminal).
 pub struct LoginRequest {
     pub login: Backend,
@@ -149,20 +158,60 @@ impl App {
         }
     }
 
-    /// With no backend yet, opens the picker instead of starting a turn, and puts `text`
-    /// back in the input to send afterwards. Returns whether it did.
-    pub(super) fn refuse_without_backend(&mut self, text: &str) -> bool {
+    /// With no backend yet, opens the picker instead of starting a turn, and keeps what was
+    /// asked (`shown`, or `prompt` shown as `shown`) to send once a backend is chosen. In
+    /// the terminal it's in the input too. Returns whether it did.
+    pub(super) fn refuse_without_backend(&mut self, shown: &str, prompt: Option<&str>) -> bool {
         if !matches!(self.backend, Backend::Unset) {
             return false;
         }
-        self.entries
-            .push(Entry::Info("Choose a backend first.".into()));
-        if self.input.is_empty() {
-            self.input = text.to_string();
+        self.entries.push(Entry::Info(
+            "Choose a backend first: what you asked goes out once you have.".into(),
+        ));
+        if self.input.is_empty() && prompt.is_none() {
+            self.input = shown.to_string();
             self.cursor = self.input.len();
+        }
+        // Asked again before a backend was chosen: it's still only sent once.
+        let again = self
+            .held
+            .iter()
+            .any(|h| h.shown == shown && h.prompt.as_deref() == prompt);
+        if !again {
+            self.held.push(Held {
+                shown: shown.to_string(),
+                prompt: prompt.map(str::to_string),
+            });
         }
         self.open_backend_picker();
         true
+    }
+
+    /// Whether something waits for a backend to be chosen.
+    pub(super) fn holds_for_backend(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// There's a backend now: what was asked before it goes out, if it can be asked yet.
+    pub(super) fn send_held(&mut self) {
+        // One turn at a time, in order: the rest go once its turn is over.
+        while !self.held.is_empty()
+            && !matches!(self.backend, Backend::Unset)
+            && self.backend.signed_in()
+            && !self.is_running()
+        {
+            let next = self.held.remove(0);
+            // It's in the input too, if it was typed here: it's sent now, not left to send
+            // again.
+            if self.input.trim() == next.shown.trim() {
+                self.input.clear();
+                self.cursor = 0;
+            }
+            match next.prompt {
+                Some(prompt) => self.send_prompt_as(next.shown, prompt),
+                None => self.submit_text(next.shown),
+            }
+        }
     }
 
     /// `/login`: signs in to the current CLI login again (or switches its account).
@@ -258,6 +307,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
         self.backend = backend;
         self.thread = None;
         self.models = None;
+        self.tell_factory_backend();
     }
 
     pub(super) fn remember_login(&mut self, login: Backend) {
@@ -287,7 +337,9 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
             "Switched to {}{note}. The conversation continues.",
             self.backend_label()
         )));
-        if !self.backend.signed_in() {
+        if self.backend.signed_in() {
+            self.send_held();
+        } else {
             self.entries.push(Entry::Info(format!(
                 "{} isn't signed in; starting sign-in…",
                 self.backend.kind().cli_name()
@@ -319,6 +371,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
                 self.remember_login(login.clone());
                 if login.same_login(&self.backend) {
                     self.backend = login;
+                    self.tell_factory_backend();
                 }
             }
             return;
@@ -349,8 +402,9 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
         )));
         if adding || login.same_login(&self.backend) {
             self.set_backend(login);
-            // What a sign-in that ran out had stopped goes on.
+            // What a sign-in that ran out had stopped goes on, and what waited for a backend.
             self.signed_in_again();
+            self.send_held();
         } else {
             self.remember_login(login);
         }
@@ -389,7 +443,10 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
         // The current login stays listed even if it was signed out meanwhile.
         if self.backend.kind().is_login() {
             match self.logins.iter().find(|l| l.same_login(&self.backend)) {
-                Some(fresh) => self.backend = fresh.clone(),
+                Some(fresh) => {
+                    self.backend = fresh.clone();
+                    self.tell_factory_backend();
+                }
                 None => self.logins.push(self.backend.clone()),
             }
         }
@@ -550,5 +607,168 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
             Ok(label) => Entry::Info(format!("Removed {label}.")),
             Err(e) => Entry::Error(format!("Couldn't remove the account: {e}")),
         });
+    }
+}
+
+// ------------------------------------------------------------ the page's picker
+
+/// What a login is called in the page's picker, and what it sends back to be chosen.
+fn login_id(login: &Backend) -> String {
+    let dir = login
+        .login_dir()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    format!("login:{}:{dir}", login.kind().as_str())
+}
+
+/// The page's backend picker: each CLI's logins (Claude Code's first), the API, the
+/// providers with a key, and a row to sign in to another Claude Code account. Claude Code
+/// has a row even when it isn't installed, saying so.
+pub(super) fn web_rows(
+    current: &Backend,
+    logins: &[Backend],
+    settings: &backend::BackendSettings,
+) -> Vec<tamale_core::wire::BackendRow> {
+    use tamale_core::wire::BackendRow;
+    let mut rows = Vec::new();
+    for kind in LOGIN_KINDS {
+        let of_kind: Vec<&Backend> = logins.iter().filter(|l| l.kind() == kind).collect();
+        if of_kind.is_empty() {
+            if kind == Kind::ClaudeCode {
+                rows.push(BackendRow {
+                    id: format!("login:{}:", kind.as_str()),
+                    label: kind.cli_name().into(),
+                    detail: "The claude CLI isn't installed on this machine".into(),
+                    ..BackendRow::default()
+                });
+            }
+            continue;
+        }
+        let several = of_kind.len() > 1;
+        for login in of_kind {
+            let signed_in = login.signed_in();
+            // Only Claude Code's sign-in can be made from a page; the others take a terminal.
+            let here = kind == Kind::ClaudeCode && cfg!(unix);
+            let detail = if signed_in {
+                String::new()
+            } else if here {
+                "Not signed in: choosing it signs in".into()
+            } else {
+                "Not signed in: that takes a terminal (tamale attach, then /login)".into()
+            };
+            rows.push(BackendRow {
+                id: login_id(login),
+                label: if several || signed_in {
+                    login.label_with_account()
+                } else {
+                    login.label()
+                },
+                detail,
+                current: login.same_login(current),
+                ready: signed_in,
+                enabled: signed_in || here,
+            });
+        }
+    }
+    let key = backend::api_key_set();
+    rows.push(BackendRow {
+        id: Kind::Api.as_str().into(),
+        label: Kind::Api.cli_name().into(),
+        detail: if key {
+            String::new()
+        } else {
+            "Needs ANTHROPIC_API_KEY where this session runs".into()
+        },
+        current: matches!(current, Backend::Api(_)),
+        ready: key,
+        enabled: key,
+    });
+    for (name, provider) in &settings.providers {
+        let is_current = matches!(current, Backend::Compat(c) if &c.name == name);
+        if !provider.key_set() && !is_current {
+            continue;
+        }
+        rows.push(BackendRow {
+            id: format!("provider:{name}"),
+            label: name.clone(),
+            current: is_current,
+            ready: true,
+            enabled: true,
+            ..BackendRow::default()
+        });
+    }
+    if cfg!(unix) && logins.iter().any(|l| l.kind() == Kind::ClaudeCode) {
+        rows.push(BackendRow {
+            id: format!("add:{}", Kind::ClaudeCode.as_str()),
+            label: "Sign in to another Claude Code account…".into(),
+            enabled: true,
+            ..BackendRow::default()
+        });
+    }
+    rows
+}
+
+impl App {
+    /// The page's backend picker wants the list: the logins are looked up afresh, and the
+    /// app keeps what was found, so the row the page picks is one it knows.
+    pub fn web_backends(&self, seq: u64) -> futures::future::BoxFuture<'static, serde_json::Value> {
+        use futures::FutureExt;
+        let settings = self.settings.backend.clone();
+        let current = self.backend.clone();
+        let tx = self.tx.clone();
+        async move {
+            let (logins, errors) = logins::list(&settings).await;
+            let rows = web_rows(&current, &logins, &settings);
+            let _ = tx.send(AppEvent::Logins(logins, Vec::new()));
+            serde_json::json!({ "t": "backends", "seq": seq, "rows": rows, "errors": errors })
+        }
+        .boxed()
+    }
+
+    /// The page chose row `id` of its backend picker (see [`web_rows`]).
+    pub fn web_choose_backend(&mut self, id: &str) {
+        let (what, rest) = id.split_once(':').unwrap_or((id, ""));
+        let choice = match what {
+            "api" => Some(Choice::Api),
+            "provider" => {
+                self.switch_backend(Some(rest));
+                return;
+            }
+            "add" => Kind::parse(rest).map(Choice::AddLogin),
+            "login" => {
+                let (kind, dir) = rest.split_once(':').unwrap_or((rest, ""));
+                let kind = Kind::parse(kind);
+                self.logins
+                    .iter()
+                    .position(|l| {
+                        let at = l.login_dir().map(|d| d.display().to_string());
+                        Some(l.kind()) == kind && at.unwrap_or_default() == dir
+                    })
+                    .map(Choice::Login)
+            }
+            _ => None,
+        };
+        match choice {
+            Some(choice) => self.choose(choice),
+            None => self.entries.push(Entry::Error(
+                "That backend isn't listed any more: open the list again.".into(),
+            )),
+        }
+    }
+
+    /// What the page says while there's no backend, above the prompt.
+    pub(super) fn backend_needed_view(&self) -> Option<tamale_core::wire::BackendNeeded> {
+        if !matches!(self.backend, Backend::Unset) {
+            return None;
+        }
+        let key = self
+            .settings
+            .backend
+            .missing_key()
+            .unwrap_or_else(|| "ANTHROPIC_API_KEY".into());
+        Some(tamale_core::wire::BackendNeeded {
+            text: format!("{key} isn't set where this session runs. Choose a backend to use."),
+            waiting: self.holds_for_backend(),
+        })
     }
 }

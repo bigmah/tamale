@@ -47,7 +47,15 @@ impl App {
             let _ = tx.send(AppEvent::Factory(said));
         })?;
         self.factory = Some(FactoryState { shop });
+        self.tell_factory_backend();
         Ok(())
+    }
+
+    /// The backend may have changed, or its sign-in: the devs the factory starts use it.
+    pub(super) fn tell_factory_backend(&self) {
+        if let Some(factory) = &self.factory {
+            factory.shop.set_backend(&self.backend);
+        }
     }
 
     /// Makes this session a factory over `shop`: a board somewhere of its own.
@@ -175,8 +183,12 @@ impl App {
             )));
             let tx = self.tx.clone();
             let detachable = self.detachable;
+            // On this session's backend, which may be one chosen here and in no setting.
+            let (backend, env) = crate::factory::backend_args(&self.backend);
+            let mut args = vec!["dev".to_string()];
+            args.extend(backend);
             tokio::spawn(async move {
-                let started = crate::background::client::start_server_in(["dev"], Some(&dir), &[])
+                let started = crate::background::client::start_server_in(args, Some(&dir), &env)
                     .await
                     .map_err(|e| format!("Couldn't start a dev: {e:#}"));
                 let _ = tx.send(match started {

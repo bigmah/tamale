@@ -128,6 +128,7 @@ have it next time."
             backend: self.backend_label(),
             signed_in: self.backend.signed_in(),
             sign_in: self.sign_in_view(),
+            backend_needed: self.backend_needed_view(),
             listed_as: self.listed_as().unwrap_or_default(),
             mode: self.permissions.lock().unwrap().mode.as_str().into(),
             effort: self.settings.model.effort.map(|e| e.as_str().into()),

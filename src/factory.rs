@@ -583,6 +583,9 @@ pub struct Shop {
     /// Counts changes; a tool that waits on a dev watches it.
     changes: watch::Sender<u64>,
     notify: Notify,
+    /// The factory's own backend, which the devs it starts use too: one chosen in its
+    /// picker isn't in any setting a dev would read.
+    backend: Mutex<Option<crate::backend::Backend>>,
 }
 
 /// Tells the app there's something new on the board to show (`None`), or something to say:
@@ -638,6 +641,7 @@ impl Shop {
             }),
             changes: watch::channel(0).0,
             notify: Box::new(notify),
+            backend: Mutex::new(None),
         }))
     }
 
@@ -651,6 +655,20 @@ impl Shop {
         #[cfg(unix)]
         reach::start(&shop);
         Ok(shop)
+    }
+
+    /// The factory's backend is `backend` now: the devs it starts from here on use it.
+    pub fn set_backend(&self, backend: &crate::backend::Backend) {
+        *self.backend.lock().unwrap() = Some(backend.clone());
+    }
+
+    /// What a dev it starts is given to use the factory's backend (see [`backend_args`]).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn dev_backend(&self) -> (Vec<String>, Vec<(&'static str, std::ffi::OsString)>) {
+        match &*self.backend.lock().unwrap() {
+            Some(backend) => backend_args(backend),
+            None => Default::default(),
+        }
     }
 
     /// Something changed: what watches the board hears of it.
@@ -1328,6 +1346,18 @@ impl Shop {
         Err("Devs need background sessions, which this platform doesn't have.".into())
     }
 
+    /// Starts a tamale session with `args` in `dir`, on the factory's backend.
+    #[cfg(unix)]
+    async fn launch(
+        &self,
+        dir: &std::path::Path,
+        mut args: Vec<String>,
+    ) -> Result<crate::background::Status, String> {
+        let (backend, env) = self.dev_backend();
+        args.extend(backend);
+        launch(dir, &args, &env).await
+    }
+
     /// Starts a dev session in `dir`, takes it onto the board and starts listening to it.
     #[cfg(unix)]
     async fn spawn_dev(
@@ -1335,7 +1365,7 @@ impl Shop {
         dir: &std::path::Path,
         name: &str,
     ) -> Result<DevEntry, String> {
-        let status = launch(dir, &["dev".to_string()]).await?;
+        let status = self.launch(dir, vec!["dev".to_string()]).await?;
         let entry = {
             let mut state = self.state.lock().unwrap();
             let entry = state
@@ -1412,7 +1442,7 @@ impl Shop {
         if resumed {
             args.extend(["--session".to_string(), entry.session_id.clone()]);
         }
-        let status = launch(&dir, &args).await?;
+        let status = self.launch(&dir, args).await?;
         {
             let mut state = self.state.lock().unwrap();
             if let Some(known) = state.board.devs.iter_mut().find(|d| d.id == entry.id) {
@@ -2315,8 +2345,9 @@ fn at_repo(cwd: &str, repo: &str) -> bool {
 async fn launch(
     dir: &std::path::Path,
     args: &[String],
+    env: &[(&str, std::ffi::OsString)],
 ) -> Result<crate::background::Status, String> {
-    let started = crate::background::client::start_server_in(args, Some(dir), &[])
+    let started = crate::background::client::start_server_in(args, Some(dir), env)
         .await
         .map_err(|e| format!("Couldn't start a dev in {}: {e:#}", dir.display()))?;
     // Its listing has its session's ids once it's listening.
@@ -2337,6 +2368,32 @@ async fn launch(
             _ => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     }
+}
+
+/// What a session started from this one is given to use `backend` too: `--backend`, and
+/// the login's directory where it isn't the CLI's default. Nothing with no backend, or one
+/// that isn't signed in (a session started in the background would stop at that, with no
+/// terminal to sign in at): it then goes by its settings, and asks on its page if it has to.
+pub fn backend_args(
+    backend: &crate::backend::Backend,
+) -> (Vec<String>, Vec<(&'static str, std::ffi::OsString)>) {
+    use crate::backend::{Backend, Kind};
+    if matches!(backend, Backend::Unset) || !backend.signed_in() {
+        return Default::default();
+    }
+    let name = match backend {
+        Backend::Compat(compat) => compat.name.clone(),
+        other => other.kind().as_str().to_string(),
+    };
+    let mut env = Vec::new();
+    if let Some(dir) = backend.login_dir() {
+        match backend.kind() {
+            Kind::ClaudeCode => env.push(("CLAUDE_CONFIG_DIR", dir.as_os_str().to_owned())),
+            Kind::Codex => env.push(("CODEX_HOME", dir.as_os_str().to_owned())),
+            _ => {}
+        }
+    }
+    (vec!["--backend".to_string(), name], env)
 }
 
 /// This machine's board as it's kept on disk, for reading when its factory isn't there to

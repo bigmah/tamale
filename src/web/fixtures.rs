@@ -202,6 +202,7 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
         note: String::new(),
         needs: false,
         sign_in: None,
+        backend_needed: None,
     };
     v.approval = Some(Approval {
         name: "bash".into(),

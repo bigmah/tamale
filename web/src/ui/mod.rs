@@ -133,6 +133,7 @@ fn on_key(app: App, key: &Key) -> bool {
         || *app.help.peek()
         || app.gallery.peek().open
         || app.picker.peek().open
+        || app.backends.peek().open
         || app.mcp.peek().open
         || board.open.is_some()
         || board.draft.is_some()
@@ -149,6 +150,8 @@ fn on_key(app: App, key: &Key) -> bool {
             app.close_gallery();
         } else if app.picker.peek().open {
             app.close_models();
+        } else if app.backends.peek().open {
+            app.close_backends();
         } else if app.mcp.peek().open {
             app.close_mcp();
         } else if board.repos.is_some() {
@@ -323,6 +326,7 @@ fn Page() -> Element {
             }
             panels::GalleryDialog {}
             panels::ModelsDialog {}
+            panels::BackendsDialog {}
             panels::McpDialog {}
             panels::EndDialog {}
             panels::HelpDialog {}

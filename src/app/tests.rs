@@ -1476,12 +1476,73 @@ async fn without_a_backend_prompts_open_the_picker_and_stay_in_the_input() {
     app.command("/backend api");
     assert_eq!(app.entries.len(), before);
 
-    // Choosing a backend makes it current.
+    // Choosing a backend makes it current, and what was asked before goes out: the first
+    // now, the next once its turn is over.
+    assert!(app.holds_for_backend());
     let client = anthropic::Client::new("test-key").unwrap();
     app.on_app_event(AppEvent::Backend(Ok(Backend::Api(client))));
     assert!(app.is_current(Choice::Api));
     assert_eq!(app.settings.backend.kind, Kind::Api);
     assert_eq!(app.backend_label(), "Anthropic API");
+    assert!(app.is_running());
+    assert!(
+        app.entries
+            .iter()
+            .any(|e| matches!(e, Entry::User(t) if t == "hello"))
+    );
+    assert_eq!(app.held.len(), 1);
+    assert_eq!(app.input, "/goal ship it");
+}
+
+#[tokio::test]
+async fn a_ticket_sent_to_a_dev_without_a_backend_starts_once_one_is_chosen() {
+    let (mut app, _rx) = App::new_with_channel(
+        Backend::Unset,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    assert_eq!(app.standing(), ("Needs a backend".to_string(), true));
+    let needed = app.backend_needed_view().unwrap();
+    assert!(!needed.waiting);
+
+    // The factory's ticket can't start, but isn't lost.
+    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into());
+    assert!(!app.is_running());
+    assert!(app.history.is_empty());
+    assert!(app.backend_needed_view().unwrap().waiting);
+
+    // A backend chosen on the dev's page: the ticket starts, with nothing more to do.
+    let client = anthropic::Client::new("test-key").unwrap();
+    app.on_app_event(AppEvent::Backend(Ok(Backend::Api(client))));
+    assert!(app.is_running());
+    assert!(!app.holds_for_backend());
+    assert!(app.backend_needed_view().is_none());
+    assert!(app.input.is_empty());
+    assert!(
+        app.entries
+            .iter()
+            .any(|e| matches!(e, Entry::User(t) if t == "# Ticket T-1"))
+    );
+}
+
+#[test]
+fn the_pages_backend_picker_lists_what_there_is() {
+    let settings = test_settings("test-model");
+    let rows = backends::web_rows(&Backend::Unset, &[], &settings.backend);
+    // Claude Code isn't installed: it says so, and can't be chosen.
+    let claude = &rows[0];
+    assert_eq!(claude.label, "Claude Code");
+    assert!(!claude.enabled && claude.detail.contains("isn't installed"));
+    let api = rows.iter().find(|r| r.id == "api").unwrap();
+    assert_eq!(api.enabled, backend::api_key_set());
+    assert!(!api.current);
+    // Without a Claude Code login there's no other account to add.
+    assert!(!rows.iter().any(|r| r.id.starts_with("add:")));
+
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let rows = backends::web_rows(&client, &[], &settings.backend);
+    assert!(rows.iter().find(|r| r.id == "api").unwrap().current);
 }
 
 #[tokio::test]

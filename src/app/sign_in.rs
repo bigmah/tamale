@@ -254,6 +254,7 @@ impl App {
         let now = (login.signed_in(), login.sign_in_expires());
         self.remember_login(login.clone());
         self.backend = login;
+        self.tell_factory_backend();
         let name = self.backend.kind().cli_name();
         match why {
             Check::Refused | Check::Expiry => {}
@@ -277,6 +278,7 @@ impl App {
                 .push(Entry::Info(format!("{name} is signed in again.")));
         }
         self.signed_in_again();
+        self.send_held();
     }
 
     /// Says, once a session, that the sign-in is about to run out.
@@ -479,7 +481,12 @@ impl App {
     /// What the page says about the sign-in, if there's anything to say: it ran out, isn't
     /// there, or is being made.
     pub(super) fn sign_in_view(&self) -> Option<tamale_core::wire::SignIn> {
-        let kind = self.backend.kind();
+        // One under way may be for a login that isn't the backend yet: an account being
+        // added, or the first one chosen.
+        let kind = match &self.web_login {
+            Some(web) => web.request.login.kind(),
+            None => self.backend.kind(),
+        };
         if !kind.is_login() {
             return None;
         }
@@ -505,7 +512,7 @@ impl App {
         Some(tamale_core::wire::SignIn {
             name: name.to_string(),
             text,
-            waiting: due.is_some_and(|due| due.again.is_some()),
+            waiting: due.is_some_and(|due| due.again.is_some()) || self.holds_for_backend(),
             // The others' sign-ins take a terminal.
             here: kind == Kind::ClaudeCode && cfg!(unix),
             running,

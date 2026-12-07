@@ -307,7 +307,7 @@ impl App {
             ("resume" | "continue", "")
                 if self.goal.is_some()
                     && !self.is_running()
-                    && self.refuse_without_backend("/goal resume") => {}
+                    && self.refuse_without_backend("/goal resume", None) => {}
             ("resume" | "continue", "") => match &self.goal {
                 None => self.entries.push(Entry::Error("No goal to resume.".into())),
                 Some(_) if self.is_running() => self.entries.push(Entry::Error(
@@ -332,7 +332,7 @@ Put the details in a file and point the goal at it.",
                     arg.chars().count()
                 )))
             }
-            _ if self.refuse_without_backend(&format!("/goal {arg}")) => {}
+            _ if self.refuse_without_backend(&format!("/goal {arg}"), None) => {}
             _ => {
                 if let Some(old) = self.goal.take() {
                     self.entries

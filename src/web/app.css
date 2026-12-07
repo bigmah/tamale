@@ -901,6 +901,8 @@ body.artifact-open .app::after { content: ""; position: fixed; inset: 0; z-index
 .hints { display: flex; justify-content: space-between; gap: 12px; padding: 0 6px; font-size: 11.5px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; }
 .hints kbd { margin: 0 2px 0 6px; }
 #hint-left { overflow: hidden; text-overflow: ellipsis; }
+.hint-backend { padding: 0; font: inherit; color: inherit; background: none; border: none; cursor: pointer; white-space: nowrap; }
+.hint-backend:hover { color: var(--fg-dim); text-decoration: underline; text-underline-offset: 2px; }
 
 .slash {
   position: absolute;
@@ -992,6 +994,11 @@ body.artifact-open .app::after { content: ""; position: fixed; inset: 0; z-index
 .model-row .names { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .model-row .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-row .id { font-family: var(--mono); font-size: 11.5px; color: var(--fg-faint); overflow-wrap: anywhere; }
+/* Backends: the picker's rows, and the card a session without one shows above the prompt. */
+.backend-row:disabled { cursor: default; }
+.backend-row.off { opacity: 0.5; }
+.backend-card .model-list { padding: 0; max-height: 40vh; }
+.backend-card .ap-title { font-size: 14px; }
 .model-count { padding: 6px 10px 2px; font-size: 11.5px; color: var(--fg-faint); }
 .mcp-hdr { padding: 8px 10px 8px 14px; }
 .mcp-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }

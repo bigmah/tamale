@@ -635,6 +635,81 @@ pub fn ModelsDialog() -> Element {
     }
 }
 
+// ---------------------------------------------------------------- the backend picker
+
+/// `/backend`, or a click on the backend under the prompt: where inference comes from.
+#[component]
+pub fn BackendsDialog() -> Element {
+    let mut app = use_context::<App>();
+    let b = app.backends.read().clone();
+    if !b.open {
+        return rsx! {};
+    }
+    rsx! {
+        div {
+            class: "pickmask",
+            id: "backends",
+            onmousedown: move |_| app.close_backends(),
+            div { class: "pickbox modelbox", role: "dialog", "aria-label": "Backends",
+                onmousedown: move |ev| ev.stop_propagation(),
+                div { class: "art-hdr mcp-hdr",
+                    div { class: "mcp-title",
+                        span { class: "n", "Backend" }
+                        span { class: "id", "Where this session's model runs. The conversation carries over." }
+                    }
+                    button { class: "iconbtn sm", id: "backends-close", title: "Close (esc)", onclick: move |_| app.close_backends(), {icon(I::Close)} }
+                }
+                BackendList { backends: b }
+            }
+        }
+    }
+}
+
+/// The backends a session can use, each a button that uses it: in the picker, and in the
+/// card a session with none shows above the prompt.
+#[component]
+pub fn BackendList(backends: crate::app::Backends) -> Element {
+    rsx! {
+        div { class: "model-list", id: "backend-list", role: "listbox", "aria-label": "Backends",
+            for error in backends.errors.iter() {
+                div { class: "model-note", "Couldn't list {error}" }
+            }
+            if !backends.loaded {
+                div { class: "pickempty", "Looking for backends…" }
+            } else {
+                for row in backends.rows.into_iter() {
+                    BackendRowView { row }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn BackendRowView(row: crate::wire::BackendRow) -> Element {
+    let app = use_context::<App>();
+    let id = row.id.clone();
+    let class = match (row.current, row.enabled) {
+        (true, _) => "model-row backend-row on",
+        (false, true) => "model-row backend-row",
+        (false, false) => "model-row backend-row off",
+    };
+    rsx! {
+        button {
+            class,
+            role: "option",
+            "aria-selected": if row.current { "true" } else { "false" },
+            disabled: !row.enabled || row.current,
+            onclick: move |_| app.choose_backend(id.clone()),
+            span { class: "tick", if row.current { {icon(I::Check)} } }
+            span { class: "names",
+                span { class: "n", "{row.label}" }
+                if !row.detail.is_empty() { span { class: "id", "{row.detail}" } }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- /mcp
 
 #[component]

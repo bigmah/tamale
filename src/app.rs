@@ -241,6 +241,8 @@ pub struct App {
     logins: Vec<Backend>,
     /// Set by `/login` and the picker; the event loop suspends the TUI to run the sign-in.
     login_request: Option<backends::LoginRequest>,
+    /// What was asked before there was a backend to ask, sent once one is chosen.
+    held: Vec<backends::Held>,
     /// What the turn in progress was asked, to ask it again if the sign-in has run out.
     sent: Option<sign_in::Sent>,
     /// The backend's sign-in was refused: what waits for it to be made again.
@@ -421,6 +423,7 @@ impl App {
             thread: None,
             logins,
             login_request: None,
+            held: Vec::new(),
             sent: None,
             sign_in_due: None,
             web_login: None,
@@ -596,6 +599,9 @@ impl App {
     /// it's the user it waits for: a dev's ticket and how far it is, a factory's board, a
     /// sign-in that ran out. Nothing for an ordinary session that's just working or idle.
     fn standing(&self) -> (String, bool) {
+        if matches!(self.backend, Backend::Unset) {
+            return ("Needs a backend".into(), true);
+        }
         let signed_out = self.backend.kind().is_login() && !self.backend.signed_in();
         if self.waits_for_sign_in() || signed_out {
             return ("Needs sign-in".into(), true);
@@ -678,7 +684,7 @@ impl App {
 
     /// Sends what the user typed, which also resumes a paused `/goal`.
     fn send_user_prompt(&mut self, text: String) {
-        if self.refuse_without_backend(&text) {
+        if self.refuse_without_backend(&text, None) {
             return;
         }
         let mut prompt = text.clone();
@@ -693,7 +699,7 @@ impl App {
 
     /// Sends `prompt` to the model while showing (and keeping for `/undo`) `shown`.
     fn send_prompt_as(&mut self, shown: String, prompt: String) {
-        if self.refuse_without_backend(&shown) {
+        if self.refuse_without_backend(&shown, Some(&prompt)) {
             return;
         }
         let thread = self.thread.clone();
@@ -1145,6 +1151,8 @@ impl App {
                 self.dev_went_idle();
                 self.worker_finished();
                 self.sign_in_after_turn();
+                // The next of what waited for a backend, if more than one thing did.
+                self.send_held();
             }
         }
     }

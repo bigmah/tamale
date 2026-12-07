@@ -751,3 +751,19 @@ fn a_dev_that_stopped_on_this_machine_can_be_started_again() {
     bench.shop.heard(&dev, Heard::Live);
     assert!(!bench.shop.view().devs[0].restart);
 }
+
+#[test]
+fn the_devs_it_starts_use_the_factorys_backend() {
+    use crate::backend::Backend;
+    // None yet, or none chosen: a dev goes by its own settings.
+    assert_eq!(backend_args(&Backend::Unset), Default::default());
+    let bench = bench();
+    assert_eq!(bench.shop.dev_backend(), Default::default());
+
+    let api = Backend::Api(rig_core::providers::anthropic::Client::new("test-key").unwrap());
+    let (args, env) = backend_args(&api);
+    assert_eq!(args, ["--backend", "api"]);
+    assert!(env.is_empty());
+    bench.shop.set_backend(&api);
+    assert_eq!(bench.shop.dev_backend().0, ["--backend", "api"]);
+}
