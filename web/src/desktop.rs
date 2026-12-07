@@ -66,11 +66,12 @@ fn index() -> String {
     )
 }
 
-/// The menu items that start a session, go to the factory (starting it if need be), and
-/// show the list of them or put it away.
+/// The menu items that start a session, go to the factory (starting it if need be), show
+/// the list of them or put it away, and ask for the list again now.
 const NEW: &str = "new";
 const FACTORY: &str = "factory";
 const SESSIONS: &str = "sessions";
+const REFRESH: &str = "refresh";
 
 /// The app's menu: without an Edit menu, macOS gives a webview no copy and paste keys.
 fn menu() -> Menu {
@@ -108,6 +109,12 @@ fn menu() -> Menu {
                 "Show or Hide Sessions",
                 true,
                 "CmdOrCtrl+O".parse::<Accelerator>().ok(),
+            ),
+            &MenuItem::with_id(
+                REFRESH,
+                "Refresh Sessions",
+                true,
+                "CmdOrCtrl+R".parse::<Accelerator>().ok(),
             ),
         ],
     );
@@ -187,6 +194,7 @@ fn Window() -> Element {
         NEW => rail.ask_new(),
         FACTORY => rail.open_factory(),
         SESSIONS => rail.toggle(),
+        REFRESH => rail.refresh(),
         _ => {}
     });
     use_hook(check);

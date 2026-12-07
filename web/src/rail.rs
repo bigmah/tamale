@@ -369,6 +369,8 @@ pub struct Rail {
     drag: Signal<Option<Drag>>,
     /// The time, for how long each has been idle: kept with the list.
     now: Signal<u64>,
+    /// Bumped to have both lists asked for again now, rather than when they're next due.
+    kick: Signal<u64>,
 }
 
 impl Rail {
@@ -389,6 +391,7 @@ impl Rail {
             off: Signal::new(host::store_get("railOff").and_then(|v| v.as_bool()) == Some(true)),
             drag: Signal::new(None),
             now: Signal::new(now()),
+            kick: Signal::new(0),
         };
         host::set_show(Rc::new(move || rail.shown()));
         let runtime = dioxus::core::Runtime::current();
@@ -424,21 +427,44 @@ impl Rail {
         self.run(async move {
             loop {
                 self.list().await;
-                host::sleep(2000).await;
-                while host::page_hidden() {
-                    host::sleep(500).await;
-                }
+                self.pause(2000).await;
             }
         });
         self.run(async move {
             // Without a key there's no hub to ask, now or later.
             while self.list_there().await {
-                host::sleep(3000).await;
-                while host::page_hidden() {
-                    host::sleep(500).await;
-                }
+                self.pause(3000).await;
             }
         });
+    }
+
+    /// Waits until a list is due again: after `ms`, or `HIDDEN` while the window can't be
+    /// seen; and at once when it's asked for ([`Rail::refresh`]) or the window gets the
+    /// focus back, so what changed meanwhile is there when it's looked at. A window that
+    /// can't be seen is still asked for now and then, in case it was told so wrongly.
+    async fn pause(self, ms: u64) {
+        const TICK: u64 = 250;
+        const HIDDEN: u64 = 30_000;
+        let kick = *self.kick.peek();
+        let mut focused = host::has_focus();
+        let mut waited = 0;
+        loop {
+            host::sleep(TICK).await;
+            waited += TICK;
+            let focus = host::has_focus();
+            if *self.kick.peek() != kick || focus && !focused {
+                return;
+            }
+            focused = focus;
+            if waited >= if host::page_hidden() { HIDDEN } else { ms } {
+                return;
+            }
+        }
+    }
+
+    /// Asks for both lists again now: the button over the list, and the menu's.
+    pub fn refresh(mut self) {
+        *self.kick.write() += 1;
     }
 
     /// The host has a session to show (`host::place`): draws it, afresh.
@@ -1100,6 +1126,15 @@ fn List() -> Element {
         div { class: "brand",
             span { class: "mark", "🫔" }
             span { class: "name", "tamale" }
+            button {
+                r#type: "button",
+                class: "rail-refresh",
+                id: "refresh-sessions",
+                title: "Check for sessions now  ⌘R",
+                "aria-label": "Check for sessions now",
+                onclick: move |_| rail.refresh(),
+                {icon(I::Reload)}
+            }
         }
         nav { class: "rail-list", "aria-label": "Sessions",
             if let Some(problem) = problem {

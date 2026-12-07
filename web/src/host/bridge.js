@@ -62,7 +62,17 @@
     };
   };
   // Before the app's own handlers see the event, so what they read is current.
-  const refresh = () => tell("snapshot", snapshot(), true);
+  let told = null;
+  const refresh = () => {
+    const seen = snapshot();
+    told = [seen.hidden, seen.focus];
+    return tell("snapshot", seen, true);
+  };
+  // Whether the window can be seen, and has the focus, can change without an event the app
+  // hears of (a webview isn't always told), and the app waits on them: checked now and then.
+  setInterval(() => {
+    if (!told || told[0] !== document.hidden || told[1] !== document.hasFocus()) refresh();
+  }, 1000);
 
   const keyOf = (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
