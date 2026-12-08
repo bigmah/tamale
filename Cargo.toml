@@ -1,6 +1,6 @@
 [package]
 name = "tamale"
-version = "0.1.28"
+version = "0.1.29"
 edition = "2024"
 repository = "https://github.com/bigmah/tamale"
 
