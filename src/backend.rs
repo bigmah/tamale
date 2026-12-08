@@ -444,7 +444,8 @@ the claude-code backend)"
             Self::Api(client) => {
                 let model = api_model(&client, &turn.model);
                 let history = signed_reasoning_only(turn.history);
-                agent::run(model, history, turn.config, turn.workspace, ctx, tx).await
+                let config = api_config(&turn.model, turn.config);
+                agent::run(model, history, config, turn.workspace, ctx, tx).await
             }
             Self::Compat(compat) => {
                 let config = compat_config(&compat, &turn.model, turn.config);
@@ -477,7 +478,7 @@ the claude-code backend)"
                     model,
                     signed_reasoning_only(turn.history),
                     instructions,
-                    turn.config,
+                    api_config(&turn.model, turn.config),
                     turn.workspace,
                     tx,
                 )
@@ -553,6 +554,12 @@ fn api_model(client: &anthropic::Client, name: &str) -> anthropic::completion::C
     client
         .completion_model(name.to_string())
         .with_prompt_caching()
+}
+
+/// A turn's settings for the Anthropic API, as the model accepts them.
+fn api_config(model: &str, mut config: TurnConfig) -> TurnConfig {
+    config.reasoning = config.reasoning.for_model(model);
+    config
 }
 
 /// A turn's settings for an OpenAI-compatible provider: its reasoning parameters and

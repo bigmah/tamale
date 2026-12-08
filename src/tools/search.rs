@@ -40,12 +40,12 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "grep".into(),
-            description: "Search text files recursively without a shell or external grep. Returns path:line:text, matching paths, or counts. Skips binary files and files over 2 MiB. Output and runtime are bounded; narrow path/glob if truncated.".into(),
+            description: "Search text files recursively without a shell or external grep. Returns path:line:text, matching paths, or counts. Skips binary files and files over 2 MiB. Output and runtime are bounded; narrow path/glob if truncated. Allowed in read-only mode, and not held for approval as shell commands are in the ask and accept-edits modes; respects ignore files by default.".into(),
             parameters: json!({ "type": "object", "properties": grep, "required": ["pattern"] }),
         },
         ToolDefinition {
             name: "glob".into(),
-            description: "Find files recursively by glob pattern without a shell. Respects ignore files and skips hidden files by default. Returns sorted paths, with explicit notice when results are limited.".into(),
+            description: "Find files recursively by glob pattern without a shell. Respects ignore files and skips hidden files by default. Returns sorted paths, with explicit notice when results are limited. Allowed in read-only mode, and not held for approval as shell commands are.".into(),
             parameters: json!({ "type": "object", "properties": glob, "required": ["pattern"] }),
         },
     ]

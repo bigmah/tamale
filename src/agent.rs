@@ -218,9 +218,14 @@ impl TurnCtx {
         let always = match decision {
             Decision::Allow => return Ok(()),
             Decision::Deny(rule) => {
+                // Only someone who is there can be asked.
+                let next = if self.interactive {
+                    "use another approach or ask the user"
+                } else {
+                    "use another approach, or say in your final reply what the rule stopped"
+                };
                 return Err(format!(
-                    "Blocked by the permission rule `{rule}`. Don't retry this call; \
-use another approach or ask the user."
+                    "Blocked by the permission rule `{rule}`. Don't retry this call; {next}."
                 ));
             }
             Decision::ReadOnly => {

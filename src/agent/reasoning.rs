@@ -100,6 +100,16 @@ pub struct Reasoning {
 }
 
 impl Reasoning {
+    /// The settings as `model` accepts them on the Anthropic API: a model that always
+    /// thinks rejects `disabled` with a 400, so it's asked for adaptive thinking instead
+    /// (lower effort is what makes it think less).
+    pub fn for_model(mut self, model: &str) -> Self {
+        if self.dialect == Dialect::Anthropic && super::models::always_thinks(model) {
+            self.thinking = Thinking::Adaptive;
+        }
+        self
+    }
+
     pub(super) fn params(self) -> serde_json::Value {
         if self.dialect == Dialect::OpenAi {
             // Compatible APIs have no common thinking switch; `reasoning_effort` is the

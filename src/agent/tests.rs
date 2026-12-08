@@ -544,6 +544,57 @@ fn thinking_defaults_on_and_parses_modes() {
     assert_eq!(Thinking::parse("typo"), None);
 }
 
+#[test]
+fn a_model_that_always_thinks_is_never_asked_not_to() {
+    let off = Reasoning {
+        thinking: Thinking::Off,
+        ..Reasoning::default()
+    };
+    for model in [
+        "claude-opus-5-5",
+        "anthropic/claude-sonnet-5-5",
+        "claude-fable-5-2",
+        "claude-mythos-5-1",
+    ] {
+        assert_eq!(off.for_model(model).thinking, Thinking::Adaptive, "{model}");
+    }
+    // A model that takes `disabled` keeps it, and so does an API with no such setting.
+    for model in ["claude-opus-5", "claude-opus-4-8", "claude-sonnet-5"] {
+        assert_eq!(off.for_model(model).thinking, Thinking::Off, "{model}");
+    }
+    let openai = Reasoning {
+        dialect: Dialect::OpenAi,
+        ..off
+    };
+    assert_eq!(openai.for_model("claude-opus-5-5").thinking, Thinking::Off);
+}
+
+#[tokio::test]
+async fn a_denied_call_is_told_to_ask_only_where_someone_can_answer() {
+    let settings = crate::permissions::PermissionSettings {
+        mode: Mode::Auto,
+        allow: Vec::new(),
+        deny: vec![crate::permissions::Rule::parse("bash:rm *").unwrap()],
+    };
+    let policy = || Policy::new(&settings, std::env::temp_dir()).shared();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let args = json!({ "command": "rm -rf build" });
+
+    let alone = TurnCtx::new(policy(), None)
+        .authorize("bash", &args, &tx)
+        .await
+        .unwrap_err();
+    assert!(alone.contains("permission rule `bash:rm *`"), "{alone}");
+    assert!(!alone.contains("ask the user"), "{alone}");
+
+    let attended = TurnCtx::new(policy(), None)
+        .interactive()
+        .authorize("bash", &args, &tx)
+        .await
+        .unwrap_err();
+    assert!(attended.contains("ask the user"), "{attended}");
+}
+
 #[tokio::test]
 async fn tool_followup_preserves_thinking_and_effort() {
     // Cover normal, signature-only, and redacted thinking. All carry provider

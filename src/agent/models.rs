@@ -106,3 +106,17 @@ pub fn cost(model: &str, u: &Usage) -> Option<f64> {
 pub fn context_size(u: &Usage) -> u64 {
     u.input_tokens + u.cached_input_tokens + u.cache_creation_input_tokens + u.output_tokens
 }
+
+/// Whether the Anthropic API rejects `thinking: disabled` for the model, because it always
+/// thinks. Effort is what turns its thinking down.
+pub fn always_thinks(model: &str) -> bool {
+    let m = model.strip_prefix("anthropic/").unwrap_or(model);
+    [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-fable-5",
+        "claude-mythos-5",
+    ]
+    .iter()
+    .any(|name| m.starts_with(name))
+}

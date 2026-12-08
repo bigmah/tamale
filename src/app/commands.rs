@@ -337,6 +337,15 @@ impl App {
             "Thinking set to {}{note}.",
             thinking.as_str()
         )));
+        if thinking == agent::Thinking::Off
+            && agent::models::always_thinks(&self.settings.model.name)
+        {
+            self.entries.push(Entry::Info(format!(
+                "{} always thinks: on the Anthropic API this setting doesn't apply to it. \
+                 Lower /effort to have it think less.",
+                self.settings.model.name
+            )));
+        }
     }
 
     pub(super) fn set_verbose(&mut self, arg: Option<&str>) {

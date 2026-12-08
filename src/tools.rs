@@ -121,7 +121,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
             name: "bash".into(),
             description: "Run a shell command with `sh -c` in the working directory. \
                 Returns combined stdout/stderr and exit code. Use for building, testing, git, \
-                etc. Prefer grep/glob for searching and web_search/web_fetch for the web."
+                etc."
                 .into(),
             parameters: json!({
                 "type": "object",
