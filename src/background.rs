@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use tamale_browser_protocol::{self as protocol, Frame};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub use server::{Host, HostEvent, WebReply, redirect_stderr};
+pub use server::{FactoryReply, Host, HostEvent, WebReply, redirect_stderr};
 
 /// Bump when the messages below (or `Frame`, or crossterm's `Event`) change, so a client
 /// and a server from different builds refuse each other instead of misreading bytes.
@@ -60,6 +60,11 @@ pub enum ToServer {
     /// answer with the page's address ([`ToClient::Web`]), for `tamale web` and the desktop
     /// app. The session's terminal, if one is attached, goes on as it was.
     Web,
+    /// Instead of `Hello`: asks the session to start this machine's factory, as `/factory`
+    /// typed in it would, and answer with the factory's id ([`ToClient::Started`]). The
+    /// factory then runs on that session's backend: for `tamale web factory <id>`, which
+    /// the desktop app runs with the session it has on screen.
+    Factory,
 }
 
 /// From server to client. `Refused` stays the first variant; see [`ToServer`].
@@ -74,6 +79,8 @@ pub enum ToClient {
     Bye(Bye),
     /// The answer to [`ToServer::Web`]: the page's address, with its token.
     Web(String),
+    /// The answer to [`ToServer::Factory`]: the factory's id.
+    Started(u32),
 }
 
 /// Why the server let a client go.

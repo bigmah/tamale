@@ -651,6 +651,20 @@ body.artifact-open .app::after { content: ""; position: fixed; inset: 0; z-index
   animation: risein 140ms var(--ease);
 }
 .jump:hover { background: var(--bg-4); }
+/* Above the earliest message that's loaded, while there are earlier ones. */
+.earlier { display: flex; justify-content: center; padding: 2px 0 6px; }
+.earlier-btn {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: none;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.earlier-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
+.earlier-btn:disabled { border-color: transparent; cursor: default; }
 .jump svg { width: 12px; height: 12px; }
 .toast {
   align-self: center;
@@ -1935,38 +1949,40 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
 .b-dev.add svg { width: 12px; height: 12px; }
 .b-dev.add.alert { border-color: var(--accent-line); color: var(--accent); }
 
-/* A ticket, open: its review beside its change. */
-.pickmask.rv-mask { padding: 3vh 2vw; align-items: stretch; }
+/* A ticket, open: it takes the page, with its review, its change, or both side by side. */
+.pickmask.rv-mask { padding: 0; align-items: stretch; }
 .rv-box {
   flex: 1;
-  max-width: 900px;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-1);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
   overflow: hidden;
   animation: risein 110ms var(--ease);
 }
-.rv-box.has-code { max-width: 1760px; }
-.rv-hdr { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); flex: none; }
+.rv-hdr { display: flex; align-items: center; gap: 10px; height: calc(46px + var(--safe-t)); padding: var(--safe-t) calc(8px + var(--safe-r)) 0 calc(16px + var(--safe-l)); border-bottom: 1px solid var(--border); flex: none; }
 .rv-hdr h2 { min-width: 0; font-size: 15px; font-weight: 620; color: var(--fg-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rv-status { padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--fg-dim); font-size: 11px; font-weight: 650; line-height: 20px; white-space: nowrap; }
 .rv-status.st-review, .rv-status.st-failed { color: #f0a3a9; border-color: rgba(224, 108, 117, 0.45); }
 .rv-status.st-working { color: var(--accent); border-color: var(--accent-line); }
 .rv-status.st-shipping { color: var(--violet); }
 .rv-status.st-done { color: var(--added); border-color: rgba(79, 191, 122, 0.4); }
-/* Review or change: only where there isn't room for both. */
-.rv-sw { display: none; }
-.rv-sw button { padding: 0 10px; font-size: 12px; }
+/* The review, the change, or both: as a session's chat, its code, or both. */
+.rv-sw { flex: none; }
+.rv-sw button { gap: 5px; width: auto; min-width: 30px; padding: 0 9px; font-size: 12px; }
+.rv-sw button svg { width: 14px; height: 14px; }
 .rv-body { flex: 1; min-height: 0; display: flex; }
 .rv-review { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.rv-box.has-code .rv-review { flex: 0 0 min(44%, 720px); border-right: 1px solid var(--border); }
+.rv-box.show-both .rv-review { flex: 0 0 var(--rv-w, 42%); }
+.rv-box.show-change .rv-review { display: none; }
 .rv-code { flex: 1; min-width: 0; display: flex; background: var(--bg); }
+.rv-box.show-review .rv-code { display: none; }
 .rv-pane { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; }
 .rv-scroll { flex: 1; overflow-y: auto; padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 1.62; }
+/* Alone on the page, the review keeps a width that reads, and the bars under it line up. */
+.rv-box.show-review .rv-scroll > * { width: 100%; max-width: 1040px; margin-inline: auto; }
+.rv-box.show-review .rv-ask, .rv-box.show-review .rv-verdict { padding-inline: max(14px, calc((100% - 1040px) / 2)); }
 .rv-dev { font-family: var(--mono); font-size: 12px; color: var(--fg-faint); }
 .rv-ticket { flex: none; border: 1px solid var(--border-soft); border-radius: var(--r); background: var(--bg-2); }
 .rv-ticket summary { padding: 7px 12px; color: var(--fg-dim); font-size: 12px; font-weight: 600; cursor: pointer; user-select: none; }
@@ -2007,8 +2023,21 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
 .rv-a.error { color: var(--deleted); }
 .rv-elsewhere, .rv-none { padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--r); color: var(--fg-dim); font-size: 13px; line-height: 1.55; }
 .rv-note { margin-top: 6px; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
-.rv-ask { display: flex; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border-soft); flex: none; }
-.rv-ask input, .dv-start input {
+.rv-ask { display: flex; align-items: flex-end; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--border-soft); flex: none; }
+.rv-ask textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--ctl);
+  max-height: 40vh;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+}
+.dv-start input {
   flex: 1;
   min-width: 0;
   height: var(--ctl);
@@ -2017,7 +2046,7 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
   border-radius: var(--r);
   background: var(--bg);
 }
-.rv-ask input:focus, .dv-start input:focus { border-color: var(--accent-line); }
+.rv-ask textarea:focus, .dv-start input:focus { border-color: var(--accent-line); }
 .rv-verdict {
   display: flex;
   flex-wrap: wrap;
@@ -2048,6 +2077,15 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
 .tk-form-hdr { display: flex; align-items: center; height: 44px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--border); flex: none; }
 .tk-form-hdr h2 { font-size: 14px; font-weight: 620; color: var(--fg-bright); }
 .tk-form { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; overflow-y: auto; }
+/* A note to draft the ticket from, above the fields it fills in. */
+.tk-blurb { display: flex; align-items: flex-end; gap: 8px; padding: 10px; border: 1px solid var(--accent-line); border-radius: var(--r); background: var(--accent-soft); }
+.tk-blurb textarea { flex: 1; min-width: 0; min-height: 44px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); line-height: 1.5; resize: vertical; }
+.tk-blurb textarea:focus { border-color: var(--accent-line); }
+.tk-blurb ::placeholder { color: var(--fg-faint); }
+.tk-blurb .btn { flex: none; }
+.tk-blurb .btn svg { width: 14px; height: 14px; }
+/* While it's being drafted the fields wait: what's typed now would be written over. */
+.tk-form.drafting .tk-field, .tk-form.drafting .tk-row { opacity: 0.55; pointer-events: none; }
 .tk-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .tk-row > .tk-field:first-child { flex: 1 1 160px; }
 .tk-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -2117,13 +2155,6 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
   .tk-repos .iconbtn.sm { width: 40px; height: 40px; }
 }
 
-/* Where the review and the change don't fit side by side: one at a time. */
-@media (max-width: 980px) {
-  .rv-box.has-code .rv-sw { display: flex; }
-  .rv-box.has-code .rv-review { flex: 1; border-right: none; }
-  .rv-box.has-code:not(.show-code) .rv-code { display: none; }
-  .rv-box.show-code .rv-review { display: none; }
-}
 
 @media (max-width: 760px) {
   /* The columns scroll sideways, one to a screen. */
@@ -2133,9 +2164,7 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
   /* The verdict bar says it's up for one; the title needs the room. */
   .rv-hdr .rv-status, .rv-hdr .tk-round { display: none; }
   .b-stats .k-stat:not(.st-review) { display: none; }
-  .pickmask.rv-mask { padding: 0; }
-  .rv-box { max-width: none; border: none; border-radius: 0; box-shadow: none; }
-  .rv-hdr { height: calc(46px + var(--safe-t)); padding-top: var(--safe-t); }
+  .rv-sw button span { display: none; }
   .rv-scroll { padding: 12px 14px 16px; }
   .rv-verdict .btn { flex: 1 1 auto; justify-content: center; }
   .pickmask:has(.tkbox), .pickmask:has(.dvbox) { padding-top: calc(8px + var(--safe-t)); align-items: stretch; }

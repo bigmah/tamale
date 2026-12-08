@@ -114,15 +114,36 @@ code. Each has a title, `details`, acceptance criteria, a ship plan, its reposit
 one when it names none), a project and an effort. They go in the backlog, or picked up
 with `status: "ready"`; nothing starts until you start it from the board.
 
-- With the factory running, the tickets are asked of it as its page asks for one, so they're
-  on the board at once. Without it, they're written onto its board for when it starts.
-- It's asked about in `ask` mode, like an edit, and refused in `read-only`; workers don't
-  have it.
-- `tamale tickets add` does the same for a script, with the tickets as JSON on stdin: an
-  array of them, or `{"tickets": [...], "status": "ready"}`.
+Two more tools read and change what's there:
+
+- `read_tickets` lists the board (each ticket's id, status, title, project and dev, or only
+  those in a `status`; `trash` lists the trash), or with `ticket` reads one in full: its
+  description, acceptance criteria, ship plan, and its review once it's up.
+- `edit_ticket` changes a ticket: its `ticket` id and only the fields to replace (`title`,
+  `project`, `repos`, `effort`, `details`, `acceptance`, `ship_plan`), or a `status` of
+  `backlog`, `ready` or `done`. The rest stays as it was. It doesn't start a ticket, give a
+  verdict or delete one: those are yours, on the board.
+
+How they're carried out and what they ask:
+
+- With the factory running, they're asked of it as its page asks, so the board shows the
+  change at once. Without it, they read and write its board for when it starts.
+- `create_tickets` and `edit_ticket` are asked about in `ask` mode, like an edit, and
+  refused in `read-only`. `read_tickets` never asks. Workers have none of them.
+- `tamale tickets` does the same for a script:
+
+| | |
+| --- | --- |
+| `tamale tickets add` | Writes the tickets on stdin: a JSON array of them, or `{"tickets": [...], "status": "ready"}` |
+| `tamale tickets list [status]` | Lists the board, or the tickets in a status (`trash` for the trash) |
+| `tamale tickets show <id>` | Prints one ticket in full, with its review once it's up |
+| `tamale tickets edit <id>` | Changes one: a JSON object on stdin with the fields to replace |
+| `tamale tickets rm <id>` | Moves one to the board's trash, where it stays 30 days |
 
 ```sh
 echo '[{"title": "Rate limits on search", "details": "…", "repos": ["~/dev/api"]}]' | tamale tickets add
+tamale tickets list ready
+echo '{"effort": "S", "status": "ready"}' | tamale tickets edit T-3
 ```
 
 ## Questions

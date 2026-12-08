@@ -43,10 +43,14 @@ pub async fn run_command(command: &Command) -> Result<()> {
             let id = match web {
                 Web::Session(id) => *id,
                 Web::New => start_server(std::iter::empty::<&str>()).await?,
-                // There's one to a machine: the one running, or a new one.
-                Web::Factory => match super::running_factory() {
+                // There's one to a machine: the one running, or a new one, which a session
+                // asked to start it starts on its own backend.
+                Web::Factory(from) => match super::running_factory() {
                     Some(id) => id,
-                    None => start_factory(["factory"]).await?,
+                    None => match factory_from(*from).await? {
+                        Some(id) => id,
+                        None => start_factory(["factory"], &[]).await?,
+                    },
                 },
             };
             println!("{}", web_address(id).await?);
@@ -76,7 +80,7 @@ pub async fn run_command(command: &Command) -> Result<()> {
         }
         Command::Update => crate::update::run().await,
         // Run before any of these (see `main`).
-        Command::AddTickets => bail!("tamale tickets add runs on its own"),
+        Command::Tickets(_) => bail!("tamale tickets runs on its own"),
         Command::Kill(id) => {
             stop(*id).await?;
             println!("Ended session {id}. `tamale --continue` can pick it back up.");
@@ -209,6 +213,23 @@ pub async fn web_address(id: u32) -> Result<String> {
     }
 }
 
+/// Asks session `from` to start the factory, which then runs on that session's backend,
+/// and gives the factory's id. `None` with no session to ask, or one that can't be asked:
+/// it has ended, or it's an older tamale, which doesn't know the question.
+async fn factory_from(from: Option<u32>) -> Result<Option<u32>> {
+    let Some(from) = from else { return Ok(None) };
+    let path = socket_path(&super::dir()?, from);
+    let Ok(mut stream) = UnixStream::connect(&path).await else {
+        return Ok(None);
+    };
+    write_message(&mut stream, &ToServer::Factory).await?;
+    match read_message::<ToClient>(&mut stream).await {
+        Ok(Some(ToClient::Started(factory))) => Ok(Some(factory)),
+        Ok(Some(ToClient::Refused(why))) => bail!(why),
+        _ => Ok(None),
+    }
+}
+
 /// Starts a server with this command line's arguments and attaches to it. A chef or a
 /// factory (`kind`) is the machine's only one.
 pub async fn start_and_attach(kind: super::Kind) -> Result<()> {
@@ -216,7 +237,7 @@ pub async fn start_and_attach(kind: super::Kind) -> Result<()> {
     let id = if kind.chef {
         start_chef(args).await?
     } else if kind.factory {
-        start_factory(args).await?
+        start_factory(args, &[]).await?
     } else {
         start_server(args).await?
     };
@@ -230,26 +251,31 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    start_only(args, super::running_chef).await
+    start_only(args, &[], super::running_chef).await
 }
 
-/// The same for the factory (see [`super::hold_factory_lock`]).
-pub async fn start_factory<I, S>(args: I) -> Result<u32>
+/// The same for the factory (see [`super::hold_factory_lock`]), with `envs` set: what
+/// gives it the backend of the session that starts it (see `factory::backend_args`).
+pub async fn start_factory<I, S>(args: I, envs: &[(&str, std::ffi::OsString)]) -> Result<u32>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    start_only(args, super::running_factory).await
+    start_only(args, envs, super::running_factory).await
 }
 
 /// Starts a server that's to be the machine's only one of its kind, or finds the one
 /// `running` that started alongside it and got there first.
-async fn start_only<I, S>(args: I, running: fn() -> Option<u32>) -> Result<u32>
+async fn start_only<I, S>(
+    args: I,
+    envs: &[(&str, std::ffi::OsString)],
+    running: fn() -> Option<u32>,
+) -> Result<u32>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let failed = match start_server(args).await {
+    let failed = match start_server_in(args, None, envs).await {
         Ok(id) => return Ok(id),
         Err(e) => e,
     };
@@ -463,7 +489,7 @@ async fn session(
                 }
                 Some(ToClient::Bye(bye)) => return Ok(Ending::Bye(bye)),
                 Some(ToClient::Refused(message)) => return Ok(Ending::Refused(message)),
-                Some(ToClient::Web(_)) => {}
+                Some(ToClient::Web(_) | ToClient::Started(_)) => {}
             },
         }
     }

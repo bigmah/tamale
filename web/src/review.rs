@@ -13,6 +13,7 @@ use pullspace::{Host, Link, Reply};
 use serde_json::{Value, json};
 
 use crate::app::{App, View, spawn_session};
+use crate::board::Show;
 use crate::host;
 
 const REVIEW_TIMEOUT: u64 = 60_000;
@@ -229,7 +230,11 @@ impl App {
                 .and_then(|ticket| ticket.review)
                 .is_some_and(|review| review.code);
             if readable {
-                self.board.write().code = true;
+                // Beside the review where there's room, as a session's code is beside its chat.
+                if self.board.peek().show == Show::Review {
+                    let tight = self.media.peek().tight;
+                    self.show_of_ticket(if tight { Show::Change } else { Show::Both });
+                }
                 self.review_link().open(Open {
                     path: path.to_string(),
                     line: line.map(|l| l as usize),
@@ -303,13 +308,10 @@ impl App {
         } else {
             format!("In `{path}`{place}:\n{fence}\n{text}\n{fence}\n\n")
         };
-        // In a factory the question is for the ticket's dev, asked from its review.
+        // In a factory the change is a ticket's, and what's said of it is for the ticket's
+        // dev: it goes in the box under the review, not the factory's own prompt.
         if self.is_factory() {
-            self.board.write().code = false;
-            self.toast(
-                "Ask the dev about it under the review: it has the whole change in mind.",
-                6000,
-            );
+            self.write_to_dev(&quote);
             return;
         }
         // The prompt has to be on screen to be typed into.

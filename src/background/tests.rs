@@ -68,6 +68,8 @@ async fn every_kind_of_message_survives_the_socket() {
             status: "exit status: 1".into(),
         },
         ToServer::Quit,
+        ToServer::Web,
+        ToServer::Factory,
     ];
     for message in &messages {
         write_message(&mut a, message).await.unwrap();
@@ -181,6 +183,48 @@ async fn another_protocol_is_refused_and_quit_needs_no_hello() {
     let mut killer = UnixStream::connect(socket_path(&dir, 3)).await.unwrap();
     write_message(&mut killer, &ToServer::Quit).await.unwrap();
     assert!(matches!(next(&mut host).await, HostEvent::Quit));
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_session_is_asked_for_its_page_or_to_start_the_factory_without_a_hello() {
+    let dir = temp_dir();
+    let mut host = Host::bind_in(&dir, 6).unwrap();
+
+    let mut asker = UnixStream::connect(socket_path(&dir, 6)).await.unwrap();
+    write_message(&mut asker, &ToServer::Web).await.unwrap();
+    let HostEvent::Web(reply) = next(&mut host).await else {
+        panic!("expected to be asked for the page");
+    };
+    reply.send(Ok("http://127.0.0.1:1/?t=x".into())).unwrap();
+    assert_eq!(
+        receive(&mut asker).await,
+        Some(ToClient::Web("http://127.0.0.1:1/?t=x".into()))
+    );
+
+    // The factory it starts is its own to start: what comes back is which it is.
+    let mut asker = UnixStream::connect(socket_path(&dir, 6)).await.unwrap();
+    write_message(&mut asker, &ToServer::Factory).await.unwrap();
+    let HostEvent::Factory(reply) = next(&mut host).await else {
+        panic!("expected to be asked to start the factory");
+    };
+    reply.send(Ok(42)).unwrap();
+    assert_eq!(receive(&mut asker).await, Some(ToClient::Started(42)));
+
+    // And why not, when it couldn't.
+    let mut asker = UnixStream::connect(socket_path(&dir, 6)).await.unwrap();
+    write_message(&mut asker, &ToServer::Factory).await.unwrap();
+    let HostEvent::Factory(reply) = next(&mut host).await else {
+        panic!("expected to be asked to start the factory");
+    };
+    reply
+        .send(Err("Couldn't start the factory.".into()))
+        .unwrap();
+    assert_eq!(
+        receive(&mut asker).await,
+        Some(ToClient::Refused("Couldn't start the factory.".into()))
+    );
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

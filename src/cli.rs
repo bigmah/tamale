@@ -15,8 +15,9 @@ pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--c
        tamale factory
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
-       tamale web <id> | web new | web factory
-       tamale tickets add < tickets.json
+       tamale web <id> | web new | web factory [<id>]
+       tamale tickets add < tickets.json | tickets list [<status>] | tickets show <id>
+       tamale tickets edit <id> < fields.json | tickets rm <id>
        tamale --local [<address>]
        tamale update
 
@@ -33,10 +34,15 @@ kill <id>         End a session running in the background.
 web <id>          Serve a background session's web page and print its address.
 web new           Start a session in the background here and print its page's address.
 web factory       Print the factory's page's address, starting the factory if it isn't
-                  running.
+                  running: on session <id>'s backend, given one.
 tickets add       Write tickets onto this machine's factory board: a JSON array of them on
                   stdin (title, details, acceptance, ship_plan, repos, project, effort), or
                   {\"tickets\": [...], \"status\": \"ready\"}.
+tickets list      List the board's tickets, or those in <status> (trash lists the trash).
+tickets show <id> Print one ticket in full, with its review once it's up.
+tickets edit <id> Change a ticket: a JSON object on stdin with the fields to replace, and
+                  \"status\" (backlog, ready or done) to move it.
+tickets rm <id>   Move a ticket to the board's trash, where it stays 30 days.
 update            Install the latest release of tamale, if this one is older.
 
 -b, --backend      api (ANTHROPIC_API_KEY), claude-code (your Claude Code sign-in),
@@ -80,12 +86,13 @@ pub enum Web {
     Session(u32),
     /// A new one, started in the background here.
     New,
-    /// The machine's factory, started if it isn't running.
-    Factory,
+    /// The machine's factory, started if it isn't running: by this session, given one,
+    /// so that it runs on that session's backend.
+    Factory(Option<u32>),
 }
 
 /// A subcommand, which works on sessions running in the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// `ls`, as JSON with `--json` (for the desktop app).
     List {
@@ -93,12 +100,27 @@ pub enum Command {
     },
     Attach(Option<u32>),
     Kill(u32),
-    /// `web <id>`, `web new` or `web factory`: the address of a session's web page.
+    /// `web <id>`, `web new` or `web factory [<id>]`: the address of a session's web page.
     Web(Web),
     /// Install the latest release (see `update`).
     Update,
-    /// `tickets add`: write the tickets on stdin onto this machine's board (see `tickets`).
-    AddTickets,
+    /// `tickets …`: this machine's factory board, for a script (see `tickets`).
+    Tickets(Tickets),
+}
+
+/// What `tamale tickets` does to this machine's board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tickets {
+    /// Write the tickets on stdin.
+    Add,
+    /// List the tickets, or those in a status.
+    List(Option<String>),
+    /// Print one in full.
+    Show(String),
+    /// Change one, by the fields on stdin.
+    Edit(String),
+    /// Move one to the trash.
+    Remove(String),
 }
 
 #[derive(Default, Debug)]
@@ -169,17 +191,33 @@ impl Cli {
                     .context("web needs a session id (`tamale ls` lists them), new or factory")?;
                 let web = match target.as_str() {
                     "new" => Web::New,
-                    "factory" => Web::Factory,
+                    "factory" => {
+                        let from = args.next_if(|arg| arg.parse::<u32>().is_ok());
+                        Web::Factory(from.and_then(|id| id.parse().ok()))
+                    }
                     id => Web::Session(session_id(id)?),
                 };
                 cli.command = Some(Command::Web(web));
             }
             Some("tickets" | "ticket") => {
                 args.next();
-                match args.next().as_deref() {
-                    Some("add" | "new") => cli.command = Some(Command::AddTickets),
-                    _ => bail!("tickets needs add: `tamale tickets add < tickets.json`"),
-                }
+                let what = args.next();
+                let mut id = || {
+                    let what = what.as_deref().unwrap_or_default();
+                    args.next()
+                        .with_context(|| format!("tickets {what} needs a ticket's id, like T-3"))
+                };
+                let tickets = match what.as_deref() {
+                    Some("add" | "new") => Tickets::Add,
+                    Some("list" | "ls") => Tickets::List(args.next_if(|arg| !arg.starts_with('-'))),
+                    Some("show" | "read") => Tickets::Show(id()?),
+                    Some("edit") => Tickets::Edit(id()?),
+                    Some("rm" | "remove" | "delete") => Tickets::Remove(id()?),
+                    _ => bail!(
+                        "tickets needs add, list, show, edit or rm: `tamale tickets add < tickets.json`"
+                    ),
+                };
+                cli.command = Some(Command::Tickets(tickets));
             }
             Some("update" | "upgrade") => {
                 args.next();

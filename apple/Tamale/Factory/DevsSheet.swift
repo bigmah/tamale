@@ -89,9 +89,9 @@ struct DevsSheet: View {
                     Text(factory.host.isEmpty ? "Start one on this machine" : "Start one on \(factory.host)")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Or start one yourself: `tamale dev` in the repository, or `/dev` in a session there. One on another machine shows up here when both machines have your hub key.")
+                        Text("Or start one yourself: `tamale dev` in the repository, or `/dev` in a session there. The board is its machine's: a dev on another machine is for the factory there.")
                         if let problem = factory.problem {
-                            Text("Other machines' devs can't be listed: \(problem)").foregroundStyle(Theme.warning)
+                            Text("The devs on other machines can't be reached: \(problem)").foregroundStyle(Theme.warning)
                         }
                     }
                 }

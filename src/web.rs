@@ -669,6 +669,19 @@ impl Server {
         client.welcomed = true;
     }
 
+    /// Tells every tab the session went to another of this machine's (server `id`), which
+    /// only a terminal can follow by itself: `/factory`, `/dev` or `/chef` was typed in a
+    /// page. A page that can show that session goes to it (the desktop app does); any
+    /// other says where it is.
+    pub fn go_to(&self, id: u32) {
+        let message = json!({ "t": "goto", "id": id }).to_string();
+        for client in self.shared.clients.lock().unwrap().values() {
+            if client.welcomed {
+                let _ = client.tx.send(Out::Text(message.clone()));
+            }
+        }
+    }
+
     /// What answers a tab later, after the event that asked has been handled.
     pub fn replier(&self) -> Replier {
         Replier(self.shared.clone())
@@ -802,12 +815,24 @@ async fn socket(
     if !shared.authorized(&uri, &headers) || origin.is_none() || origin != own_origin.as_deref() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let tail = tail_asked(&uri);
     upgrade
         .max_message_size(4 << 20)
-        .on_upgrade(move |ws| client(ws, shared))
+        .on_upgrade(move |ws| client(ws, shared, tail))
 }
 
-async fn client(ws: WebSocket, shared: Arc<Shared>) {
+/// How much of the conversation's end a page asked to start with (`tail=<entries>` beside
+/// its token), the rest to be asked for as it's scrolled back to. None is all of it.
+fn tail_asked(uri: &Uri) -> Option<usize> {
+    uri.query()?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("tail="))?
+        .parse()
+        .ok()
+        .filter(|tail| *tail > 0)
+}
+
+async fn client(ws: WebSocket, shared: Arc<Shared>, tail: Option<usize>) {
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -832,7 +857,7 @@ async fn client(ws: WebSocket, shared: Arc<Shared>) {
         }
         let _ = sink.close().await;
     });
-    let id = shared.add_client(tx, false, None);
+    let id = shared.add_client(tx, false, tail);
     // Browsers answer pings, so a tab silent this long is gone, and stops being sent updates.
     let silent_for = std::time::Duration::from_secs(75);
     while let Ok(Some(Ok(message))) = tokio::time::timeout(silent_for, stream.next()).await {

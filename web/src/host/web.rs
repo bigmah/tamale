@@ -258,6 +258,12 @@ pub fn has_focus() -> bool {
     document().has_focus().unwrap_or(true)
 }
 
+/// Puts another of the machine's sessions (server `id`) in place of the one here. A page
+/// in a browser is one session's, so there's nowhere to put it: `false`.
+pub fn go_to_session(_id: u32) -> bool {
+    false
+}
+
 pub fn page_hidden() -> bool {
     document().hidden()
 }
@@ -383,6 +389,41 @@ pub fn focus_code() {
         let _ = code.focus();
         POINTER_IN_CODE.set(true);
     }
+}
+
+/// What a session's page left for the next time that session is shown. A page in a
+/// browser is one session's, and starts afresh whenever it loads: nothing is kept.
+pub fn kept<T: 'static>(_key: &str) -> Option<Rc<T>> {
+    None
+}
+
+pub fn keep<T: 'static>(_key: &str, _value: Rc<T>) {}
+
+/// Keeps what's showing in the scroller `id` where it is while what's above it grows:
+/// called just before the app puts more there.
+pub fn keep_place(id: &str) {
+    let Some(e) = by_id(id) else { return };
+    // How far it is from the end, which what goes in above doesn't change.
+    let gap = e.scroll_height() - e.scroll_top();
+    let id = id.to_string();
+    wasm_bindgen_futures::spawn_local(async move {
+        // The app's changes are in the document by the next frame. Once more for what's
+        // still settling then, and only if it is: by then the scrolling may be the user's.
+        let mut height = None;
+        for _ in 0..2 {
+            next_frame().await;
+            let Some(e) = by_id(&id) else { return };
+            if height != Some(e.scroll_height()) {
+                e.set_scroll_top(e.scroll_height() - gap);
+                height = Some(e.scroll_height());
+            }
+        }
+    });
+}
+
+/// Whether the scroller `id` is within `within` of its start.
+pub fn near_top(id: &str, within: f64) -> bool {
+    by_id(id).is_some_and(|e| f64::from(e.scroll_top()) < within)
 }
 
 pub fn near_bottom(id: &str, within: f64) -> bool {

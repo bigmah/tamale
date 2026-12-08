@@ -8,7 +8,7 @@
   const PROMPT = "input";
   const CODE = "review";
   // The boxes the app measures, and the scrollers it keeps at their end.
-  const BOXES = ["main", "scroller", "kitchen", "art-list", "art-box"];
+  const BOXES = ["main", "scroller", "kitchen", "art-list", "art-box", "rv-body", "rv-review"];
   const SCROLLERS = ["scroller"];
   let pointerInCode = false;
 
@@ -46,9 +46,13 @@
       }
     }
     const gaps = {};
+    const tops = {};
     for (const id of SCROLLERS) {
       const e = document.getElementById(id);
-      if (e) gaps[id] = e.scrollHeight - e.scrollTop - e.clientHeight;
+      if (e) {
+        gaps[id] = e.scrollHeight - e.scrollTop - e.clientHeight;
+        tops[id] = e.scrollTop;
+      }
     }
     const prompt = document.getElementById(PROMPT);
     return {
@@ -58,6 +62,7 @@
       height: window.innerHeight,
       boxes,
       gaps,
+      tops,
       selection: prompt ? [prompt.selectionStart ?? 0, prompt.selectionEnd ?? 0] : [0, 0],
     };
   };
@@ -115,10 +120,33 @@
     },
     true,
   );
+  // Where each scroller is as of its last scroll: the piece of the conversation at the top
+  // of what's showing and where that was, and how far the scroller was from its end.
+  // `keepPlace` puts it back there once what's above has grown.
+  const places = {};
+  const mark = (id) => {
+    const e = document.getElementById(id);
+    if (!e) return;
+    const box = e.getBoundingClientRect();
+    let anchor = document.elementFromPoint(box.left + box.width / 2, box.top + 8);
+    while (anchor && anchor.parentElement && anchor.parentElement.id !== "thread") {
+      anchor = anchor.parentElement;
+    }
+    if (anchor?.parentElement?.id !== "thread") anchor = null;
+    places[id] = {
+      anchor,
+      top: anchor ? anchor.getBoundingClientRect().top : 0,
+      gap: e.scrollHeight - e.scrollTop,
+      height: e.scrollHeight,
+    };
+  };
   document.addEventListener(
     "scroll",
     (ev) => {
-      if (ev.target instanceof Element && SCROLLERS.includes(ev.target.id)) refresh();
+      if (ev.target instanceof Element && SCROLLERS.includes(ev.target.id)) {
+        mark(ev.target.id);
+        refresh();
+      }
     },
     true,
   );
@@ -184,6 +212,37 @@
         // A scroller already at its end doesn't scroll, so nothing else would say where it is.
         refresh();
       }),
+    // Keeps what's showing in a scroller where it is while what's above it grows. The app
+    // asks just before it puts more there, but its changes and its asking come separately:
+    // whichever is here first, the place is the one marked at the last scroll, which
+    // growing doesn't change.
+    keepPlace: (id) => {
+      const e = document.getElementById(id);
+      if (!e) return;
+      if (!places[id]) mark(id);
+      const settle = () => {
+        const was = places[id];
+        if (!was) return true;
+        let moved = 0;
+        if (was.anchor && was.anchor.isConnected) {
+          moved = was.anchor.getBoundingClientRect().top - was.top;
+        } else if (e.scrollHeight !== was.height) {
+          // What was at the top was redrawn: by how far it was from the end instead.
+          moved = e.scrollHeight - was.gap - e.scrollTop;
+        }
+        if (Math.abs(moved) < 1) return false;
+        e.scrollTop += moved;
+        mark(id);
+        refresh();
+        return true;
+      };
+      if (settle()) return;
+      const watch = new MutationObserver(() => {
+        if (settle()) watch.disconnect();
+      });
+      watch.observe(e, { childList: true, subtree: true });
+      setTimeout(() => watch.disconnect(), 1500);
+    },
     scrollIntoView: (id, start) =>
       whenThere(byId(id), (e) =>
         e.scrollIntoView(start ? { block: "start", behavior: "smooth" } : { block: "nearest" }),

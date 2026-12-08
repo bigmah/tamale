@@ -46,6 +46,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     crate::factory::DEVS,
     crate::factory::ASK_DEV,
     crate::factory::READ_DEV,
+    // Any session's look at this machine's board (see `crate::tickets`).
+    crate::tickets::READ,
     // A dev's notes on where its ticket stands, which change nothing themselves: what
     // ships a ticket are the commands that follow a go (see `crate::dev`).
     crate::dev::SUBMIT,
@@ -154,7 +156,7 @@ impl Rule {
             && tool != "bash"
             && tool != MCP
             && tool != crate::worker::TOOL
-            && tool != crate::tickets::TOOL
+            && !crate::tickets::is_tool(tool)
             && !crate::chef::is_tool(tool)
             && !crate::factory::is_tool(tool)
         {
@@ -303,7 +305,7 @@ impl Policy {
             Mode::Auto | Mode::ReadOnly => false,
             Mode::AcceptEdits => acts,
             // Writing tickets changes the factory's board, as an edit changes a file.
-            Mode::Ask => acts || EDIT_TOOLS.contains(&tool) || tool == crate::tickets::TOOL,
+            Mode::Ask => acts || EDIT_TOOLS.contains(&tool) || crate::tickets::is_tool(tool),
         } && !READ_ONLY_TOOLS.contains(&tool);
         if needs_approval {
             Decision::Ask {

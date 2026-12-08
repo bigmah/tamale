@@ -12,6 +12,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "Add a directory to the agent's scope; omit the path to browse for one, or /add-dir list",
     ),
     (
+        "/rm-dir <path>",
+        "Take a directory /add-dir added back out of the agent's scope, by its path or its folder's name; alone, lists them",
+    ),
+    (
         "/model <id>",
         "Switch directly to a model, e.g. /model claude-opus-5-5",
     ),

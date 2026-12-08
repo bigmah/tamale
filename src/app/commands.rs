@@ -8,6 +8,14 @@ use super::{
 use crate::session::Entry;
 use crate::{agent, permissions, session};
 
+/// What follows a command as one path, so spaces work with or without enclosing quotes.
+fn unquoted(arg: &str) -> &str {
+    arg.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| arg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(arg)
+}
+
 impl App {
     /// With no argument, browse for a directory (`/add-dir list` shows the current scope).
     /// A running turn keeps its snapshot.
@@ -15,15 +23,35 @@ impl App {
         match arg {
             "" => self.open_dir_browser(),
             "list" => self.show_scope(),
-            _ => {
-                // The remainder is one path, so spaces work with or without enclosing quotes.
-                let path = arg
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .or_else(|| arg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                    .unwrap_or(arg);
-                self.add_dir_path(std::path::Path::new(path));
+            _ => self.add_dir_path(std::path::Path::new(unquoted(arg))),
+        }
+    }
+
+    /// `/rm-dir <path>`: takes a directory `/add-dir` added back out of the scope. With no
+    /// path it lists them, to pick one from. A running turn keeps its snapshot.
+    pub(super) fn rm_dir(&mut self, arg: &str) {
+        if matches!(arg, "" | "list") {
+            return self.show_scope();
+        }
+        match self
+            .workspace
+            .remove_dir(std::path::Path::new(unquoted(arg)))
+        {
+            Ok(dir) => {
+                let note = if self.is_running() {
+                    " (takes effect on your next message)"
+                } else {
+                    ""
+                };
+                self.entries.push(Entry::Info(format!(
+                    "Removed directory from scope: {}{note}.",
+                    dir.display()
+                )));
+                self.save_session();
             }
+            Err(error) => self.entries.push(Entry::Error(format!(
+                "Couldn't remove directory: {error:#}. /rm-dir lists the ones added."
+            ))),
         }
     }
 
@@ -33,7 +61,7 @@ impl App {
         if self.workspace.additional_dirs.is_empty() {
             scope.push_str("\nNo additional directories. Add one with /add-dir [path].");
         } else {
-            scope.push_str("\nAdditional directories:");
+            scope.push_str("\nAdditional directories (/rm-dir <path> removes one):");
             for dir in &self.workspace.additional_dirs {
                 scope.push_str(&format!("\n  {}", dir.display()));
             }
@@ -517,6 +545,10 @@ impl App {
             "/nogo" => self.verdict_command(false, cmd["/nogo".len()..].trim()),
             "/resume" | "/continue" => self.resume_command(cmd.split_whitespace().nth(1)),
             "/add-dir" => self.add_dir(cmd["/add-dir".len()..].trim()),
+            "/rm-dir" | "/remove-dir" => {
+                let name = cmd.split_whitespace().next().unwrap_or_default();
+                self.rm_dir(cmd[name.len()..].trim())
+            }
             "/goal" => self.goal_command(cmd["/goal".len()..].trim()),
             "/help" => self.help_scroll = Some(0),
             "/thinking" => self.set_thinking(cmd.split_whitespace().nth(1)),

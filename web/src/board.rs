@@ -16,6 +16,13 @@ use crate::wire::{Dev, Factory, FactoryDev, Ticket};
 /// How long the factory gets to answer the board. Starting a dev waits for it to come up.
 const OP_TIMEOUT: u64 = 30_000;
 
+/// How long the factory gets to draft a ticket from a note: it may read the repository
+/// first (tamale's `factory::draft::TIMEOUT`, and a little for the way there and back).
+const DRAFT_TIMEOUT: u64 = 160_000;
+
+/// The box under a ticket's review, where what's said goes to its dev.
+pub const SAY: &str = "rv-say";
+
 /// How long tamale gets to list a directory for the repository picker.
 const DIRS_TIMEOUT: u64 = 15_000;
 
@@ -24,8 +31,10 @@ const DIRS_TIMEOUT: u64 = 15_000;
 pub struct BoardUi {
     /// The ticket open for a look or a verdict, by id.
     pub open: Option<String>,
-    /// Whether that ticket's code is showing, where there's room for one thing at a time.
-    pub code: bool,
+    /// What of that ticket is on screen, where it has a change to read.
+    pub show: Show,
+    /// What's being written to that ticket's dev, under its review.
+    pub say: String,
     /// The ticket being written or changed.
     pub draft: Option<Draft>,
     /// Whether the devs are open.
@@ -40,6 +49,42 @@ pub struct BoardUi {
     pub repos: Option<RepoPicker>,
     /// Whether the trash is open.
     pub trash: bool,
+}
+
+/// What of an open ticket is on screen when it has a change to read: the dev's review, the
+/// change, or both side by side, as a session has its chat, its code, or both.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Show {
+    Review,
+    #[default]
+    Both,
+    Change,
+}
+
+impl Show {
+    pub fn name(self) -> &'static str {
+        match self {
+            Show::Review => "review",
+            Show::Both => "both",
+            Show::Change => "change",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Show> {
+        [Show::Review, Show::Both, Show::Change]
+            .into_iter()
+            .find(|show| show.name() == name)
+    }
+
+    /// What's on screen for this choice: only the review when there's no change to read,
+    /// and one thing at a time where there's no room for both.
+    pub fn shown(self, code: bool, tight: bool) -> Show {
+        match self {
+            _ if !code => Show::Review,
+            Show::Both if tight => Show::Review,
+            show => show,
+        }
+    }
 }
 
 /// Browsing for a repository to put in a ticket: the directories on the machine tamale
@@ -61,6 +106,8 @@ pub struct RepoPicker {
     pub loading: bool,
     /// Counts what's been asked, so the answer for a directory already left is dropped.
     pub asked: u64,
+    /// Whether it's for the session's scope (`/add-dir`) rather than a ticket's form.
+    pub scope: bool,
 }
 
 /// One subdirectory in the picker.
@@ -140,6 +187,11 @@ pub struct Draft {
     pub ship_plan: String,
     /// Where a new ticket goes: the backlog, or picked up.
     pub status: String,
+    /// A sentence or two on what's wanted, for the factory to fill the form in from.
+    pub blurb: String,
+    /// Whether the factory is drafting it now, and which asking that is: a form that was
+    /// closed and opened again isn't filled in by an answer to the last one.
+    pub drafting: Option<u64>,
 }
 
 impl Draft {
@@ -154,7 +206,39 @@ impl Draft {
             acceptance: ticket.acceptance.clone(),
             ship_plan: ticket.ship_plan.clone(),
             status: ticket.status.clone(),
+            ..Draft::default()
         }
+    }
+
+    /// What the factory is asked to draft from (its `draft`): the note, and what the form
+    /// already says, which it keeps.
+    fn draft_request(&self) -> Value {
+        let mut request = self.request();
+        request["op"] = json!("draft");
+        request["blurb"] = json!(self.blurb.trim());
+        request
+    }
+
+    /// Takes the factory's draft into the form: every field it filled in. The note stays,
+    /// to draft again from.
+    fn fill(&mut self, draft: &Value) {
+        let text = |key: &str| draft[key].as_str().unwrap_or("").trim().to_string();
+        let mut set = |slot: &mut String, value: String| {
+            if !value.is_empty() {
+                *slot = value;
+            }
+        };
+        set(&mut self.title, text("title"));
+        set(&mut self.project, text("project"));
+        set(&mut self.effort, text("effort"));
+        set(&mut self.description, text("description"));
+        set(&mut self.acceptance, text("acceptance"));
+        set(&mut self.ship_plan, text("ship_plan"));
+        let repos: Vec<&str> = draft["repos"]
+            .as_array()
+            .map(|repos| repos.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        set(&mut self.repos, repos.join("\n"));
     }
 
     /// The repositories it's for, as a list.
@@ -274,14 +358,9 @@ impl App {
         self.is_factory.set(true);
         host::body_class("factory", true);
         host::theme_color("#141a24");
-        // The board is what a factory is for: beside the chat where there's room, and
-        // alone where there isn't.
-        let view = if self.media.peek().tight {
-            View::Code
-        } else {
-            View::Split
-        };
-        self.set_view(view, false);
+        // The board is what a factory is for, so it's what its page opens on: the chat is
+        // a switch away, beside it or in its place.
+        self.set_view(View::Code, false);
     }
 
     pub(crate) fn apply_factory(mut self, factory: Factory) {
@@ -379,7 +458,13 @@ impl App {
         {
             let mut board = self.board.write();
             board.open = Some(id.to_string());
-            board.code = false;
+            // As it was last read: the review, the change, or both.
+            board.show = host::store_get("reviewShow")
+                .and_then(|v| v.as_str().and_then(Show::parse))
+                .unwrap_or_default();
+            if was.as_deref() != Some(id) {
+                board.say.clear();
+            }
         }
         if was.is_none() {
             self.push_layer(Layer::Ticket);
@@ -397,6 +482,66 @@ impl App {
         self.close_full();
         self.board.write().open = None;
         self.drop_layer(Layer::Ticket);
+    }
+
+    /// Shows the open ticket's review, its change, or both, and keeps the choice.
+    pub fn show_of_ticket(mut self, show: Show) {
+        self.board.write().show = show;
+        host::store_set("reviewShow", &json!(show.name()));
+    }
+
+    /// Whether the open ticket's review is on screen, and so the box under it.
+    fn ticket_review_shown(&self) -> bool {
+        let code = self
+            .board
+            .peek()
+            .open
+            .as_ref()
+            .and_then(|id| self.ticket(id))
+            .and_then(|ticket| ticket.review)
+            .is_some_and(|review| review.code);
+        let tight = self.media.peek().tight;
+        self.board.peek().show.shown(code, tight) != Show::Change
+    }
+
+    /// Says `text` to the open ticket's dev, in its conversation (the factory's `tell`): a
+    /// comment on a review is for whoever wrote it, not for the factory's own chat.
+    pub fn tell_dev(self, text: &str) {
+        let text = text.trim();
+        let Some(id) = self.board.peek().open.clone() else {
+            return;
+        };
+        if !text.is_empty() {
+            self.board_op(json!({ "op": "tell", "ticket": id, "text": text }), true);
+        }
+    }
+
+    /// Sends what's written under the review to the ticket's dev.
+    pub fn send_to_dev(mut self) {
+        let text = std::mem::take(&mut self.board.write().say);
+        self.tell_dev(&text);
+    }
+
+    /// Puts `text` in the box under the open ticket's review, to finish and send to its
+    /// dev: a quote from its change, or the start of a request. The review comes on screen
+    /// if only the change was.
+    pub fn write_to_dev(mut self, text: &str) {
+        {
+            let mut board = self.board.write();
+            if !board.say.is_empty() && !board.say.ends_with('\n') {
+                board.say.push_str("\n\n");
+            }
+            board.say.push_str(text);
+        }
+        if !self.ticket_review_shown() {
+            let tight = self.media.peek().tight;
+            self.show_of_ticket(if tight { Show::Review } else { Show::Both });
+        }
+        spawn_session(async move {
+            host::next_frame().await;
+            host::focus(SAY);
+            host::set_caret(SAY, None);
+        });
     }
 
     /// What the code view is asked of: the ticket open for review, in a factory. Nothing
@@ -432,13 +577,20 @@ impl App {
             },
         };
         let was = self.board.peek().draft.is_some();
+        // A new ticket starts at the note, for the factory to draft from; one that's
+        // written, at its title.
+        let start = if draft.id.is_empty() {
+            "tk-blurb"
+        } else {
+            "tk-title"
+        };
         self.board.write().draft = Some(draft);
         if !was {
             self.push_layer(Layer::TicketEditor);
         }
         spawn_session(async move {
             host::next_frame().await;
-            host::focus("tk-title");
+            host::focus(start);
         });
     }
 
@@ -454,11 +606,67 @@ impl App {
         self.drop_layer(Layer::TicketEditor);
     }
 
+    /// Has the factory fill the form in from the note at its top (its `draft`): the fields
+    /// come back to the form, to change and save. Nothing is on the board until it's saved.
+    pub fn draft_ticket(mut self) {
+        let Some(draft) = self.board.peek().draft.clone() else {
+            return;
+        };
+        if draft.drafting.is_some() {
+            return;
+        }
+        if draft.blurb.trim().is_empty() {
+            host::focus("tk-blurb");
+            return;
+        }
+        let asking = host::now_ms() as u64;
+        if let Some(draft) = self.board.write().draft.as_mut() {
+            draft.drafting = Some(asking);
+        }
+        spawn_session(async move {
+            let reply = self
+                .request_reply("factory_op", draft.draft_request(), DRAFT_TIMEOUT)
+                .await;
+            // The form it was for may have been closed, or closed and opened again.
+            let ours = |draft: &Draft| draft.drafting == Some(asking);
+            if !self.board.peek().draft.as_ref().is_some_and(ours) {
+                return;
+            }
+            let problem = match reply {
+                Ok(m) if m["ok"].as_bool() == Some(true) && m["draft"].is_object() => {
+                    if let Some(form) = self.board.write().draft.as_mut() {
+                        form.fill(&m["draft"]);
+                        form.drafting = None;
+                    }
+                    self.toast(
+                        "Drafted: check it over, change what you like, then add it.",
+                        5000,
+                    );
+                    host::focus("tk-title");
+                    return;
+                }
+                Ok(m) => m["error"]
+                    .as_str()
+                    .unwrap_or("The factory couldn't draft that.")
+                    .to_string(),
+                Err(e) => e,
+            };
+            if let Some(form) = self.board.write().draft.as_mut() {
+                form.drafting = None;
+            }
+            self.toast(problem, 8000);
+        });
+    }
+
     /// Saves the form, and closes it.
     pub fn save_ticket(mut self) {
         let Some(draft) = self.board.peek().draft.clone() else {
             return;
         };
+        // What's being drafted would be saved half written.
+        if draft.drafting.is_some() {
+            return;
+        }
         if draft.title.trim().is_empty() {
             self.toast("A ticket needs a title.", 4000);
             host::focus("tk-title");
@@ -493,14 +701,37 @@ impl App {
         self.browse_repos(last, true);
     }
 
-    pub fn close_repo_picker(mut self) {
-        if self.board.peek().repos.is_none() {
+    /// Opens the picker for a directory to add to the agent's scope (`/add-dir` alone): it
+    /// starts beside the session's own.
+    pub fn open_scope_picker(mut self) {
+        if self.board.peek().repos.is_some() {
             return;
         }
+        let cwd = self
+            .status
+            .peek()
+            .as_ref()
+            .map(|s| s.cwd.clone())
+            .unwrap_or_default();
+        self.board.write().repos = Some(RepoPicker {
+            loading: true,
+            scope: true,
+            ..RepoPicker::default()
+        });
+        self.push_layer(Layer::RepoPicker);
+        self.browse_repos(cwd, true);
+    }
+
+    pub fn close_repo_picker(mut self) {
+        let Some(scope) = self.board.peek().repos.as_ref().map(|p| p.scope) else {
+            return;
+        };
         self.board.write().repos = None;
         self.drop_layer(Layer::RepoPicker);
-        // Back in the form, where the picker was opened from.
-        if !self.media.peek().touch {
+        // Back where the picker was opened from: the prompt, or the form.
+        if scope {
+            self.focus_prompt();
+        } else if !self.media.peek().touch {
             host::focus("tk-repos");
         }
     }
@@ -577,6 +808,15 @@ impl App {
             return;
         };
         if picker.path.is_empty() || picker.error.is_some() {
+            return;
+        }
+        if picker.scope {
+            // The session adds it, and says so.
+            self.close_repo_picker();
+            let added = json!({ "t": "send", "text": format!("/add-dir {}", picker.path) });
+            if self.send(added, false) {
+                self.scroll_to_bottom(true);
+            }
             return;
         }
         if let Some(draft) = self.board.write().draft.as_mut() {
@@ -702,6 +942,27 @@ mod tests {
     }
 
     #[test]
+    fn an_open_ticket_shows_its_review_its_change_or_both_where_there_is_room() {
+        // The choice is kept by name, and is both until one is made.
+        for show in [Show::Review, Show::Both, Show::Change] {
+            assert_eq!(Show::parse(show.name()), Some(show));
+        }
+        assert_eq!(Show::parse("code"), None);
+        assert_eq!(Show::default(), Show::Both);
+        // With a change to read and room for it, what was chosen is what's shown.
+        for show in [Show::Review, Show::Both, Show::Change] {
+            assert_eq!(show.shown(true, false), show);
+            // Without one, there's only the review.
+            assert_eq!(show.shown(false, false), Show::Review);
+            assert_eq!(show.shown(false, true), Show::Review);
+        }
+        // Where two don't fit side by side it's one at a time.
+        assert_eq!(Show::Both.shown(true, true), Show::Review);
+        assert_eq!(Show::Change.shown(true, true), Show::Change);
+        assert_eq!(Show::Review.shown(true, true), Show::Review);
+    }
+
+    #[test]
     fn a_column_puts_what_needs_a_look_first_and_the_backlog_in_the_order_written() {
         let factory = Factory {
             tickets: vec![
@@ -810,6 +1071,45 @@ mod tests {
         assert_eq!(request["ticket"], "T-3");
         // Where it is on the board isn't the form's to say once it's there.
         assert!(request.get("status").is_none());
+    }
+
+    #[test]
+    fn a_note_is_drafted_into_the_form_which_keeps_what_the_draft_leaves_out() {
+        let mut form = Draft {
+            blurb: " rate limit the export ".into(),
+            project: "api".into(),
+            ship_plan: "Merge into main and push.".into(),
+            status: "backlog".into(),
+            ..Draft::default()
+        };
+        // The factory is told the note and what's written already.
+        let request = form.draft_request();
+        assert_eq!(request["op"], "draft");
+        assert_eq!(request["blurb"], "rate limit the export");
+        assert_eq!(request["project"], "api");
+        assert_eq!(request["ship_plan"], "Merge into main and push.");
+
+        form.fill(&json!({
+            "title": "Rate limits on export",
+            "project": "",
+            "repos": ["~/dev/api", "~/dev/web"],
+            "effort": "M",
+            "description": "Guard /api/export.",
+            "acceptance": "- A 429 past the limit",
+            "ship_plan": "",
+        }));
+        assert_eq!(form.title, "Rate limits on export");
+        assert_eq!(form.repo_list(), ["~/dev/api", "~/dev/web"]);
+        assert_eq!(form.effort, "M");
+        assert_eq!(form.description, "Guard /api/export.");
+        assert_eq!(form.acceptance, "- A 429 past the limit");
+        // What it left empty stays as the user had it, and so do the note and where it goes.
+        assert_eq!(form.project, "api");
+        assert_eq!(form.ship_plan, "Merge into main and push.");
+        assert_eq!(form.blurb, " rate limit the export ");
+        assert_eq!(form.status, "backlog");
+        // What's saved is the ticket, not the note.
+        assert!(form.request().get("blurb").is_none());
     }
 
     #[test]

@@ -100,9 +100,10 @@ open it:
   ship plan?") before it ships; **No go…** takes your feedback first, which a fresh worker gets.
 
 **+ Ticket** writes a new one (title, project, effort, where it goes, repositories,
-description, acceptance and ship plan). **Devs** lists them by machine, the factory's own first:
-take on a dev that's running but not on the board, start one in a repository on the factory's
-machine, start a stopped one again, or remove one (its session keeps running). The **trash**
+description, acceptance and ship plan). **Devs** lists the board's, the factory's own machine
+first: take on a dev that's running on the factory's machine but not on the board, start one
+in a repository there, start a stopped one again, or remove one (its session keeps running).
+A dev on another of your machines is for the factory there. The **trash**
 puts a ticket back where it was, or deletes it for good. When the factory can't do something
 it says why.
 

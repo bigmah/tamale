@@ -429,16 +429,25 @@ fn mcp_tools_ask_unless_a_rule_or_auto_says_otherwise() {
 #[test]
 fn writing_tickets_from_a_session_is_asked_about_like_an_edit() {
     let mut settings = crate::config::Settings::default().permissions;
-    let check = |settings: &PermissionSettings| {
-        Policy::new(settings, "/repo".into()).check("create_tickets", &json!({ "tickets": [] }))
-    };
-    settings.mode = Mode::Ask;
-    assert!(matches!(check(&settings), Decision::Ask { .. }));
-    for mode in [Mode::AcceptEdits, Mode::Auto] {
-        settings.mode = mode;
-        assert_eq!(check(&settings), Decision::Allow, "{mode:?}");
+    for tool in ["create_tickets", "edit_ticket"] {
+        let check = |settings: &PermissionSettings| {
+            Policy::new(settings, "/repo".into()).check(tool, &json!({ "tickets": [] }))
+        };
+        settings.mode = Mode::Ask;
+        assert!(matches!(check(&settings), Decision::Ask { .. }), "{tool}");
+        for mode in [Mode::AcceptEdits, Mode::Auto] {
+            settings.mode = mode;
+            assert_eq!(check(&settings), Decision::Allow, "{tool} {mode:?}");
+        }
+        settings.mode = Mode::ReadOnly;
+        assert_eq!(check(&settings), Decision::ReadOnly, "{tool}");
+        assert!(Rule::parse(tool).is_ok());
     }
-    settings.mode = Mode::ReadOnly;
-    assert_eq!(check(&settings), Decision::ReadOnly);
-    assert!(Rule::parse("create_tickets").is_ok());
+    // Reading the board changes nothing, so it's never asked about.
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::ReadOnly] {
+        settings.mode = mode;
+        let read = Policy::new(&settings, "/repo".into()).check("read_tickets", &json!({}));
+        assert_eq!(read, Decision::Allow, "{mode:?}");
+    }
+    assert!(Rule::parse("read_tickets").is_ok());
 }

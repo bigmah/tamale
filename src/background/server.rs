@@ -29,6 +29,12 @@ const WEB_TIMEOUT: Duration = Duration::from_secs(20);
 /// Where the event loop sends the page's address, or why it couldn't serve it.
 pub type WebReply = tokio::sync::oneshot::Sender<Result<String, String>>;
 
+/// How long a [`ToServer::Factory`] waits for the factory to be listening.
+const FACTORY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where the event loop sends the id of the factory it started, or why it couldn't.
+pub type FactoryReply = tokio::sync::oneshot::Sender<Result<u32, String>>;
+
 /// Sends this process's stderr, which panics and fatal errors go to, to the server's log.
 pub fn redirect_stderr() -> Result<()> {
     let dir = super::dir()?;
@@ -49,6 +55,8 @@ pub enum HostEvent {
     Changed,
     /// Someone asked for the web page's address ([`ToServer::Web`]).
     Web(WebReply),
+    /// Someone asked this session to start the factory ([`ToServer::Factory`]).
+    Factory(FactoryReply),
     Quit,
 }
 
@@ -64,6 +72,7 @@ enum Incoming {
     Message(u64, ToServer),
     Disconnected(u64),
     Web(WebReply),
+    Factory(FactoryReply),
     Quit,
 }
 
@@ -214,6 +223,7 @@ impl Host {
                 HostEvent::Changed
             }
             Incoming::Web(reply) => HostEvent::Web(reply),
+            Incoming::Factory(reply) => HostEvent::Factory(reply),
             Incoming::Quit => {
                 self.quit = true;
                 HostEvent::Quit
@@ -438,6 +448,21 @@ async fn connection(stream: UnixStream, id: u64, host: mpsc::UnboundedSender<Inc
                 Ok(Ok(Err(why))) => ToClient::Refused(why),
                 Ok(Err(_)) => ToClient::Refused("The session ended.".into()),
                 Err(_) => ToClient::Refused("The session didn't answer in time.".into()),
+            };
+            let _ = write_message(&mut writer, &message).await;
+            return;
+        }
+        Ok(Some(ToServer::Factory)) => {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            let answer = match host.send(Incoming::Factory(reply)) {
+                Ok(()) => tokio::time::timeout(FACTORY_TIMEOUT, answer).await,
+                Err(_) => return,
+            };
+            let message = match answer {
+                Ok(Ok(Ok(id))) => ToClient::Started(id),
+                Ok(Ok(Err(why))) => ToClient::Refused(why),
+                Ok(Err(_)) => ToClient::Refused("The session ended.".into()),
+                Err(_) => ToClient::Refused("The factory didn't start in time.".into()),
             };
             let _ = write_message(&mut writer, &message).await;
             return;

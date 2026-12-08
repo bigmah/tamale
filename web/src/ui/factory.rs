@@ -6,9 +6,12 @@
 use dioxus::prelude::*;
 use serde_json::json;
 
-use super::thread::Prose;
+use super::panels::{Seam, Which};
+use super::thread::{ForDev, Prose};
 use crate::app::{App, ago, spawn_session};
-use crate::board::{COLUMNS, Draft, by_machine, column, devs_dir, first_repo, visible_dirs};
+use crate::board::{
+    COLUMNS, Draft, SAY, Show, by_machine, column, devs_dir, first_repo, visible_dirs,
+};
 use crate::host;
 use crate::icons::{I, icon};
 use crate::wire::{Factory, FactoryDev, Ticket};
@@ -564,26 +567,46 @@ fn DevStrip(factory: Factory) -> Element {
 
 // ---------------------------------------------------------------- a ticket, open
 
-/// A ticket that a dev has, or has had: what it asked for, the dev's review with its
-/// artifact, what was asked about it, the change itself where it can be read, and, while
-/// it's up for one, the verdict.
+/// A ticket that a dev has, or has had, over the whole page: what it asked for, the dev's
+/// review with its artifact, what was said to the dev about it, the change itself where it
+/// can be read (in place of the review or beside it, as a session's code is with its
+/// chat), and, while it's up for one, the verdict.
 #[component]
 pub fn TicketDialog() -> Element {
     let mut app = use_context::<App>();
+    // What's said from in here (an artifact's buttons, its Revise) is for the ticket's dev.
+    use_context_provider(|| ForDev);
     let open = app.board.read().open.clone();
     let mut feedback = use_signal(String::new);
     let mut refusing = use_signal(|| false);
     let mut going = use_signal(|| false);
-    let mut question = use_signal(String::new);
     // Another ticket starts with nothing typed.
     let mut last = use_signal(|| None::<String>);
     if *last.peek() != open {
         last.set(open.clone());
         feedback.set(String::new());
-        question.set(String::new());
         refusing.set(false);
         going.set(false);
     }
+    // The review's share of the width, where the seam was left; and the box under it as
+    // tall as what's written there.
+    use_effect(move || {
+        let share = *app.review_share.read();
+        if app.board.read().open.is_some() {
+            host::set_style(
+                "rv-body",
+                "--rv-w",
+                share.map(|s| format!("{:.2}%", s * 100.0)).as_deref(),
+            );
+        }
+    });
+    use_effect(move || {
+        let board = app.board.read();
+        if board.open.is_some() && board.show != Show::Change {
+            let _ = &board.say;
+            host::autosize(SAY);
+        }
+    });
     let Some(id) = open else {
         return rsx! {};
     };
@@ -595,7 +618,11 @@ pub fn TicketDialog() -> Element {
     let review = ticket.review.clone();
     let in_review = ticket.status == "review";
     let code = review.as_ref().is_some_and(|r| r.code);
-    let show_code = app.board.read().code && code;
+    let tight = app.media.read().tight;
+    let show = app.board.read().show.shown(code, tight);
+    let say = app.board.read().say.clone();
+    // Its dev still has it in mind: after it ships, the dev starts from an empty page.
+    let with_dev = matches!(ticket.status.as_str(), "working" | "review" | "shipping");
     // Made the first time a change can be read.
     let link = code.then(|| app.review_link());
     let status = ticket.status.clone();
@@ -610,21 +637,9 @@ pub fn TicketDialog() -> Element {
             d.host.clone()
         }
     });
-    let ask = move || {
-        let text = question.peek().trim().to_string();
-        let Some(id) = app.board.peek().open.clone() else {
-            return;
-        };
-        if !text.is_empty() {
-            app.board_op(
-                json!({ "op": "ask", "ticket": id, "question": text }),
-                false,
-            );
-            question.set(String::new());
-        }
-    };
-    let mut ask_click = ask;
-    let mut ask_key = ask;
+    let dev_name = dev
+        .as_ref()
+        .map_or_else(|| "the dev".to_string(), |d| d.name.clone());
     let send_back = move || {
         let text = feedback.peek().trim().to_string();
         if text.is_empty() {
@@ -641,7 +656,7 @@ pub fn TicketDialog() -> Element {
             id: "ticket",
             onmousedown: move |_| app.close_ticket(),
             div {
-                class: format!("rv-box{}{}", if code { " has-code" } else { "" }, if show_code { " show-code" } else { "" }),
+                class: format!("rv-box show-{}{}", show.name(), if code { " has-code" } else { "" }),
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-labelledby": "rv-title",
@@ -652,16 +667,21 @@ pub fn TicketDialog() -> Element {
                     span { class: "rv-status st-{status}", "{status_label(&status)}" }
                     if ticket.round > 1 { span { class: "tk-round", "round {ticket.round}" } }
                     div { class: "spacer" }
+                    // What's on screen: the review, the change or both, as a session has
+                    // its chat, its code or both.
                     if code {
-                        div { class: "viewsw rv-sw", role: "group", "aria-label": "What to read",
-                            button { class: if !show_code { "on" }, id: "rv-show-review", "aria-pressed": "{!show_code}", onclick: move |_| app.board.write().code = false, "Review" }
-                            button { class: if show_code { "on" }, id: "rv-show-code", "aria-pressed": "{show_code}", onclick: move |_| app.board.write().code = true, {icon(I::Code)} "Change" }
+                        div { class: "viewsw rv-sw", id: "rv-sw", role: "group", "aria-label": "What to read",
+                            button { class: if show == Show::Review { "on" }, id: "rv-show-review", title: "The review", "aria-pressed": "{show == Show::Review}", onclick: move |_| app.show_of_ticket(Show::Review), {icon(I::Spark)} span { "Review" } }
+                            if !tight {
+                                button { class: if show == Show::Both { "on" }, id: "rv-show-both", title: "The review and the change, side by side", "aria-label": "The review and the change, side by side", "aria-pressed": "{show == Show::Both}", onclick: move |_| app.show_of_ticket(Show::Both), {icon(I::Split)} }
+                            }
+                            button { class: if show == Show::Change { "on" }, id: "rv-show-code", title: "The change", "aria-pressed": "{show == Show::Change}", onclick: move |_| app.show_of_ticket(Show::Change), {icon(I::Code)} span { "Change" } }
                         }
                     }
                     button { class: "iconbtn", id: "rv-close", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_ticket(), {icon(I::Close)} }
                 }
-                div { class: "rv-body",
-                    section { class: "rv-review", "aria-label": "Review",
+                div { class: "rv-body", id: "rv-body",
+                    section { class: "rv-review", id: "rv-review", "aria-label": "Review",
                         div { class: "rv-scroll", id: "rv-scroll",
                             if !dev_line.is_empty() { div { class: "rv-dev", "{dev_line}" } }
                             details { class: "rv-ticket", open: review.is_none(),
@@ -685,12 +705,12 @@ pub fn TicketDialog() -> Element {
                                     }
                                     if !r.asked.is_empty() {
                                         div { class: "rv-asked",
-                                            h3 { "Asked of the dev" }
+                                            h3 { "Said to the dev" }
                                             for (i, a) in r.asked.iter().enumerate() {
                                                 div { class: "rv-qa", key: "{i}",
                                                     div { class: "rv-q", "{a.question}" }
                                                     match (&a.answer, a.error) {
-                                                        (None, _) => rsx! { div { class: "rv-a waiting", span { class: "tk-spin" } "The dev is answering…" } },
+                                                        (None, _) => rsx! { div { class: "rv-a waiting", span { class: "tk-spin" } "The dev is on it…" } },
                                                         (Some(text), true) => rsx! { div { class: "rv-a error", "{text}" } },
                                                         (Some(_), false) => rsx! { div { class: "rv-a prose", dangerous_inner_html: a.html.clone() } },
                                                     }
@@ -714,16 +734,25 @@ pub fn TicketDialog() -> Element {
                                 },
                             }
                         }
-                        if review.is_some() {
+                        // What's said here goes into the dev's own conversation: it wrote
+                        // the review, and has the whole change in mind.
+                        if review.is_some() && with_dev {
                             div { class: "rv-ask",
-                                input {
-                                    id: "rv-question",
-                                    placeholder: "Ask the dev about this…",
-                                    value: "{question}",
-                                    oninput: move |ev| question.set(ev.value()),
-                                    onkeydown: move |ev| if ev.key() == Key::Enter { ev.prevent_default(); ask_key() },
+                                textarea {
+                                    id: SAY,
+                                    rows: "1",
+                                    placeholder: "Say something to {dev_name} about this…",
+                                    "aria-label": "Say something to the dev about this",
+                                    value: "{say}",
+                                    oninput: move |ev| app.board.write().say = ev.value(),
+                                    onkeydown: move |ev| {
+                                        if ev.key() == Key::Enter && !ev.modifiers().shift() {
+                                            ev.prevent_default();
+                                            app.send_to_dev();
+                                        }
+                                    },
                                 }
-                                button { class: "btn", id: "rv-ask", disabled: question().trim().is_empty(), onclick: move |_| ask_click(), {icon(I::Chat)} span { "Ask" } }
+                                button { class: "btn", id: "rv-ask", title: "Send it to {dev_name}'s conversation (⏎)", disabled: say.trim().is_empty(), onclick: move |_| app.send_to_dev(), {icon(I::Chat)} span { "Send" } }
                             }
                         }
                         if in_review {
@@ -777,6 +806,9 @@ pub fn TicketDialog() -> Element {
                                 }
                             }
                         }
+                    }
+                    if code {
+                        Seam { which: Which::Review, hidden: show != Show::Both }
                     }
                     if let Some(link) = link {
                         section { class: "rv-code", "aria-label": "The change",
@@ -838,6 +870,16 @@ pub fn EditorDialog() -> Element {
         return rsx! {};
     };
     let new = draft.id.is_empty();
+    let drafting = draft.drafting.is_some();
+    // Whether the form has anything in it yet, which a draft would build on.
+    let written = [
+        &draft.title,
+        &draft.description,
+        &draft.acceptance,
+        &draft.ship_plan,
+    ]
+    .iter()
+    .any(|field| !field.trim().is_empty());
     let mut board = app.board;
     // Each field writes itself into the draft.
     let mut set = move |write: fn(&mut Draft, String), value: String| {
@@ -869,7 +911,43 @@ pub fn EditorDialog() -> Element {
                     div { class: "spacer" }
                     button { class: "iconbtn sm", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_editor(), {icon(I::Close)} }
                 }
-                div { class: "tk-form",
+                div { class: if drafting { "tk-form drafting" } else { "tk-form" },
+                    // A sentence or two, and the factory fills the rest in: to accept as it
+                    // is, or change, before it goes on the board.
+                    div { class: "tk-blurb",
+                        textarea {
+                            id: "tk-blurb",
+                            rows: "2",
+                            "aria-label": "What you want, in a sentence or two",
+                            placeholder: if new { "Say what you want in a sentence or two, and the factory drafts the ticket…" } else { "Say what should change, and the factory redrafts it…" },
+                            value: "{draft.blurb}",
+                            disabled: drafting,
+                            oninput: move |ev| set(|d, v| d.blurb = v, ev.value()),
+                            onkeydown: move |ev| {
+                                let mods = ev.modifiers();
+                                if ev.key() == Key::Enter && !mods.shift() && !mods.meta() && !mods.ctrl() {
+                                    ev.prevent_default();
+                                    ev.stop_propagation();
+                                    app.draft_ticket();
+                                }
+                            },
+                        }
+                        button {
+                            class: "btn primary",
+                            id: "tk-draft",
+                            r#type: "button",
+                            title: "The factory fills the form in from this (⏎). Nothing goes on the board until you add it.",
+                            disabled: drafting || draft.blurb.trim().is_empty(),
+                            onclick: move |_| app.draft_ticket(),
+                            if drafting {
+                                span { class: "tk-spin" }
+                                span { "Drafting…" }
+                            } else {
+                                {icon(I::Sparkles)}
+                                span { if written { "Redraft" } else { "Draft" } }
+                            }
+                        }
+                    }
                     label { class: "tk-field",
                         span { "Title" }
                         input {
@@ -985,7 +1063,7 @@ pub fn EditorDialog() -> Element {
                     }
                     div { class: "spacer" }
                     button { class: "btn", id: "tk-cancel", onclick: move |_| app.close_editor(), "Cancel" }
-                    button { class: "btn primary", id: "tk-save", onclick: move |_| app.save_ticket(), span { if new { "Add ticket" } else { "Save" } } kbd { class: "keys-only", "⌘⏎" } }
+                    button { class: "btn primary", id: "tk-save", disabled: drafting, onclick: move |_| app.save_ticket(), span { if new { "Add ticket" } else { "Save" } } kbd { class: "keys-only", "⌘⏎" } }
                 }
             }
         }
@@ -1018,7 +1096,7 @@ pub fn RepoPickerDialog() -> Element {
                 class: "pickbox modelbox repobox",
                 role: "dialog",
                 "aria-modal": "true",
-                "aria-label": "Choose a repository",
+                "aria-label": if p.scope { "Add a directory to the scope" } else { "Choose a repository" },
                 onmousedown: move |ev| ev.stop_propagation(),
                 div { class: "art-hdr repo-hdr",
                     button {
@@ -1094,7 +1172,7 @@ pub fn RepoPickerDialog() -> Element {
                         id: "repo-choose",
                         disabled: !can_choose,
                         onclick: move |_| app.choose_repo(),
-                        "Choose this folder"
+                        if p.scope { "Add this folder to the scope" } else { "Choose this folder" }
                     }
                 }
             }
@@ -1200,10 +1278,10 @@ pub fn DevsDialog() -> Element {
                         button { class: "btn primary", id: "dv-start", disabled: starting, onclick: move |_| start_click(), {icon(I::Play)} span { if starting { "Starting…" } else { "Start dev" } } }
                     }
                     p { class: "dv-hint",
-                        "Or start one yourself: " code { "tamale dev" } " in the repository, or " code { "/dev" } " in a session there. One on another machine shows up here when both machines have your hub key."
+                        "Or start one yourself: " code { "tamale dev" } " in the repository, or " code { "/dev" } " in a session there. The board is this machine's: a dev on another machine is for the factory there."
                     }
                     if let Some(problem) = &factory.problem {
-                        p { class: "dv-problem", "Other machines' devs can't be listed: {problem}" }
+                        p { class: "dv-problem", "The devs on other machines can't be reached: {problem}" }
                     }
                 }
             }

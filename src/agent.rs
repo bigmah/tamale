@@ -356,12 +356,12 @@ the user how to proceed."
         if name == crate::worker::TOOL {
             return self.run_worker(args, workspace, tx).await;
         }
-        // Tickets for this machine's factory, which keeps its own board.
-        if name == crate::tickets::TOOL {
+        // Tickets on this machine's factory's board, which it keeps itself.
+        if crate::tickets::is_tool(name) {
             if let Err(denied) = self.authorize(name, &args, tx).await {
                 return (denied, true);
             }
-            return match crate::tickets::create(&args, &workspace.cwd).await {
+            return match crate::tickets::call(name, &args, &workspace.cwd).await {
                 Ok(out) => (out, false),
                 Err(e) => (format!("Error: {e}"), true),
             };

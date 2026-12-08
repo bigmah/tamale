@@ -79,6 +79,54 @@ fn a_tab_can_start_at_the_end_and_page_back() {
     assert!(page["items"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn a_page_on_this_machine_asks_for_the_end_beside_its_token() {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+    let uri = |q: &str| format!("/ws?{q}").parse::<Uri>().unwrap();
+    assert_eq!(tail_asked(&uri("t=abc&tail=100")), Some(100));
+    assert_eq!(tail_asked(&uri("tail=7&t=abc")), Some(7));
+    // Not asked, or not a number of entries: all of it, as before.
+    assert_eq!(tail_asked(&uri("t=abc")), None);
+    assert_eq!(tail_asked(&uri("t=abc&tail=0")), None);
+    assert_eq!(tail_asked(&uri("t=abc&tail=lots")), None);
+    assert_eq!(tail_asked(&"/ws".parse::<Uri>().unwrap()), None);
+
+    // Over a socket: how big what follows is, then the last of the conversation.
+    let mut server = Server::start(false).await.unwrap();
+    let entries: Vec<Entry> = (0..250).map(|i| Entry::User(format!("m{i}"))).collect();
+    server.sync(view(&entries));
+    let origin = server.url.split("/?").next().unwrap().to_string();
+    let token = server.url.split("?t=").nth(1).unwrap().to_string();
+    let socket = format!("{}/ws?t={token}&tail=40", origin.replacen("http", "ws", 1));
+    let mut request = socket.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", origin.parse().unwrap());
+    let (mut tab, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let deadline = std::time::Duration::from_secs(10);
+    let id = loop {
+        if let WebEvent::Connected(id) = tokio::time::timeout(deadline, server.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            break id;
+        }
+    };
+    server.welcome(id);
+    let mut next = async || loop {
+        match tokio::time::timeout(deadline, tab.next()).await.unwrap() {
+            Some(Ok(tungstenite::Message::Text(text))) => break text.to_string(),
+            Some(Ok(_)) => {}
+            _ => panic!("the tab closed"),
+        }
+    };
+    let loading: Value = serde_json::from_str(&next().await).unwrap();
+    assert_eq!(loading["t"], "loading");
+    assert_eq!(from(&next().await), (210, 40));
+}
+
 #[test]
 fn a_page_stops_at_its_size_limit_but_always_has_an_entry() {
     let mut mirror = Mirror::default();
@@ -1829,6 +1877,32 @@ async fn fake_factory_page() {
                     server.sync(board(&entries, &shop));
                     server.welcome(id);
                 }
+                // A draft, without a model: what one would say of the note, a moment later,
+                // read as a real one is.
+                WebEvent::FactoryOp { tab, seq, request } if request["op"] == "draft" => {
+                    println!("OP={request}");
+                    let note = request["blurb"].as_str().unwrap_or("").trim().to_string();
+                    let asked = crate::factory::draft::prompt(&note, &request, &shop.known(), None);
+                    println!("DRAFT_PROMPT_CHARS={}", asked.len());
+                    let said = json!({
+                        "title": "Rate limits on the export endpoint",
+                        "project": "api",
+                        "repos": ["~/dev/api"],
+                        "effort": "M",
+                        "details": format!("From the note: “{note}”.\n\n`/api/export` has no limit today. Guard it with the token bucket in `src/limit.rs`, keyed as search is.\n\nOut of scope: a shared store for the buckets."),
+                        "acceptance": ["A client past 2 exports a minute gets a 429", "The 429 says when to retry", "The existing export tests pass"],
+                        "ship_plan": "",
+                    });
+                    let replier = server.replier();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                        let reply = match crate::factory::draft::parse(&format!("```json\n{said}\n```")) {
+                            Ok(draft) if !note.contains("fail") => json!({ "t": "factory_op", "seq": seq, "ok": true, "message": "Drafted.", "draft": draft }),
+                            _ => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": "The draft didn't come back as a ticket. Try again, or write it here." }),
+                        };
+                        replier.send(tab, reply.to_string());
+                    });
+                }
                 WebEvent::FactoryOp { tab, seq, request } => {
                     println!("OP={request}");
                     let reply = match shop.op(&request).await {
@@ -2064,6 +2138,59 @@ async fn fake_review_page() {
             ),
         ]);
     }
+    // TAMALE_FAKE_HISTORY turns before those, for loading a long session: each a prompt,
+    // a few steps and a reply with some code in it, numbered so a page can be told from
+    // the next.
+    let history: usize = std::env::var("TAMALE_FAKE_HISTORY")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if history > 0 {
+        let recent = entries.split_off(1);
+        for i in 0..history {
+            entries.extend([
+                Entry::User(format!("Old question {i}: why is the cap where it is?")),
+                tool(
+                    "read_file",
+                    "src/web/files.rs",
+                    "Read src/web/files.rs",
+                    "use std::path::Path;\n…",
+                ),
+                tool(
+                    "bash",
+                    "cargo test --bin tamale files",
+                    "Run the file tests",
+                    "test result: ok. 12 passed; 0 failed",
+                ),
+                Entry::Assistant(format!(
+                    "Old answer {i}. The cap is checked where the file is read \
+                     (`src/web/files.rs:121`), **before** anything is sent.\n\n\
+                     ```rust\npub const MAX_INLINE: u64 = 512 * 1024;\n\n\
+                     fn inline(len: u64) -> bool {{\n    len <= MAX_INLINE\n}}\n```\n\n\
+                     - Files under it go whole.\n- Larger ones go in pieces.\n\n\
+                     | size | sent as |\n|---|---|\n| 4 KB | one message |\n| 2 MB | pieces |"
+                )),
+            ]);
+        }
+        // TAMALE_FAKE_STEPS steps in one run after those: what a page starts with can
+        // be all steps, which fold to a few lines.
+        let steps: usize = std::env::var("TAMALE_FAKE_STEPS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if steps > 0 {
+            entries.push(Entry::User("Go through every file.".into()));
+            entries.extend((0..steps).map(|i| {
+                tool(
+                    "read_file",
+                    &format!("src/file_{i}.rs"),
+                    "Read a file",
+                    "fn main() {}",
+                )
+            }));
+        }
+        entries.extend(recent);
+    }
     // A reply that shows a video (TAMALE_FAKE_VIDEO: its path), as one rendered with Manim would.
     if let Ok(video) = std::env::var("TAMALE_FAKE_VIDEO") {
         entries.extend([
@@ -2257,9 +2384,18 @@ async fn fake_review_page() {
                     .await;
                 }
             }
+            // A session that starts another, or goes to one, says which to its pages.
+            WebEvent::Send(text) if text == "/factory" => {
+                println!("SEND={text:?}");
+                server.go_to(7);
+            }
             // What the page sent, for checking it from a script.
             WebEvent::Send(text) => println!("SEND={text:?}"),
             WebEvent::Interrupt => println!("INTERRUPT"),
+            WebEvent::Older { id, before } => {
+                println!("OLDER={before}");
+                server.older(id, before)
+            }
             _ => {}
         }
     }

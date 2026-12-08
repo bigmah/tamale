@@ -15,6 +15,79 @@ pub struct Command {
     pub local: bool,
 }
 
+/// What a command takes, where it's one of a few things: each with what it does. An empty
+/// value is the command alone. The menu offers them once the command is typed.
+fn values(name: &str) -> &'static [(&'static str, &'static str)] {
+    match name {
+        "/effort" => &[
+            ("low", "Least thinking: the quickest replies"),
+            ("medium", ""),
+            ("high", ""),
+            ("xhigh", ""),
+            ("max", "Most thinking"),
+            ("default", "The model's own"),
+        ],
+        "/thinking" => &[("", "Toggle adaptive thinking"), ("on", ""), ("off", "")],
+        "/permissions" => &[
+            ("", "Show the rules"),
+            ("read-only", "Nothing that changes anything runs"),
+            ("ask", "Asks before edits and commands"),
+            ("accept-edits", "Edits run; commands are asked about"),
+            ("auto", "Nothing is asked about"),
+        ],
+        "/goal" => &[
+            ("", "Show the goal"),
+            ("pause", "Stop working toward it for now"),
+            ("resume", "Pick it up again"),
+            ("clear", "Drop it"),
+        ],
+        "/add-dir" => &[
+            ("", "Browse for a directory"),
+            ("list", "List what's in scope"),
+        ],
+        "/chef" => &[("", "Go to the chef"), ("off", "Stop it, wherever it runs")],
+        "/copy" => &[("", "The latest reply"), ("all", "The whole conversation")],
+        _ => &[],
+    }
+}
+
+/// One row of the menu over the prompt: a command, or something for the command typed.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Choice {
+    pub name: String,
+    pub args: &'static str,
+    pub desc: String,
+    /// Whether it runs in the page.
+    pub local: bool,
+    /// What choosing it puts in the prompt.
+    pub fill: String,
+    /// Whether that's whole, and so sent: a command that takes nothing, or what it takes.
+    pub run: bool,
+}
+
+/// What the menu needs of the session to say what a command can take.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Session {
+    /// The directories added to the scope, which `/rm-dir` takes back out.
+    pub dirs: Vec<String>,
+    /// Whether it's a dev, which has a verdict to give.
+    pub dev: bool,
+}
+
+impl Session {
+    pub fn of(app: App) -> Session {
+        Session {
+            dirs: app
+                .status
+                .peek()
+                .as_ref()
+                .map(|s| s.dirs.clone())
+                .unwrap_or_default(),
+            dev: app.dev.peek().is_some(),
+        }
+    }
+}
+
 pub const COMMANDS: &[Command] = &[
     Command {
         name: "/review",
@@ -79,7 +152,49 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/add-dir",
         args: "[path]",
-        desc: "Add a directory to the agent's scope",
+        desc: "Add a directory to the agent's scope; alone, browse for one",
+        local: false,
+    },
+    Command {
+        name: "/rm-dir",
+        args: "<path>",
+        desc: "Take a directory /add-dir added back out of the scope",
+        local: false,
+    },
+    Command {
+        name: "/backend",
+        args: "",
+        desc: "Choose what tamale runs on: an API key, or a Claude Code, Codex or Antigravity sign-in",
+        local: true,
+    },
+    Command {
+        name: "/factory",
+        args: "",
+        desc: "Go to this machine's factory, starting it if it isn't running: a board of tickets, and devs that work them",
+        local: false,
+    },
+    Command {
+        name: "/dev",
+        args: "[dir]",
+        desc: "Start a dev here, or in dir, and go to it: a session that takes a ticket and sees it through",
+        local: false,
+    },
+    Command {
+        name: "/go",
+        args: "",
+        desc: "In a dev with work up for review: ship it by the ticket's ship plan",
+        local: false,
+    },
+    Command {
+        name: "/nogo",
+        args: "<feedback>",
+        desc: "In a dev with work up for review: send it back with what should change",
+        local: false,
+    },
+    Command {
+        name: "/chef",
+        args: "[off]",
+        desc: "Go to the tamale chef, which looks after every session on your hub key",
         local: false,
     },
     Command {
@@ -138,30 +253,98 @@ pub const COMMANDS: &[Command] = &[
     },
 ];
 
-/// The commands matching what is typed, while the first word is a command.
-pub fn slash_items(value: &str) -> Vec<&'static Command> {
-    let is_word = value.starts_with('/') && !value.contains(char::is_whitespace);
-    if !is_word {
+/// The menu for what is typed: the commands matching it while it's one word, then, once a
+/// command is typed whole, what that command can take.
+pub fn slash_choices(value: &str, session: &Session) -> Vec<Choice> {
+    if !value.starts_with('/') || value.contains('\n') {
         return Vec::new();
     }
-    let mut items: Vec<_> = COMMANDS
-        .iter()
-        .filter(|c| c.name.starts_with(value))
-        .collect();
-    if items.is_empty() {
-        items = COMMANDS
-            .iter()
-            .filter(|c| c.name.contains(&value[1..]))
+    let Some((name, typed)) = value.split_once(' ') else {
+        // A verdict is a dev's to give.
+        let offered = |c: &&Command| session.dev || !matches!(c.name, "/go" | "/nogo");
+        let command = |c: &Command| Choice {
+            name: c.name.to_string(),
+            args: c.args,
+            desc: c.desc.to_string(),
+            local: c.local,
+            fill: if c.args.is_empty() {
+                c.name.to_string()
+            } else {
+                format!("{} ", c.name)
+            },
+            run: c.args.is_empty(),
+        };
+        let all = || COMMANDS.iter().filter(offered);
+        let mut items: Vec<Choice> = all()
+            .filter(|c| c.name.starts_with(value))
+            .map(command)
             .collect();
+        if items.is_empty() {
+            items = all()
+                .filter(|c| c.name.contains(&value[1..]))
+                .map(command)
+                .collect();
+        }
+        // The one typed whole comes first, so Enter runs it: `/go`, not `/goal`.
+        if let Some(at) = items.iter().position(|c| c.name == value) {
+            items[..=at].rotate_right(1);
+        }
+        return items;
+    };
+    // `/web off` is a command of two words.
+    let Some(command) = COMMANDS.iter().find(|c| c.name == name) else {
+        return Vec::new();
+    };
+    let typed = typed.trim_start();
+    let choice = |shown: &str, value: &str, desc: &str| Choice {
+        name: shown.to_string(),
+        args: "",
+        desc: desc.to_string(),
+        local: command.local,
+        fill: if value.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} {value}")
+        },
+        run: true,
+    };
+    let mut items: Vec<Choice> = values(name)
+        .iter()
+        // The command alone is offered only while nothing more is typed.
+        .filter(|(value, _)| !value.is_empty() || typed.is_empty())
+        .map(|(value, desc)| choice(if value.is_empty() { name } else { value }, value, desc))
+        .collect();
+    if name == "/rm-dir" {
+        items.extend(
+            session
+                .dirs
+                .iter()
+                .map(|dir| choice(dir, dir, "Take it out of the scope")),
+        );
     }
-    items
+    if typed.is_empty() {
+        return items;
+    }
+    let lower = typed.to_lowercase();
+    let matching = |by: &dyn Fn(&str) -> bool| -> Vec<Choice> {
+        items
+            .iter()
+            .filter(|c| c.fill != name && by(&c.name.to_lowercase()))
+            .cloned()
+            .collect()
+    };
+    let starts = matching(&|shown| shown.starts_with(&lower));
+    if !starts.is_empty() || name != "/rm-dir" {
+        return starts;
+    }
+    // A directory is known by any part of its path.
+    matching(&|shown| shown.contains(&lower))
 }
 
-fn complete_slash(app: App, c: &Command) {
-    if !c.args.is_empty() {
-        app.set_input(format!("{} ", c.name));
-    } else {
-        app.set_input(c.name);
+/// Takes a row of the menu: what it writes goes in the prompt, and is sent if it's whole.
+fn complete_slash(app: App, choice: &Choice) {
+    app.set_input(choice.fill.clone());
+    if choice.run {
         app.submit();
     }
 }
@@ -505,7 +688,8 @@ fn Composer() -> Element {
     let items = if *app.slash_hidden.read() {
         Vec::new()
     } else {
-        slash_items(&value)
+        let _ = (app.status.read(), app.dev.read());
+        slash_choices(&value, &Session::of(app))
     };
     let slash_at = (*app.slash_at.read()).min(items.len().saturating_sub(1));
     let send_class = if !empty {
@@ -544,15 +728,18 @@ fn Composer() -> Element {
                     button {
                         class: if i == slash_at { "slash-row on" } else { "slash-row" },
                         id: "slash-{i}",
-                        onmousedown: move |ev| {
-                            ev.prevent_default();
-                            complete_slash(app, slash_items(&app.input.peek())[i]);
+                        onmousedown: {
+                            let choice = c.clone();
+                            move |ev| {
+                                ev.prevent_default();
+                                complete_slash(app, &choice);
+                            }
                         },
                         onmousemove: move |_| if *app.slash_at.peek() != i { app.slash_at.set(i) },
                         span { class: "slash-name", "{c.name}" }
                         if !c.args.is_empty() { span { class: "slash-args", "{c.args}" } }
                         span { class: "slash-desc", "{c.desc}" }
-                        if c.local { span { class: "slash-tag", "page" } }
+                        if c.local && c.name.starts_with('/') { span { class: "slash-tag", "page" } }
                     }
                 }
             }
@@ -662,17 +849,20 @@ fn on_prompt_key(mut app: App, ev: KeyboardEvent, n_items: usize) {
             }
             Key::Tab | Key::Enter if !(key == Key::Enter && shift) => {
                 ev.prevent_default();
-                let items = slash_items(&app.input.peek());
+                let items = slash_choices(&app.input.peek(), &Session::of(app));
                 let at = (*app.slash_at.peek()).min(items.len().saturating_sub(1));
-                // Enter on a command typed in full runs it; otherwise the choice is completed.
-                if key == Key::Enter
-                    && items
-                        .get(at)
-                        .is_some_and(|c| c.name == app.input.peek().trim())
-                {
+                // Enter on what's typed in full sends it as it is; otherwise the choice is
+                // completed, and sent if it's whole.
+                let typed = app.input.peek().trim().to_string();
+                if key == Key::Enter && items.get(at).is_some_and(|c| c.name == typed) {
                     app.submit();
                 } else if let Some(c) = items.get(at) {
-                    complete_slash(app, c);
+                    // Tab only writes it, to go on typing from.
+                    if key == Key::Tab {
+                        app.set_input(c.fill.clone());
+                    } else {
+                        complete_slash(app, c);
+                    }
                 }
                 return;
             }
@@ -703,6 +893,99 @@ fn on_prompt_key(mut app: App, ev: KeyboardEvent, n_items: usize) {
             }
         } else if key == Key::ArrowDown && !after.contains('\n') && app.recall(false) {
             ev.prevent_default();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(value: &str, session: &Session) -> Vec<String> {
+        slash_choices(value, session)
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    }
+
+    #[test]
+    fn the_menu_offers_commands_then_what_the_one_typed_can_take() {
+        let session = Session {
+            dirs: vec!["/work/shared".into(), "/work/other lib".into()],
+            dev: false,
+        };
+        // One word: the commands it starts, or else the ones it's part of.
+        assert_eq!(names("/rm", &session), ["/rm-dir"]);
+        assert_eq!(names("/dir", &session), ["/add-dir", "/rm-dir"]);
+        assert!(names("/", &session).contains(&"/factory".to_string()));
+        assert!(names("hello", &session).is_empty());
+        assert!(names("/effort\nmore", &session).is_empty());
+        // One that takes something is written with a space, to go on from; one that
+        // doesn't is sent.
+        let rm = &slash_choices("/rm", &session)[0];
+        assert_eq!((rm.fill.as_str(), rm.run), ("/rm-dir ", false));
+        let factory = &slash_choices("/factory", &session)[0];
+        assert_eq!((factory.fill.as_str(), factory.run), ("/factory", true));
+
+        // Typed whole: what it can take, each sent as it's chosen.
+        assert_eq!(
+            names("/effort ", &session),
+            ["low", "medium", "high", "xhigh", "max", "default"]
+        );
+        let high = &slash_choices("/effort h", &session)[0];
+        assert_eq!((high.fill.as_str(), high.run), ("/effort high", true));
+        // The command alone is the first choice where it means something, until more is
+        // typed.
+        assert_eq!(
+            names("/permissions ", &session),
+            ["/permissions", "read-only", "ask", "accept-edits", "auto"]
+        );
+        assert_eq!(
+            names("/permissions a", &session),
+            ["ask", "accept-edits", "auto"]
+        );
+        let browse = &slash_choices("/add-dir ", &session)[0];
+        assert_eq!((browse.fill.as_str(), browse.run), ("/add-dir", true));
+        // What's typed that isn't one of them is the user's own: no menu in its way.
+        assert!(names("/goal the tests pass", &session).is_empty());
+        assert!(names("/add-dir ~/dev/api", &session).is_empty());
+        assert!(names("/model ", &session).is_empty());
+        assert!(names("/nothing ", &session).is_empty());
+
+        // The directories that can be taken out are the ones that were added, found by
+        // any part of their path.
+        assert_eq!(names("/rm-dir ", &session), session.dirs);
+        assert_eq!(names("/rm-dir other", &session), ["/work/other lib"]);
+        let other = &slash_choices("/rm-dir lib", &session)[0];
+        assert_eq!(other.fill, "/rm-dir /work/other lib");
+        assert!(names("/rm-dir ", &Session::default()).is_empty());
+    }
+
+    #[test]
+    fn a_verdict_is_only_offered_in_a_dev() {
+        let dev = Session {
+            dev: true,
+            ..Session::default()
+        };
+        assert_eq!(names("/go", &dev), ["/go", "/goal"]);
+        assert_eq!(names("/nogo", &dev), ["/nogo"]);
+        assert_eq!(names("/go", &Session::default()), ["/goal"]);
+        assert!(names("/nogo", &Session::default()).is_empty());
+    }
+
+    #[test]
+    fn every_command_that_takes_one_of_a_few_things_is_a_command() {
+        for name in [
+            "/effort",
+            "/thinking",
+            "/permissions",
+            "/goal",
+            "/add-dir",
+            "/chef",
+            "/copy",
+        ] {
+            assert!(!values(name).is_empty(), "{name}");
+            assert!(COMMANDS.iter().any(|c| c.name == name), "{name}");
         }
     }
 }

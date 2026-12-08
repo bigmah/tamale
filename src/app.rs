@@ -283,6 +283,9 @@ pub struct App {
     /// The session the terminal should go to.
     #[cfg(unix)]
     switch_request: Option<u32>,
+    /// The session a page should go to, with no terminal attached to take there.
+    #[cfg(unix)]
+    page_goto: Option<u32>,
     rewind_picker: Option<rewind::Picker>,
     /// The `/add-dir` file tree browser, while it is open.
     dir_browser: Option<dir_browser::Browser>,
@@ -450,6 +453,8 @@ impl App {
             remote_generation: 0,
             #[cfg(unix)]
             switch_request: None,
+            #[cfg(unix)]
+            page_goto: None,
             rewind_picker: None,
             dir_browser: None,
             diff: None,

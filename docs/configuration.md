@@ -106,7 +106,14 @@ without a path opens a file tree browser at the working directory's parent, with
 hidden directories, `~` for home, `\` for the root, and Enter to add the highlighted one (the
 top row is the directory being shown). The list only scrolls when the selection nears its
 edge. `/add-dir list` lists the working directory and all added
-directories; in the web UI, `/add-dir` does that too.
+directories. In the web UI and the desktop app, `/add-dir` alone opens a folder picker
+beside the working directory: go into folders, filter them, and **Add this folder to the
+scope**.
+
+`/rm-dir <path>` takes an added directory back out: `/rm-dir ../shared`, the path as
+`/add-dir list` shows it, or just `shared` when one added directory is called that. The
+working directory can't be removed. In the web UI, `/rm-dir ` lists the added directories
+to pick from. Like an addition, it takes effect on the next message.
 
 Relative paths resolve from the original working directory. Absolute paths, `~` and
 `~/...` work too; paths containing spaces can be entered as-is or enclosed in quotes

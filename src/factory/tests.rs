@@ -427,6 +427,78 @@ fn a_question_about_a_review_shows_with_it_once_the_dev_answers() {
     assert_eq!(asked(&bench).len(), 1);
 }
 
+#[test]
+fn what_is_said_about_a_review_goes_into_its_devs_conversation_and_the_reply_shows_with_it() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    // There's no one to tell until a dev has it.
+    let refused = bench.shop.tell_about(&ticket, "Use a token bucket.");
+    assert!(refused.unwrap_err().contains("isn't with a dev"));
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "review", 1, "Done.");
+    let entries = |from: usize, items: Vec<Entry>| {
+        bench.shop.heard(&dev, Heard::Entries { from, items });
+    };
+    entries(
+        0,
+        vec![
+            Entry::User("the ticket".into()),
+            Entry::Assistant("Done.".into()),
+        ],
+    );
+    assert!(bench.shop.tell_about(&ticket, " ").is_err());
+
+    // It goes to the dev as typed there, not to the factory's own chat.
+    let said = bench
+        .shop
+        .tell_about(&ticket, "Why a token bucket?")
+        .unwrap();
+    assert_eq!(said, format!("Sent to {dev}."));
+    let (to, message) = bench.last_sent();
+    assert_eq!(to, dev);
+    assert_eq!(
+        message,
+        json!({ "t": "send", "text": "Why a token bucket?" })
+    );
+    let asked = |bench: &Bench| bench.shop.view().tickets[0].review.clone().unwrap().asked;
+    assert_eq!(asked(&bench)[0].question, "Why a token bucket?");
+    assert_eq!(asked(&bench)[0].answer, None);
+
+    // The dev takes it in and works: nothing shows until its turn is over.
+    entries(2, vec![Entry::User("Why a token bucket?".into())]);
+    bench.running(&dev, true);
+    entries(3, vec![Entry::Assistant("Let me check.".into())]);
+    assert_eq!(asked(&bench)[0].answer, None);
+    entries(4, vec![Entry::Assistant("It **smooths** bursts.".into())]);
+    bench.running(&dev, false);
+    assert_eq!(
+        asked(&bench)[0].answer.as_deref(),
+        Some("It **smooths** bursts.")
+    );
+    assert!(!asked(&bench)[0].error);
+    // The ticket is where it was: only a verdict moves it.
+    assert_eq!(bench.status(&ticket), Status::Review);
+
+    // What starts with a slash is still prose to the dev, and a dev that stops says so.
+    bench
+        .shop
+        .tell_about(&ticket, "/search needs it too")
+        .unwrap();
+    let (_, message) = bench.last_sent();
+    assert_eq!(
+        message["text"],
+        format!("About {ticket}: /search needs it too")
+    );
+    assert_eq!(asked(&bench)[1].question, "/search needs it too");
+    bench
+        .shop
+        .heard(&dev, Heard::Stopped("it was closed".into()));
+    let stopped = asked(&bench)[1].clone();
+    assert!(stopped.error && stopped.answer.unwrap().contains("it was closed"));
+}
+
 #[tokio::test]
 async fn the_page_and_the_agent_work_the_same_board() {
     let bench = bench();

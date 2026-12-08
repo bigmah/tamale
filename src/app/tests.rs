@@ -150,6 +150,37 @@ async fn add_dir_lists_scope_and_accepts_spaces_and_quotes_during_a_turn() {
     assert!(
         matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("shared files") && t.contains("other files"))
     );
+
+    // /rm-dir takes one back out: by its path, quoted or not, or by its folder's name.
+    app.command("/rm-dir");
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("shared files") && t.contains("/rm-dir <path>"))
+    );
+    assert_eq!(app.workspace.additional_dirs.len(), 2);
+    app.command("/rm-dir \"../shared files\"");
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("Removed directory from scope") && t.contains("shared files"))
+    );
+    assert_eq!(
+        app.workspace.additional_dirs,
+        [root.join("other files").canonicalize().unwrap()]
+    );
+    for not_there in ["/rm-dir ../shared files", "/rm-dir .", "/rm-dir ../missing"] {
+        app.command(not_there);
+        assert!(
+            matches!(app.entries.last(), Some(Entry::Error(_))),
+            "{not_there}"
+        );
+    }
+    assert_eq!(app.workspace.additional_dirs.len(), 1);
+    // During a turn, as adding one: the turn keeps the scope it started with.
+    let in_flight = app.workspace.clone();
+    app.task = Some(tokio::spawn(std::future::pending()));
+    app.command("/rm-dir other files");
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("next message")));
+    assert_eq!(in_flight.additional_dirs.len(), 1);
+    assert!(app.workspace.additional_dirs.is_empty());
+    app.interrupt();
     assert_eq!(app.workspace.cwd, root.join("project"));
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -1,6 +1,7 @@
 //! The app's state, and what it does with it: everything the page knows about the session,
 //! as signals the components read, and the actions that change it.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -51,6 +52,44 @@ pub const SCROLLER: &str = "scroller";
 /// entries it replaced.
 #[derive(Clone, Debug)]
 pub struct Item(pub Rc<Entry>);
+
+/// How much of a conversation's end a page starts with. What's before comes a page at a
+/// time as it's scrolled back to (see [`App::load_older`]), so a long conversation opens
+/// as fast as a short one.
+pub const TAIL: usize = 100;
+
+/// How near its start the chat is scrolled before the page before is asked for.
+pub const FETCH_WITHIN: f64 = 1600.0;
+
+/// How much of a conversation is kept for the next time its session is shown.
+const KEPT: usize = 2 * TAIL;
+
+/// What a session's page had when it was last on screen, where the host keeps such things
+/// (the desktop app, which goes between sessions): the end of the conversation, to draw at
+/// once while the connection is made, and the artifacts it had fetched.
+#[derive(Default)]
+pub struct Kept {
+    /// Which entry of the conversation `entries` starts at.
+    pub base: usize,
+    pub entries: Vec<Item>,
+    /// The document at each artifact URL.
+    pub artifacts: HashMap<String, String>,
+}
+
+/// Where what's held and what came join. `from` is where the entries that came start in
+/// the conversation, `count` how many there are, `base` and `held` the same of what's
+/// here; `first` if they're a connection's first. `Some(at)`: they replace what's held
+/// from `at` on. `None`: they don't join up (the history before them was rewritten, or
+/// much happened while away), so what's held is no longer known to be right and they
+/// replace all of it.
+pub fn joins(from: usize, count: usize, base: usize, held: usize, first: bool) -> Option<usize> {
+    let end = base + held;
+    if from < base || from > end || (first && from + count < end) {
+        None
+    } else {
+        Some(from - base)
+    }
+}
 
 impl PartialEq for Item {
     fn eq(&self, other: &Self) -> bool {
@@ -325,6 +364,10 @@ pub struct Mem {
     pub factory_ready: bool,
     /// Where each of a factory's tickets was when the board was last drawn.
     pub tickets_seen: HashMap<String, String>,
+    /// The next entries to come are a connection's first.
+    pub welcome: bool,
+    /// What the host keeps of this session for the next time it's shown.
+    pub kept: Option<Rc<RefCell<Kept>>>,
 }
 
 /// Everything the page knows about the session. It's `Copy`: every handle is a signal.
@@ -338,6 +381,11 @@ pub struct App {
     pub host_events: CopyValue<Option<futures_channel::mpsc::UnboundedSender<host::HostEvent>>>,
 
     pub entries: Signal<Vec<Item>>,
+    /// Which entry of the conversation `entries` starts at: what's before hasn't been
+    /// asked for.
+    pub base: Signal<usize>,
+    /// The page before `base` has been asked for and isn't here yet.
+    pub older: Signal<bool>,
     pub status: Signal<Option<Status>>,
     pub approval: Signal<Option<Approval>>,
     pub question: Signal<Option<Questions>>,
@@ -383,6 +431,8 @@ pub struct App {
     pub chat_share: Signal<Option<f64>>,
     pub kitchen_width: Signal<Option<f64>>,
     pub art_width: Signal<Option<f64>>,
+    /// In a factory's open ticket: the review's share of the width, beside the change.
+    pub review_share: Signal<Option<f64>>,
     pub voice: Voice,
     /// The approval's reason box is open.
     pub denying: Signal<bool>,
@@ -399,6 +449,9 @@ pub enum Seam {
     Kitchen,
     /// In the artifacts gallery, between the list and the artifact: the list's width.
     Art,
+    /// In a factory's open ticket, between the review and the change: the review's share
+    /// of the width.
+    Review,
 }
 
 impl App {
@@ -418,6 +471,18 @@ impl App {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         mem.review_last = Some(if review_full { View::Code } else { View::Split });
+        // What this session showed the last time it was on screen, to start from.
+        let kept = host::kept::<RefCell<Kept>>(&place.ws_url).unwrap_or_else(|| {
+            let kept = Rc::new(RefCell::new(Kept::default()));
+            host::keep(&place.ws_url, kept.clone());
+            kept
+        });
+        let (base, entries) = {
+            let kept = kept.borrow();
+            mem.artifact_sources = kept.artifacts.clone();
+            (kept.base, kept.entries.clone())
+        };
+        mem.kept = Some(kept);
         let share = |key| host::store_get(key).and_then(|v| v.as_f64());
         App {
             session,
@@ -425,7 +490,9 @@ impl App {
             conn: CopyValue::new(ConnState::default()),
             mem: CopyValue::new(mem),
             host_events: CopyValue::new(None),
-            entries: Signal::new(Vec::new()),
+            entries: Signal::new(entries),
+            base: Signal::new(base),
+            older: Signal::new(false),
             status: Signal::new(None),
             approval: Signal::new(None),
             question: Signal::new(None),
@@ -471,6 +538,7 @@ impl App {
             chat_share: Signal::new(share("chatShare")),
             kitchen_width: Signal::new(share("kitchenWidth")),
             art_width: Signal::new(share("artListWidth")),
+            review_share: Signal::new(share("reviewShare")),
             voice: Voice::new(),
             denying: Signal::new(false),
             dragging: Signal::new(None),
@@ -592,6 +660,10 @@ impl App {
                 let from = m.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
                 self.apply_entries(from, wire::entries(m.get("items")));
             }
+            "older" => {
+                let at = |key: &str| m.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
+                self.apply_older(at("before"), at("from"), wire::entries(m.get("items")));
+            }
             "status" => {
                 if let Some(status) = wire::read_opt(m.get("status")) {
                     self.apply_status(status);
@@ -602,6 +674,17 @@ impl App {
             "roots" => {
                 self.ask_changes();
                 self.review_changed();
+            }
+            // `/factory`, `/dev` or `/chef` typed here led to another session, which a
+            // terminal would switch to: so does a window that shows more than one.
+            "goto" => {
+                let id = m["id"].as_u64().unwrap_or(0) as u32;
+                if id > 0 && !host::go_to_session(id) {
+                    self.toast(
+                        format!("That's session {id} on its machine: `tamale web {id}` there prints its page's address, and your hub lists it."),
+                        9000,
+                    );
+                }
             }
             "diff_stat" => {
                 if seq.is_some() && seq == latest("diff_stat") {
@@ -702,9 +785,18 @@ impl App {
                 }
             )
         });
+        let first = std::mem::take(&mut self.mem.write().welcome);
+        let (base, held) = (*self.base.peek(), self.entries.peek().len());
+        let joined = joins(from, items.len(), base, held, first);
+        if joined.is_none() {
+            // What's here isn't the history any more: this is, from where it starts.
+            self.entries.write().clear();
+            self.base.set(from);
+            self.older.set(false);
+        }
+        let from = joined.unwrap_or(0);
         {
             let mut entries = self.entries.write();
-            let from = from.min(entries.len());
             // Entries that are the same as before stay the same: only what changed redraws.
             let mut kept = from;
             let fresh: Vec<Item> = items
@@ -721,10 +813,59 @@ impl App {
             entries.truncate(from);
             entries.extend(fresh);
         }
-        self.stick(stick);
+        self.keep();
+        // A history that's new here starts at its end.
+        self.stick(stick || joined.is_none());
         if tool_done {
             self.after_tool_result();
         }
+    }
+
+    /// Asks for the page of the conversation before what's here: it's scrolled back to, or
+    /// asked for. One at a time; nothing while there's no connection to ask over.
+    pub fn load_older(mut self) {
+        let base = *self.base.peek();
+        if base == 0 || *self.older.peek() {
+            return;
+        }
+        if self.send(json!({ "t": "older", "before": base }), true) {
+            self.older.set(true);
+        }
+    }
+
+    /// The page before what's here came. It says which `before` it answers: one for a
+    /// history that has since been replaced is dropped.
+    fn apply_older(mut self, before: usize, from: usize, items: Vec<Entry>) {
+        if before != *self.base.peek() {
+            return;
+        }
+        self.older.set(false);
+        if items.is_empty() || from >= before {
+            return;
+        }
+        // What's on screen stays where it is while this goes in above it.
+        host::keep_place(SCROLLER);
+        {
+            let mut entries = self.entries.write();
+            let mut all: Vec<Item> = items.into_iter().map(|e| Item(Rc::new(e))).collect();
+            all.append(&mut entries);
+            *entries = all;
+        }
+        self.base.set(from);
+        self.keep();
+    }
+
+    /// Leaves the end of the conversation where the host keeps it for the next time this
+    /// session is shown.
+    fn keep(&self) {
+        let Some(kept) = self.mem.read().kept.clone() else {
+            return;
+        };
+        let entries = self.entries.peek();
+        let skip = entries.len().saturating_sub(KEPT);
+        let mut kept = kept.borrow_mut();
+        kept.base = *self.base.peek() + skip;
+        kept.entries = entries[skip..].to_vec();
     }
 
     fn apply_status(mut self, s: Status) {
@@ -1069,6 +1210,11 @@ impl App {
                 self.open_mcp();
                 true
             }
+            // Alone, it's a directory to browse for, as the terminal's does.
+            "/add-dir" if arg.is_empty() => {
+                self.open_scope_picker();
+                true
+            }
             _ => {
                 let always = ["/rewind", "/login", "/paste", "/browser"].contains(&name);
                 match terminal_only(name) {
@@ -1280,6 +1426,9 @@ impl App {
         let waiting = {
             let mut mem = self.mem.write();
             if source.is_some() {
+                if let Some(kept) = &mem.kept {
+                    kept.borrow_mut().artifacts.insert(url.clone(), got.clone());
+                }
                 mem.artifact_sources.insert(url, got.clone());
             }
             mem.artifacts_due.remove(&id).unwrap_or_default()
@@ -1825,4 +1974,37 @@ pub fn fmt_elapsed(s: u64) -> String {
 
 pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_joins_what_is_held_or_replaces_it() {
+        // Held: entries 900..1000 of the conversation.
+        let (base, held) = (900, 100);
+        // An update from where something changed, and what's new after the end.
+        assert_eq!(joins(990, 12, base, held, false), Some(90));
+        assert_eq!(joins(1000, 3, base, held, false), Some(100));
+        // A rewind into what's held: it's cut there.
+        assert_eq!(joins(950, 0, base, held, false), Some(50));
+        // The history before what's held was rewritten, or there's a gap after it.
+        assert_eq!(joins(0, 40, base, held, false), None);
+        assert_eq!(joins(899, 101, base, held, false), None);
+        assert_eq!(joins(1001, 5, base, held, false), None);
+
+        // A connection's first: the end as it is now. It joins when it reaches at least
+        // as far as what's held (nothing new, or more since), the earlier pages staying.
+        assert_eq!(joins(900, 100, base, held, true), Some(0));
+        assert_eq!(joins(950, 100, base, held, true), Some(50));
+        assert_eq!(joins(1000, 100, base, held, true), Some(100));
+        // Shorter than what's held, the conversation was cut back while away; past its
+        // end, too much happened to join up.
+        assert_eq!(joins(900, 60, base, held, true), None);
+        assert_eq!(joins(1200, 100, base, held, true), None);
+        // Nothing held: whatever comes is the conversation.
+        assert_eq!(joins(0, 5, 0, 0, true), Some(0));
+        assert_eq!(joins(400, 100, 0, 0, true), None);
+    }
 }

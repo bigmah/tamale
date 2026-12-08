@@ -104,12 +104,76 @@ impl App {
             }
             .boxed();
         };
+        // A draft is the factory's model's to write, not the board's to do.
+        if request["op"] == "draft" {
+            let draft = self.draft_ticket(&shop, &request);
+            return async move {
+                match draft.await {
+                    Ok(draft) => json!({ "t": "factory_op", "seq": seq, "ok": true,
+                                         "message": "Drafted.", "draft": draft }),
+                    Err(error) => {
+                        json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error })
+                    }
+                }
+            }
+            .boxed();
+        }
         async move {
             match shop.op(&request).await {
                 Ok(message) => {
                     json!({ "t": "factory_op", "seq": seq, "ok": true, "message": message })
                 }
                 Err(error) => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error }),
+            }
+        }
+        .boxed()
+    }
+
+    /// Fills a ticket's form from a note of the user's (the page's `draft`): a run of its
+    /// own on the factory's backend, apart from its conversation, which may read the
+    /// ticket's repository when the form names one on this machine, and changes nothing.
+    /// Nothing is written to the board: the fields go back to the form, for the user to
+    /// change and save.
+    fn draft_ticket(
+        &self,
+        shop: &Shop,
+        request: &Value,
+    ) -> BoxFuture<'static, Result<Value, String>> {
+        let note = request["blurb"].as_str().unwrap_or("").trim().to_string();
+        if note.is_empty() {
+            return async { Err("Say what the ticket is for, in a sentence or two.".to_string()) }
+                .boxed();
+        }
+        if !self.backend.signed_in() || matches!(self.backend, crate::backend::Backend::Unset) {
+            return async {
+                Err("The factory has no backend to draft with: /backend picks one.".to_string())
+            }
+            .boxed();
+        }
+        let repo = crate::factory::draft::repository(request);
+        let prompt = crate::factory::draft::prompt(&note, request, &shop.known(), repo.as_deref());
+        let mut history = Vec::new();
+        crate::agent::push_user_text(&mut history, prompt.clone());
+        let turn = crate::backend::Turn {
+            model: self.settings.model.name.clone(),
+            history,
+            prompt,
+            thread: None,
+            // A coding agent's instructions and tools, to read the repository with.
+            config: self.settings.turn_config(0),
+            workspace: crate::workspace::Workspace {
+                cwd: repo.unwrap_or_else(|| self.workspace.cwd.clone()),
+                additional_dirs: Vec::new(),
+            },
+        };
+        let run = self.look_and_answer(turn);
+        async move {
+            match tokio::time::timeout(crate::factory::draft::TIMEOUT, run).await {
+                Ok((reply, false)) => crate::factory::draft::parse(&reply),
+                Ok((error, true)) => Err(format!("Couldn't draft the ticket: {error}")),
+                Err(_) => Err("The draft took too long. Try a shorter note, or write it \
+                     here."
+                    .into()),
             }
         }
         .boxed()
@@ -142,8 +206,9 @@ impl App {
             self.entries
                 .push(Entry::Info("🏭 Starting the tamale factory…".into()));
             let tx = self.tx.clone();
+            let (args, env) = self.factory_start();
             tokio::spawn(async move {
-                let started = crate::background::client::start_factory(["factory"])
+                let started = crate::background::client::start_factory(args, &env)
                     .await
                     .map_err(|e| format!("Couldn't start the factory: {e:#}"));
                 let _ = tx.send(AppEvent::Started(started));
@@ -153,6 +218,36 @@ impl App {
         self.entries.push(Entry::Error(
             "The factory needs background sessions, which this platform doesn't have.".into(),
         ));
+    }
+
+    /// What the factory is started with from this session: on this session's backend,
+    /// which may be one chosen here and in no setting (see `factory::backend_args`). The
+    /// devs the factory starts then use it too.
+    #[cfg(unix)]
+    fn factory_start(&self) -> (Vec<String>, Vec<(&'static str, std::ffi::OsString)>) {
+        let (backend, env) = crate::factory::backend_args(&self.backend);
+        let mut args = vec!["factory".to_string()];
+        args.extend(backend);
+        (args, env)
+    }
+
+    /// Starts this machine's factory for someone outside the session (`tamale web factory
+    /// <id>`, which the desktop app runs with the session it has on screen), as `/factory`
+    /// typed here would: on this session's backend. `reply` gets the factory's id, the one
+    /// running if there is one.
+    #[cfg(unix)]
+    pub fn start_factory_for(&self, reply: crate::background::FactoryReply) {
+        if let Some(factory) = crate::background::running_factory() {
+            let _ = reply.send(Ok(factory));
+            return;
+        }
+        let (args, env) = self.factory_start();
+        tokio::spawn(async move {
+            let started = crate::background::client::start_factory(args, &env)
+                .await
+                .map_err(|e| format!("Couldn't start the factory: {e:#}"));
+            let _ = reply.send(started);
+        });
     }
 
     /// `/dev [dir]`: starts a dev in `dir` (or here) and goes to it.

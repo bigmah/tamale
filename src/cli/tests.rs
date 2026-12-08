@@ -146,12 +146,38 @@ fn parses_background_subcommands() {
     );
     assert_eq!(
         parse(&["web", "factory"]).unwrap().command,
-        Some(Command::Web(Web::Factory))
+        Some(Command::Web(Web::Factory(None)))
     );
+    // Started by a session, it runs on that session's backend.
+    assert_eq!(
+        parse(&["web", "factory", "7"]).unwrap().command,
+        Some(Command::Web(Web::Factory(Some(7))))
+    );
+    assert!(parse(&["web", "factory", "7", "8"]).is_err());
     assert_eq!(
         parse(&["tickets", "add"]).unwrap().command,
-        Some(Command::AddTickets)
+        Some(Command::Tickets(Tickets::Add))
     );
+    for (args, tickets) in [
+        (&["tickets", "list"][..], Tickets::List(None)),
+        (
+            &["ticket", "ls", "review"],
+            Tickets::List(Some("review".into())),
+        ),
+        (&["tickets", "show", "T-3"], Tickets::Show("T-3".into())),
+        (&["tickets", "edit", "3"], Tickets::Edit("3".into())),
+        (&["tickets", "rm", "t3"], Tickets::Remove("t3".into())),
+    ] {
+        assert_eq!(
+            parse(args).unwrap().command,
+            Some(Command::Tickets(tickets)),
+            "{args:?}"
+        );
+    }
+    for needs_an_id in ["show", "edit", "rm"] {
+        assert!(parse(&["tickets", needs_an_id]).is_err(), "{needs_an_id}");
+    }
+    assert!(parse(&["tickets", "show", "T-3", "T-4"]).is_err());
     assert!(parse(&["tickets"]).is_err());
     assert!(parse(&["tickets", "add", "more"]).is_err());
     assert!(parse(&["web", "factory", "now"]).is_err());

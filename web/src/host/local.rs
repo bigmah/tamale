@@ -1,7 +1,7 @@
 //! The sessions on this machine, for the desktop app: tamale's own background sessions,
 //! which it reaches by running `tamale` (`ls --json` lists them, `web <id>` asks one to
-//! serve the web UI's socket, `web new` starts one, `web factory` the factory, `kill <id>`
-//! ends one). They aren't the app's: closing the window leaves them running, and
+//! serve the web UI's socket, `web new` starts one, `web factory [<id>]` the factory (as
+//! session `<id>` would, on its backend), `kill <id>` ends one). They aren't the app's: closing the window leaves them running, and
 //! `tamale attach` picks them up in a terminal. (Those on other machines come through a
 //! hub: `hub.rs`.)
 
@@ -213,6 +213,17 @@ pub async fn open_session(session: &Session) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts session `id` of this machine's on screen: one the session that was there started
+/// or went to.
+pub async fn go_to(id: u32) -> Result<(), String> {
+    let listed = sessions().await?;
+    let session = listed
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| format!("Session {id} isn't running any more."))?;
+    open_session(session).await
+}
+
 /// Starts a session in the folder typed and puts it on screen.
 pub async fn start_session(typed: &str) -> Result<(), String> {
     let dir = folder(typed.trim())?;
@@ -231,10 +242,15 @@ pub async fn start_session(typed: &str) -> Result<(), String> {
 }
 
 /// Puts this machine's factory on screen, starting it first if it isn't running: a
-/// machine has one, and `tamale web factory` finds it or starts it.
-pub async fn start_factory() -> Result<(), String> {
+/// machine has one, and `tamale web factory` finds it or starts it. Started with a session
+/// of this machine's on screen (`from`), it's that session that starts it, so the factory
+/// runs on the backend that session has.
+pub async fn start_factory(from: Option<u32>) -> Result<(), String> {
     let home = home_dir().filter(|home| home.is_dir());
-    let url = tamale(&["web", "factory"], home.clone()).await?;
+    let from = from.map(|id| id.to_string());
+    let mut args = vec!["web", "factory"];
+    args.extend(from.as_deref());
+    let url = tamale(&args, home.clone()).await?;
     let factory = sessions()
         .await
         .ok()

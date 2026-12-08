@@ -222,8 +222,12 @@ fn find(shop: &Arc<Shop>, id: &str) -> Result<Option<Target>, Away> {
     }
 }
 
-/// Looks for dev sessions that are running and aren't on the board: this machine's, and
-/// with a hub key those on the user's other machines.
+/// Looks for dev sessions that are running on this machine and aren't on the board. A
+/// factory is its machine's: the devs on the user's other machines are for the factories
+/// there, and aren't offered here. With a hub key the hub is still asked what it lists: a
+/// dev kept to its terminal here is only there, and so is one of the board's that runs on
+/// another machine (taken on before factories kept to their own), which is reached through
+/// it.
 async fn look(shop: &Arc<Shop>) {
     let own = crate::web::sid();
     let host = crate::web::hostname();
@@ -254,7 +258,7 @@ async fn look(shop: &Arc<Shop>) {
                         on_hub.insert(s.sid.clone());
                     }
                     let known = found.iter().any(|f| f.sid == s.sid);
-                    if s.dev && s.online && s.e2e && s.sid != own && !known {
+                    if offered(&s, own, &host) && !known {
                         found.push(Found {
                             sid: s.sid,
                             session_id: String::new(),
@@ -278,6 +282,11 @@ async fn look(shop: &Arc<Shop>) {
         }
     }
     let mut state = shop.state.lock().unwrap();
+    // Only the board's devs on other machines need the hub: with none, it's no one's
+    // problem that it can't be asked.
+    if !state.board.devs.iter().any(|d| d.host != host) {
+        problem = None;
+    }
     // A dev's conversation changes when it clears it, as it does once a ticket has shipped:
     // the board keeps up, so the dev is found by it if it's started again.
     let mut moved = false;
@@ -306,6 +315,13 @@ async fn look(shop: &Arc<Shop>) {
         drop(state);
         shop.changed();
     }
+}
+
+/// Whether a dev session the hub lists is one to offer the board: one that can be reached,
+/// on this machine (`host`), which tamale doesn't list itself (it's kept to its terminal).
+/// One on another machine is that machine's factory's.
+fn offered(session: &remote::HubSession, own: &str, host: &str) -> bool {
+    session.dev && session.online && session.e2e && session.sid != own && session.host == host
 }
 
 impl Shop {
@@ -364,6 +380,40 @@ mod tests {
             worker: false,
             note: String::new(),
             needs: false,
+        }
+    }
+
+    #[test]
+    fn only_this_machines_devs_are_offered_the_board() {
+        let listed = |host: &str| remote::HubSession {
+            sid: "aaaa".into(),
+            host: host.into(),
+            dev: true,
+            online: true,
+            e2e: true,
+            ..remote::HubSession::default()
+        };
+        // One kept to its terminal here, which only the hub lists.
+        assert!(offered(&listed("studio"), "ffff", "studio"));
+        // One on another machine is that machine's factory's, however reachable.
+        assert!(!offered(&listed("laptop"), "ffff", "studio"));
+        // And never the factory itself, one that's gone, or one that isn't a dev.
+        assert!(!offered(&listed("studio"), "aaaa", "studio"));
+        for not in [
+            remote::HubSession {
+                online: false,
+                ..listed("studio")
+            },
+            remote::HubSession {
+                e2e: false,
+                ..listed("studio")
+            },
+            remote::HubSession {
+                dev: false,
+                ..listed("studio")
+            },
+        ] {
+            assert!(!offered(&not, "ffff", "studio"));
         }
     }
 

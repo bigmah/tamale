@@ -97,7 +97,11 @@
 - `/backend` opens a backend picker; `/backend api|claude-code|codex|antigravity|<provider>` (e.g. `deepseek`) switches directly, keeping the conversation
 - `/login` signs in to Claude Code, Codex or Antigravity (with their backends; see [Backends](backends.md)). After a sign-in that ran out mid-turn, it asks again what that stopped (see [When a sign-in runs out](backends.md#when-a-sign-in-runs-out))
 - `/add-dir [path]` adds a directory to the agent's scope; without a path it opens a file tree
-  browser to pick one, and `/add-dir list` lists the current scope
+  browser to pick one (in the web UI and the desktop app, a folder picker), and
+  `/add-dir list` lists the current scope
+- `/rm-dir <path>` takes a directory `/add-dir` added back out of the scope: by its path, as
+  it was added or as the list shows it, or by its folder's name when only one has it. The
+  working directory stays. `/remove-dir` is the same
 - `/chef` goes to the tamale chef, which looks after all your sessions (see [The chef](chef.md)),
   starting it if it's off; `/chef off` stops it wherever it runs. The footer's **Chef** tab says
   **on** or **off**: `Enter` goes to it, and `x` on it stops it

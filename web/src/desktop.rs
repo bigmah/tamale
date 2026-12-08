@@ -207,7 +207,8 @@ fn Window() -> Element {
 /// With `--check-open=<id>` it goes to that session from the list first: one of this
 /// machine's by its number, one on another machine by its id on the hub.
 /// `--check-run=<file>` runs that script in the window instead (the body of an async
-/// function) and prints what it returns.
+/// function) and prints what it returns; with `--check-again` the address is then shown
+/// once more and the script run a second time.
 fn check() {
     let flag = |name: &str| std::env::args().any(|a| a == name);
     let value = |name: &str| std::env::args().find_map(|a| a.strip_prefix(name).map(String::from));
@@ -241,6 +242,16 @@ fn check() {
         {
             let returned = document::eval(&script).await;
             println!("RUN {}", returned.unwrap_or(Value::Null));
+            // The same session again, and the script again: the document is the one the
+            // first run left, so what it set up there has seen the session come back.
+            if flag("--check-again")
+                && let Some(place) = given()
+            {
+                host::show(place);
+                host::sleep(3000).await;
+                let returned = document::eval(&script).await;
+                println!("RUN {}", returned.unwrap_or(Value::Null));
+            }
             std::process::exit(0);
         }
         // With no session there's only the list to report.

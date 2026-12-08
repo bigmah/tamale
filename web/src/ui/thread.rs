@@ -34,9 +34,13 @@ enum Segment {
 pub fn Thread() -> Element {
     let app = use_context::<App>();
     let entries = app.entries.read().clone();
-    let hero = !entries.iter().any(|e| !matches!(*e.0, Entry::Info { .. }));
+    // Where what's here starts in the conversation: an entry is known by where it is in
+    // all of it, so the ones here stay as they are when earlier ones come.
+    let base = *app.base.read();
+    let hero = base == 0 && !entries.iter().any(|e| !matches!(*e.0, Entry::Info { .. }));
     let mut segments: Vec<Segment> = Vec::new();
     for (i, item) in entries.into_iter().enumerate() {
+        let i = base + i;
         if item.0.is_tool() {
             if let Some(Segment::Tools(_, run)) = segments.last_mut() {
                 run.push((i, item));
@@ -50,11 +54,46 @@ pub fn Thread() -> Element {
     rsx! {
         div { class: "thread", id: "thread",
             if hero { Hero {} }
+            if base > 0 { Earlier { key: "earlier-{base}", base } }
             for segment in segments {
                 match segment {
                     Segment::One(i, item) => rsx! { EntryView { key: "{i}-{item.0.kind()}", index: i, item } },
                     Segment::Tools(start, run) => rsx! { ToolRun { key: "tools-{start}", run } },
                 }
+            }
+        }
+    }
+}
+
+/// Above the earliest entry that's here while there are earlier ones: they come as the
+/// chat is scrolled back toward this, when it shows without scrolling (what's here is
+/// short), or when it's pressed.
+#[component]
+fn Earlier(base: usize) -> Element {
+    let app = use_context::<App>();
+    let loading = *app.older.read();
+    let id = format!("earlier-{base}");
+    use_future({
+        let id = id.clone();
+        move || {
+            let id = id.clone();
+            async move {
+                // Not as it's first drawn, at the top of a chat that then goes to its end.
+                host::next_frame().await;
+                host::next_frame().await;
+                host::visible(&id).await;
+                app.load_older();
+            }
+        }
+    });
+    rsx! {
+        div { class: "earlier", id: "{id}",
+            button {
+                class: "earlier-btn",
+                id: "earlier-btn",
+                disabled: loading,
+                onclick: move |_| app.load_older(),
+                if loading { "Loading earlier messages…" } else { "Show earlier messages" }
             }
         }
     }
@@ -247,11 +286,17 @@ fn CodeBlock(inner: String) -> Element {
     }
 }
 
+/// Given to what's drawn inside a factory's open ticket: what's said from there is for the
+/// ticket's dev, who wrote it, not for the session the page is on.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ForDev;
+
 /// An artifact, drawn in place (see `openui`), with a bar to talk about, revise, save,
 /// open or enlarge it. While it streams in, it's drawn as far as it has come.
 #[component]
 pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> Element {
     let app = use_context::<App>();
+    let for_dev = try_use_context::<ForDev>().is_some();
     let key = use_hook(|| format!("f{}", html::hash(&format!("{}", host::now_ms()))));
     let full = app.full.read().as_deref() == Some(key.as_str());
     let toggle = {
@@ -279,6 +324,12 @@ pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> El
         Vec::new()
     };
     let send = Callback::new(move |text: String| {
+        // A review's artifact is its dev's: what it sends goes to that dev's conversation.
+        if for_dev {
+            app.close_full();
+            app.tell_dev(&text);
+            return;
+        }
         let from_lesson = openui::lesson::parse(&text).is_some();
         if !from_lesson {
             app.close_full();
@@ -331,7 +382,12 @@ pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> El
                         title: "Revise this artifact",
                         onclick: move |_| {
                             app.close_full();
-                            app.set_input(format!("Revise the \"{t2}\" artifact: "));
+                            let ask = format!("Revise the \"{t2}\" artifact: ");
+                            if for_dev {
+                                app.write_to_dev(&ask);
+                            } else {
+                                app.set_input(ask);
+                            }
                         },
                         {icon(I::Edit)}
                     }

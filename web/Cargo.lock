@@ -3667,6 +3667,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-web-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5383,6 +5395,7 @@ name = "tamale-web"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "dioxus",
  "futures-channel",
  "futures-util",
@@ -5390,6 +5403,9 @@ dependencies = [
  "gloo-timers",
  "js-sys",
  "libc",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "openui",
  "openui-dioxus",
  "pullspace",

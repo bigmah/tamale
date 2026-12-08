@@ -60,7 +60,18 @@ impl App {
     }
 
     pub fn connect(mut self) {
-        let url = self.place.read().ws_url.clone();
+        let url = {
+            let place = self.place.read();
+            // Straight to tamale, the address says how much to start with; through a hub
+            // it's said in the handshake (see `sealed_frame`).
+            match place.hub {
+                None => with_tail(&place.ws_url),
+                Some(_) => place.ws_url.clone(),
+            }
+        };
+        // Whatever it sends first is the session as it is now.
+        self.mem.write().welcome = true;
+        self.older.set(false);
         let (socket, mut events) = match host::Socket::connect(&url) {
             Ok(pair) => pair,
             Err(_) => return self.reconnect_later(0.0),
@@ -209,7 +220,9 @@ impl App {
                     .as_slice()
                     .try_into()
                     .map_err(|_| "The key isn't 32 bytes.".to_string())?;
-                let (hs, first) = e2e::Keys::from_psk(psk).initiate(&sid, &nonce, b"{\"v\":1}")?;
+                let hello = json!({ "v": 1, "tail": crate::app::TAIL }).to_string();
+                let (hs, first) =
+                    e2e::Keys::from_psk(psk).initiate(&sid, &nonce, hello.as_bytes())?;
                 let socket = {
                     let mut c = self.conn.write();
                     c.handshake = Some(hs);
@@ -491,4 +504,27 @@ fn with(mut base: Value, body: Value) -> Value {
 
 fn web_log(message: &str) {
     dioxus::logger::tracing::warn!("{message}");
+}
+
+/// A socket's address, asking for the end of the conversation rather than all of it.
+fn with_tail(url: &str) -> String {
+    let joint = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{joint}tail={}", crate::app::TAIL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_socket_straight_to_tamale_asks_for_the_end_of_the_conversation() {
+        assert_eq!(
+            with_tail("ws://127.0.0.1:53124/ws?t=abc123"),
+            format!("ws://127.0.0.1:53124/ws?t=abc123&tail={}", crate::app::TAIL)
+        );
+        assert_eq!(
+            with_tail("ws://127.0.0.1:53124/ws"),
+            format!("ws://127.0.0.1:53124/ws?tail={}", crate::app::TAIL)
+        );
+    }
 }

@@ -48,7 +48,18 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
 
 - **Chat.** Replies are rendered as markdown, with highlighted code blocks and copy
   buttons. Tool calls appear as compact steps that open to show their output; long runs
-  fold. Type `/` for a menu of commands. `Enter` sends (or queues while the agent works),
+  fold. Type `/` for a menu of commands. Once a command that takes one of a few things is
+  typed, the menu lists them: the levels after `/effort `, the modes after
+  `/permissions `, `pause`, `resume` and `clear` after `/goal `, the directories you've
+  added after `/rm-dir `. `↑`/`↓` move, `Enter` takes one and sends it, `Tab` only writes
+  it; anything else you type goes as you typed it. `/add-dir` alone opens a folder picker
+  (see [Additional directories](configuration.md#additional-directories)). `/factory`,
+  `/dev` and `/chef` lead to another session: the desktop app goes there, as a terminal
+  does, and a page in a browser says which session it is.
+  A long conversation opens with its last hundred or so entries; the ones before come a
+  page at a time as you scroll back toward them (or press **Show earlier messages**), and
+  what's on screen stays where it is while they do. So a session with thousands of entries
+  opens as fast as a new one. `Enter` sends (or queues while the agent works),
   `Shift+Enter` adds a new line, `↑`/`↓` recall earlier prompts and `Esc` interrupts.
   Approvals appear above the prompt: answer with the buttons or `y`, `a` and `n`.
   The agent's questions do too, as a card: click options (or press `1`–`9`), type your own
@@ -223,9 +234,9 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
     screen. The key stays out of the prompt: tamale hands it (and the chosen voice) to the
     agent's commands as `TAMALE_GEMINI_KEY` and `TAMALE_GEMINI_VOICE`. Ask for a silent
     video to skip it; if the speech fails, the video renders silently at the same pace.
-- Commands that open a picker in the terminal (`/effort`, `/resume`, `/rewind`) explain
-  their argument forms instead. `/login` still runs in the
-  terminal.
+- Commands that open a picker in the terminal (`/resume`, `/rewind`) explain their
+  argument forms instead; `/effort`'s levels are in the command menu. `/login` still runs
+  in the terminal.
 
 The address works the same way as `/browser`'s: the server listens only on 127.0.0.1
 with a random token, and checks the `Host` and `Origin` headers. The page also sends a
@@ -240,7 +251,11 @@ same app, drawing that one document (carried as JSON data in the page) on its ow
 **How it works.** `src/web.rs` sends JSON over a WebSocket. Assistant markdown is turned
 into HTML in tamale (`src/web/render.rs`, which uses pulldown-cmark), and code is
 highlighted with syntect into token classes that the stylesheet colours. Each sync sends
-only the entries that changed since the last one, at most every 40 ms. Reads of the
+only the entries that changed since the last one, at most every 40 ms. A page asks for the
+end of the conversation as it connects (`tail=<entries>` beside its token, or in the
+handshake through a hub) and gets that much, at most 512 KB; `{"t":"older","before":n}`
+gets the page before entry `n`, as the iPhone app asks. Without `tail` a client gets all
+of it, as before. Reads of the
 workspace's files and changes are answered by the server task itself (`src/web/pullspace.rs`
 and `src/web/diff.rs`).
 
@@ -322,7 +337,10 @@ rows that wait for you in its title.
 In the app, the sessions running in the background on this machine come from
 `tamale ls --json`. Click one to go to it, which asks it to serve the web UI's socket (`tamale web <id>`, below);
 `Alt+↑`/`Alt+↓` moves between them and `Alt+1`–`9` jumps. One session is on screen at a
-time, and leaving it ends everything the window was doing for it. The app starts on the one
+time, and leaving it ends everything the window was doing for it. What it showed is kept
+while the app runs (the end of the conversation, and the artifacts it had fetched), so
+going back to a session draws it at once, before it has even connected; what happened
+meanwhile joins it when it has. The app starts on the one
 it showed last if that's still running, else on the one here that did something last. ✕ on
 a row's hover closes that session, after asking. Drag the line beside the list to resize it,
 or all the way left to put it away; a click on the line (or ⌘O) brings it back, and a
@@ -352,10 +370,26 @@ opens that session in the app instead; a hub's own address opens in your browser
 keys and whatever other keys that browser holds. **Start factory**, above it (File → Open
 Factory, ⇧⌘F), starts this machine's [factory](factory.md) with `tamale web factory` and
 shows its board; with the factory running already it says **Open factory** and goes to it.
+Started with one of this machine's sessions on screen, the factory runs on that session's
+backend.
 With no session on screen (none
 is running, or the one that was has ended) its side says so, as the hub's does. They're
 ordinary background sessions: closing the window leaves them running, and `tamale attach`
 picks them up in a terminal.
+
+<a id="notifications"></a>**Notifications.** The app posts a notification when a session
+in its list comes to wait for you: a dev's work up for your verdict (`Your verdict · T-3`,
+under the ticket's title), a tool call to allow, a sign-in that ran out. On this machine or,
+with a hub key, any of your others (those say which machine). Each is said once, when it
+starts waiting; not for the session you're looking at, which says so itself, and not for
+what was already waiting when the app started. A factory with work up for a verdict leaves
+it to the dev whose work it is, so one review is one notification. The app looks through
+the sessions every 5 seconds (a hub's every 15) whether or not its window can be seen:
+minimized, behind other windows or on another desktop is when it matters. On macOS, from
+`TamaleWeb.app`, they're the system's own: it asks once whether tamale may send them,
+they follow your settings for it, and clicking one brings the app forward, where the list
+marks who waits. The app run straight from a build posts them through `osascript`
+instead, and on Linux through `notify-send`.
 
 The list is the hub page's, redrawn by the app (`web/src/rail.rs`) with the hub's own rules
 (`web/src/rail.css`, kept in step with `hub/static/hub.css`). The session beside it is the
@@ -371,7 +405,9 @@ works, `--check` prints what the window shows as JSON and quits (the list of ses
 on a session the chat, then the code view); `--check-open=<id>` goes to that session from
 the list first (one on another machine by its id on the hub), `--check-again` shows the
 address it was given a second time, and `--check-run=<file>` runs a script of yours in the
-window and prints what it returns. `cd web && cargo test` runs the app's tests natively,
+window and prints what it returns (with `--check-again`, once more after the address is
+shown again, in the same document, so the script can see a session come back).
+`cd web && cargo test` runs the app's tests natively,
 the native host's among them. To try the hub's side without touching your own, run a hub
 on this machine ([self-hosting](self-hosting.md#try-it-locally-first)) and start the app
 with its `TAMALE_HUB_URL` and a key made there.

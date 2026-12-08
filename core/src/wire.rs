@@ -403,9 +403,10 @@ pub struct Dev {
 pub struct Factory {
     pub tickets: Vec<Ticket>,
     pub devs: Vec<FactoryDev>,
-    /// Dev sessions running that aren't on the board yet.
+    /// Dev sessions running on the factory's machine that aren't on the board yet.
     pub available: Vec<FactoryDev>,
-    /// Why devs on other machines can't be reached (no key, the hub's down), if they can't.
+    /// Why the board's devs on other machines can't be reached (no key, the hub's down), if
+    /// it has any and they can't.
     pub problem: Option<String>,
     /// Tickets taken off the board, which can be put back: the latest to go first.
     #[serde(skip_serializing_if = "Vec::is_empty")]

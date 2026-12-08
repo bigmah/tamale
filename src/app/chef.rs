@@ -454,6 +454,16 @@ impl App {
             },
             workspace: self.workspace.clone(),
         };
+        self.look_and_answer(turn)
+    }
+
+    /// Runs `turn` apart from the conversation, on this session's backend, where it may
+    /// read but not change anything. Resolves to what it said last and whether that's an
+    /// error.
+    pub(super) fn look_and_answer(
+        &self,
+        turn: backend::Turn,
+    ) -> BoxFuture<'static, (String, bool)> {
         let policy = self.permissions.lock().unwrap().look_only();
         let ctx = TurnCtx::new(Arc::new(Mutex::new(policy)), None);
         let backend = self.backend.clone();
@@ -470,9 +480,7 @@ impl App {
                         AgentEvent::Approve { reply, .. } => {
                             let _ = reply.send(Approval::Deny {
                                 reason: Some(
-                                    "A side question can only look; answer with what you can \
-                                     read."
-                                        .into(),
+                                    "This run can only look; answer with what you can read.".into(),
                                 ),
                             });
                         }

@@ -3,7 +3,8 @@
 //! [`Shop`], so everything the page asks of it happens as it would; only the devs are
 //! made up. Each goes through the motions of a ticket, a few seconds a step: it takes
 //! the ticket, works, puts up a review (of the change in `worktree`, so the code view has
-//! something to read), and on a verdict ships it or goes another round.
+//! something to read), and on a verdict ships it or goes another round. What's said to it
+//! about a review it takes into its conversation and replies to, as a dev would.
 
 use std::path::Path;
 use std::time::Duration;
@@ -241,10 +242,29 @@ impl Shop {
                 ),
             ] {
                 let live = state.live.get_mut(dev).unwrap();
+                let up = phase == "review";
                 live.dev = Some(wire::Dev {
                     ticket: ticket.into(),
                     phase: phase.into(),
                     round: 1,
+                    // The review that's up is still its dev's to say, after a later turn.
+                    headline: if up {
+                        "Rate limits on search, with tests".into()
+                    } else {
+                        String::new()
+                    },
+                    review: if up { review() } else { String::new() },
+                    branch: if up {
+                        "tamale/rate-limits".into()
+                    } else {
+                        String::new()
+                    },
+                    worktree: if up {
+                        worktree.display().to_string()
+                    } else {
+                        String::new()
+                    },
+                    base: if up { base.into() } else { String::new() },
                     ..wire::Dev::default()
                 });
                 if let Some(status) = &mut live.status {
@@ -273,6 +293,8 @@ async fn stand_in_dev(
 ) {
     let mut ticket = String::new();
     let mut round = 0;
+    // How much of a conversation it has had.
+    let mut entries = 0;
     let says = |shop: &Shop,
                 ticket: &str,
                 phase: &str,
@@ -393,6 +415,48 @@ async fn stand_in_dev(
                         error: false,
                     },
                 );
+            }
+            // Something said about its review, in its conversation: it takes it in, works
+            // a moment, and replies. The ticket stays where it is.
+            "send" => {
+                let text = message["text"].as_str().unwrap_or("").to_string();
+                let turn = |running: bool, step: &str| {
+                    shop.heard(
+                        &id,
+                        Heard::Status(Box::new(wire::Status {
+                            dev: true,
+                            model: "Claude Opus 5.5".into(),
+                            running,
+                            step: step.into(),
+                            ..wire::Status::default()
+                        })),
+                    );
+                };
+                let reply = format!(
+                    "Looked at it again. On “{}”: the bucket is keyed by the client's API key in `src/limit.rs`, and falls back to its address when there's none. **Nothing changes** unless you send it back.",
+                    first_line(&text, 80)
+                );
+                let items = vec![Entry::User(text)];
+                shop.heard(
+                    &id,
+                    Heard::Entries {
+                        from: entries,
+                        items,
+                    },
+                );
+                entries += 1;
+                turn(true, "Read src/limit.rs");
+                tokio::time::sleep(STEP).await;
+                let items = vec![Entry::Assistant(reply)];
+                shop.heard(
+                    &id,
+                    Heard::Entries {
+                        from: entries,
+                        items,
+                    },
+                );
+                entries += 1;
+                turn(false, "");
             }
             "interrupt" => says(&shop, &ticket, "idle", round, "", "", ""),
             _ => {}

@@ -4,6 +4,7 @@
 //! through `bridge.js`, a small script in the window that keeps the app told of what it
 //! would otherwise read there and does what it's asked.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -43,6 +44,8 @@ struct Seen {
     boxes: HashMap<String, (f64, f64, f64, f64)>,
     /// How far each scroller is from its end, by id.
     gaps: HashMap<String, f64>,
+    /// How far each is from its start.
+    tops: HashMap<String, f64>,
     /// The prompt's selection, in UTF-16 units.
     selection: (usize, usize),
 }
@@ -56,6 +59,7 @@ impl Default for Seen {
             height: 860.0,
             boxes: HashMap::new(),
             gaps: HashMap::new(),
+            tops: HashMap::new(),
             selection: (0, 0),
         }
     }
@@ -69,12 +73,18 @@ struct State {
     events: Option<UnboundedSender<HostEvent>>,
     /// Draws the session at `place` (see [`set_show`]).
     show: Option<Rc<dyn Fn()>>,
+    /// Goes to another of this machine's sessions (see [`set_go_to`]).
+    go_to: Option<Rc<dyn Fn(u32)>>,
     around: Option<AroundKeys>,
     /// What `blob_url` handed out, by number.
     blobs: HashMap<u64, (Rc<Vec<u8>>, String)>,
     next_blob: u64,
     /// What's remembered between runs, once read.
     store: Option<Map<String, Value>>,
+    /// What sessions' pages left for the next time they're shown (see [`keep`]), each with
+    /// when it was last asked for or left.
+    kept: HashMap<String, (u64, Rc<dyn Any>)>,
+    kept_at: u64,
 }
 
 thread_local! {
@@ -99,7 +109,33 @@ fn lit(text: &str) -> String {
 
 /// The session to show next, set before it's drawn.
 pub fn set_place(place: Place) {
+    if let Ok(mut looked) = LOOKED.lock() {
+        looked.session = place.session;
+        looked.sid = place.sid.clone();
+    }
     state(|s| s.place = place);
+}
+
+/// Which session the window shows and whether it's being looked at, where what runs off
+/// the window's thread can read it (everything else here is that thread's alone).
+struct Looked {
+    /// The window can be seen and has the focus.
+    focus: bool,
+    session: Option<u32>,
+    sid: String,
+}
+
+static LOOKED: std::sync::Mutex<Looked> = std::sync::Mutex::new(Looked {
+    focus: false,
+    session: None,
+    sid: String::new(),
+});
+
+/// The session being looked at, if the window has the focus: its number among this
+/// machine's if it's one of them, and its id on a hub. Safe to ask from any thread.
+pub fn looked_at() -> Option<(Option<u32>, String)> {
+    let looked = LOOKED.lock().ok()?;
+    looked.focus.then(|| (looked.session, looked.sid.clone()))
 }
 
 pub fn place() -> Place {
@@ -113,6 +149,29 @@ pub fn forget_key() {}
 /// the window's own to say (see `desktop.rs`).
 pub fn set_show(show: Rc<dyn Fn()>) {
     state(|s| s.show = Some(show));
+}
+
+/// What goes to another of this machine's sessions, by its server's id: the window's own
+/// to say (see `rail.rs`), since it keeps the list of them.
+pub fn set_go_to(go_to: Rc<dyn Fn(u32)>) {
+    state(|s| s.go_to = Some(go_to));
+}
+
+/// Puts another of this machine's sessions (server `id`) in place of the one on screen:
+/// the one it just started or went to (`/factory`, `/dev`, `/chef`), as a terminal would
+/// switch to it. `false` when the session on screen is another machine's, whose ids mean
+/// nothing here.
+pub fn go_to_session(id: u32) -> bool {
+    if place().session.is_none() {
+        return false;
+    }
+    match state(|s| s.go_to.clone()) {
+        Some(go_to) => {
+            go_to(id);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Puts the session at `place` on screen, and remembers which it is for the next start.
@@ -132,9 +191,10 @@ pub use super::hub::{
     HubSession, end_hub_session, forget_hub_sessions, host_name, hub_sessions, open_hub_session,
 };
 pub use super::local::{
-    choose_folder, end_session, latest, open_address, open_session, place_at, sessions,
+    choose_folder, end_session, go_to, latest, open_address, open_session, place_at, sessions,
     start_factory, start_session, tilde,
 };
+pub use super::notify::{keep_listening, notify};
 
 /// Keys the window answers before the session on screen does: what's around the session
 /// (see `rail.rs`) takes those that go between sessions, and all of them while it asks
@@ -154,6 +214,13 @@ fn tell(event: HostEvent) {
 
 // ---------------------------------------------------------------- sockets
 
+/// Whether `url` is the session's socket (`own`), with or without saying how much of the
+/// conversation to start with.
+fn own_socket(own: &str, url: &str) -> bool {
+    url.strip_prefix(own)
+        .is_some_and(|ask| ask.is_empty() || ask.starts_with("&tail=") || ask.starts_with("?tail="))
+}
+
 /// A WebSocket. Its events come on the receiver `connect` returns, in order.
 pub struct Socket {
     out: tokio::sync::mpsc::UnboundedSender<String>,
@@ -171,7 +238,7 @@ impl Socket {
         // This is that page, drawn here instead. A hub takes the key's word for it, as it
         // does from tamale's terminal: a native client has no cookie to show.
         let session = state(|s| {
-            (s.place.ws_url == url).then(|| (s.place.base.clone(), s.place.hub.is_some()))
+            own_socket(&s.place.ws_url, url).then(|| (s.place.base.clone(), s.place.hub.is_some()))
         });
         let said = match session {
             Some((_, true)) => hub::bearer().map(|bearer| ("Authorization", bearer)),
@@ -445,6 +512,56 @@ pub fn near_bottom(id: &str, within: f64) -> bool {
     state(|s| s.seen.gaps.get(id).is_none_or(|gap| *gap < within))
 }
 
+/// Whether the scroller `id` is within `within` of its start, as of its last scroll.
+pub fn near_top(id: &str, within: f64) -> bool {
+    state(|s| s.seen.tops.get(id).is_some_and(|top| *top < within))
+}
+
+/// Keeps what's showing in the scroller `id` where it is while what's above it grows:
+/// called just before the app puts more there.
+pub fn keep_place(id: &str) {
+    run(format!("window.tamale.keepPlace({});", lit(id)));
+}
+
+/// How many sessions' pages are kept for: the ones gone to most lately.
+const KEPT_SESSIONS: usize = 24;
+
+/// What the page of the session kept as `key` left for the next time the window shows that
+/// session, if it has been shown since the app started: the window goes between sessions,
+/// and each one's page starts from this rather than from nothing.
+pub fn kept<T: 'static>(key: &str) -> Option<Rc<T>> {
+    state(|s| {
+        s.kept_at += 1;
+        let at = s.kept_at;
+        let (used, value) = s.kept.get_mut(key)?;
+        *used = at;
+        value.clone().downcast::<T>().ok()
+    })
+}
+
+/// Leaves `value` for the next page of the session kept as `key`. Only so many are kept:
+/// the one that's been left alone longest goes first.
+pub fn keep<T: 'static>(key: &str, value: Rc<T>) {
+    if key.is_empty() {
+        return;
+    }
+    state(|s| {
+        s.kept_at += 1;
+        s.kept.insert(key.to_string(), (s.kept_at, value));
+        while s.kept.len() > KEPT_SESSIONS {
+            let oldest = s
+                .kept
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => s.kept.remove(&key),
+                None => break,
+            };
+        }
+    });
+}
+
 pub fn scroll_to_bottom(id: &str, smooth: bool) {
     run(format!(
         "window.tamale.scrollToBottom({}, {smooth});",
@@ -680,6 +797,9 @@ pub fn serve(request: AssetRequest, responder: RequestAsyncResponder) {
     let answer = match (path, told) {
         ("snapshot", Some(told)) => {
             if let Ok(seen) = serde_json::from_value::<Seen>(told) {
+                if let Ok(mut looked) = LOOKED.lock() {
+                    looked.focus = seen.focus && !seen.hidden;
+                }
                 state(|s| s.seen = seen);
             }
             json!({})
@@ -1022,6 +1142,46 @@ mod tests {
     /// What `uninstall` does to the state, without the window it also tidies.
     fn uninstall_state() {
         state(|s| s.blobs.clear());
+    }
+
+    #[test]
+    fn the_sessions_socket_is_its_own_whatever_it_asks_to_start_with() {
+        let own = "ws://127.0.0.1:53124/ws?t=abc123";
+        assert!(own_socket(own, own));
+        assert!(own_socket(own, "ws://127.0.0.1:53124/ws?t=abc123&tail=100"));
+        assert!(own_socket(
+            "wss://sid.hub.example/ws",
+            "wss://sid.hub.example/ws?tail=100"
+        ));
+        // Another address, or another token, isn't.
+        assert!(!own_socket(own, "ws://127.0.0.1:53124/ws?t=abc1234"));
+        assert!(!own_socket(own, "ws://127.0.0.1:53124/ws?t=abc123&other=1"));
+        assert!(!own_socket(own, "ws://127.0.0.1:9/ws?t=abc123"));
+    }
+
+    #[test]
+    fn what_a_sessions_page_leaves_is_there_for_its_next_and_only_so_many_are_kept() {
+        let key = |n: usize| format!("ws://127.0.0.1:{n}/ws");
+        assert!(kept::<String>(&key(0)).is_none());
+        keep(&key(0), Rc::new("first".to_string()));
+        assert_eq!(
+            kept::<String>(&key(0)).as_deref().map(String::as_str),
+            Some("first")
+        );
+        // It's what was left, not something else by the same name; and nothing's kept
+        // for no session at all.
+        assert!(kept::<u32>(&key(0)).is_none());
+        keep("", Rc::new(1u32));
+        assert!(kept::<u32>("").is_none());
+        // Past the limit, the one left alone longest goes: not the one just asked for.
+        for n in 1..KEPT_SESSIONS {
+            keep(&key(n), Rc::new(n.to_string()));
+        }
+        assert!(kept::<String>(&key(0)).is_some());
+        keep(&key(KEPT_SESSIONS), Rc::new("last".to_string()));
+        assert!(kept::<String>(&key(1)).is_none());
+        assert!(kept::<String>(&key(0)).is_some());
+        assert!(kept::<String>(&key(KEPT_SESSIONS)).is_some());
     }
 
     #[test]

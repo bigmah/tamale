@@ -15,6 +15,12 @@ Factory, ⇧⌘F) starts it and shows its board, or goes to it if it's running (
 says **Open factory** then). `tamale web factory` does the same for a program: it starts
 the factory in the background if it isn't running and prints its page's address.
 
+A factory runs on the backend of whatever started it: the session `/factory` was typed in,
+or the one on screen when the app's button was pressed (`tamale web factory <id>` names it
+for a program), the login it's signed in with and a backend chosen in its picker included.
+Started from a shell, it's the one your config and environment give. Its devs get the same
+(see [Devs](#devs)).
+
 Three kinds of session take part:
 
 | | What it does | Started by |
@@ -88,9 +94,9 @@ in the conversation that has it.
 
 ## The board
 
-The factory's page has the chat on one side and the board on the other (the switch in the
-top bar shows either alone; `⌘B` flips between them). The iPhone app has a board of its own, with
-the same actions: see [The factory](ios.md#the-factory) there.
+The factory's page opens on the board. The switch in the top bar shows the chat instead, or
+the two side by side; `⌘B` flips between the board and the chat. The iPhone app has a board
+of its own, with the same actions: see [The factory](ios.md#the-factory) there.
 
 - **Columns**: Backlog, In progress, Review, Done. Drag a card between Backlog, In progress
   and Done, or use the buttons on it. A ticket only reaches Review through a dev.
@@ -98,32 +104,46 @@ the same actions: see [The factory](ios.md#the-factory) there.
   the dev picker and **Start**; with no dev picked, the picker says where Start will find
   or start one, and **Start a new dev…** opens the devs with the ticket's repository
   ready to start one in. A working one shows what its dev is doing now.
-- **+ Ticket** opens the form. Click a ticket that hasn't started to change it.
+- **+ Ticket** opens the form. Click a ticket that hasn't started to change it. A new
+  ticket's form starts with a box for a note: say what you want in a line or a paragraph
+  and **Draft** (or Enter) fills the form in from it: title, project, repositories, effort,
+  description, acceptance criteria and ship plan. It's written by a separate look-only run
+  on the factory's backend, which reads the code in the ticket's repository when the form
+  names one on this machine, so the description can point at real files. Nothing is on the
+  board until you save: change what it wrote, or change the note and **Redraft**. What you'd
+  already typed in a field the draft leaves out is kept.
 - **The trash**, beside **+ Ticket**: **Move to trash** in a ticket's form, or a card
   dragged onto it, takes the ticket off the board. Open it to **Restore** one where it was,
   or **Delete** it for good; **Empty trash** deletes them all. A ticket goes for good 30
   days after it was put there. One a dev has has to be taken back first.
 - The header names the factory's **machine**: a machine has one factory, and its board is
   for the work done there.
-- **Devs**, along the bottom: each dev, whether it can be reached, and what it's on (one on
-  another machine says which). Click for the list, by machine (the factory's own first),
-  where you take on a running dev, start one in a repository on this machine, or remove
-  one from the board (its session keeps running).
+- **Devs**, along the bottom: each dev, whether it can be reached, and what it's on. Click
+  for the list, where you take on a dev that's running on this machine and isn't on the
+  board (**Running, not on the board**), start one in a repository here, or remove one
+  from the board (its session keeps running).
 
 ### Reviewing
 
-Click **Review** on a ticket in the Review column. One screen has everything the verdict
-needs:
+Click **Review** on a ticket in the Review column. It takes the whole page, and has
+everything the verdict needs:
 
 - **The review**, as the dev wrote it, with its artifact drawn as in any session:
   screenshots and recordings of the change included, when the worker could take them (see
   [Pictures and recordings](web.md#pictures-and-recordings)).
-- **The change**, beside it: the code view (pullspace) on what the dev's branch has
-  committed since the ticket began, which is what a go ships. On a narrow screen, the
-  **Review / Change** switch shows one at a time. This needs the dev to run on the same
-  machine as the factory; for a dev elsewhere, open the dev's own session to read the code.
-- **Ask the dev**: a question its agent answers from its whole conversation, without the
-  question joining it, so asking doesn't disturb the ticket. Answers show under the review.
+- **The change**: the code view (pullspace) on what the dev's branch has committed since
+  the ticket began, which is what a go ships. This needs the dev to run on the same machine
+  as the factory; for a dev elsewhere, open the dev's own session to read the code.
+- **Review / Both / Change**, the switch in its header, shows the review alone, the two side
+  by side, or the change alone, as the top bar's switch does for a session's chat and code.
+  Side by side, drag the line between them. The page remembers which you chose; a narrow
+  screen has one at a time.
+- **Say something to the dev**, under the review: it goes into the dev's own conversation,
+  as if you'd typed it there, and the dev acts on it. Its reply shows under the review when
+  its turn ends. So does what an artifact in the review sends (a button in it, **Revise**),
+  and a line of the change you quote from the code view: all of it is said to the dev whose
+  work it is, not in the factory's chat. The ticket stays up for review while you talk; the
+  review is the one the dev submitted, until it submits another.
 - **Go** asks once more before it ships. **No go…** takes your feedback first.
 
 Earlier no goes stay listed with the review, so you can see what you asked for.
@@ -149,7 +169,8 @@ loop with you in its own session:
   the code view reads the worker's branch while the ticket is open.
 
 A dev the factory starts (or `/dev` starts) uses the factory's backend, the login it's
-signed in with included, even one chosen in its picker rather than set in your config. A
+signed in with included, even one chosen in its picker rather than set in your config;
+and the factory has the backend of the session that started it. A
 dev with no backend at all, one you started yourself on a machine without
 `ANTHROPIC_API_KEY`, say, says **Needs a backend** on the board and in the session lists;
 its page lists the backends to choose from, and a ticket sent to it meanwhile starts as
@@ -166,14 +187,18 @@ out](backends.md#when-a-sign-in-runs-out)).
 
 ### Where devs run
 
-| The dev is | The factory reaches it | Needs |
-| --- | --- | --- |
-| On the factory's machine | Directly | Nothing |
-| On another machine | Through your hub, sealed end to end, as the chef reaches sessions | `TAMALE_HUB_KEY` on both machines (see [Remote access](remote-access.md)) |
+A factory is its machine's. Its devs run there, and it reaches them directly: nothing to
+set up. **Running, not on the board** lists this machine's dev sessions and no others; a
+dev on another of your machines is for the factory there, and isn't offered here, whatever
+your hub key reaches. Each machine's board is its own.
 
 A dev connects to the hub as it starts when there's a key, and so does the factory, so
-both are in your session list on your other devices. Dev sessions the factory can see that
-aren't on the board yet are offered under **Devs**.
+both are in your session list on your other devices.
+
+A board that took on a dev on another machine before factories kept to their own still
+has it, and reaches it through your hub, sealed end to end (`TAMALE_HUB_KEY` on both
+machines; see [Remote access](remote-access.md)). Remove it under **Devs** to be rid of
+it.
 
 ## The factory's agent
 
@@ -214,10 +239,12 @@ by status, and counts one with a review waiting as needing you.
 
 ## Tickets from anywhere
 
-Any session on the machine can write tickets onto its factory's board with its
-`create_tickets` tool: ask it for a ticket, or to turn a larger directive into tickets, and
-it writes them with what it knows from the conversation and the code. `tamale tickets add`
-does the same from a script. See [Tickets](tools.md#tickets).
+Any session on the machine works with its factory's board: `create_tickets` writes
+tickets onto it (ask for a ticket, or to turn a larger directive into tickets, and it
+writes them with what it knows from the conversation and the code), `read_tickets` lists
+the board or reads one ticket in full, and `edit_ticket` changes one. `tamale tickets`
+does the same from a script: `add`, `list`, `show`, `edit` and `rm`. See
+[Tickets](tools.md#tickets).
 
 ## What's kept where
 

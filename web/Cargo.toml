@@ -69,6 +69,17 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Keeps the page's rules out of pullspace's box, as tamale's server does for the page.
 pullspace-embed = { git = "https://github.com/bigmah/pullspace", rev = "b24a7c8790102c66982959aeb62e35a97389f8ef", default-features = false }
 
+# Notifications (src/host/notify.rs): the system's own, as the app in its bundle. The
+# same bindings the window is built on.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString", "NSError", "NSProcessInfo"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "block2", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound",
+    "UNNotificationTrigger", "UNUserNotificationCenter",
+] }
+block2 = "0.6"
+
 # `--release` is the desktop app's: built for speed. The page is built for size, which
 # tamale's build.rs asks for when it builds this crate for the browser.
 

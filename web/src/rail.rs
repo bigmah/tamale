@@ -198,6 +198,18 @@ impl Listed {
         }
     }
 
+    /// What it waits for the user to do, if it's waiting: in a few words.
+    fn waits_for(&self) -> Option<String> {
+        if self.asks() {
+            return Some("Waiting for you to allow a step".into());
+        }
+        match self.standing() {
+            (_, false) => None,
+            ("", true) => Some("Waiting for you".into()),
+            (note, true) => Some(note.to_string()),
+        }
+    }
+
     /// Its folder, as its machine shows it.
     fn cwd(&self) -> String {
         match self {
@@ -395,6 +407,12 @@ impl Rail {
         };
         host::set_show(Rc::new(move || rail.shown()));
         let runtime = dioxus::core::Runtime::current();
+        // The session on screen led to another (`/factory`, `/dev`, `/chef` typed in it).
+        let in_rail = runtime.clone();
+        host::set_go_to(Rc::new(move |id| {
+            let _guard = dioxus::core::RuntimeGuard::new(in_rail.clone());
+            in_rail.in_scope(rail.scope, || rail.go_to(id))
+        }));
         host::set_around_keys(Rc::new(move |key: &host::Key| {
             let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
             runtime.in_scope(rail.scope, || rail.key(key))
@@ -436,6 +454,7 @@ impl Rail {
                 self.pause(3000).await;
             }
         });
+        watch_waiting();
     }
 
     /// Waits until a list is due again: after `ms`, or `HIDDEN` while the window can't be
@@ -607,6 +626,22 @@ impl Rail {
                 Err(why) => self.problem.set(Some(why)),
             },
         }
+    }
+
+    /// Goes to session `id` of this machine's, which the one on screen started or went to:
+    /// it may not be in the list yet.
+    fn go_to(mut self, id: u32) {
+        if self.on_screen() == Some(Which::Here(id)) {
+            return;
+        }
+        self.problem.set(None);
+        self.run(async move {
+            let went = host::go_to(id).await;
+            self.list().await;
+            if let Err(why) = went {
+                self.problem.set(Some(why));
+            }
+        });
     }
 
     /// Goes to the session before or after the one on screen, around the ends, or to the
@@ -805,8 +840,13 @@ impl Rail {
         }
         self.problem.set(None);
         self.starting_factory.set(true);
+        // Started from a session of this machine's, it runs on that session's backend.
+        let from = match self.on_screen() {
+            Some(Which::Here(id)) => Some(id),
+            _ => None,
+        };
         self.run(async move {
-            let started = host::start_factory().await;
+            let started = host::start_factory(from).await;
             // Listed before the button says it's running.
             self.list().await;
             self.starting_factory.set(false);
@@ -902,6 +942,114 @@ fn listed(here: &[Session], there: &[HubSession], this: &str) -> Vec<Listed> {
         )
     });
     rows
+}
+
+/// A session that has come to wait for the user, as the desktop is told of it.
+#[derive(Clone, PartialEq, Debug)]
+struct Notice {
+    which: Which,
+    /// What the session is called.
+    title: String,
+    /// What it waits for, and where it is if that's another machine.
+    body: String,
+}
+
+impl Notice {
+    /// What the notification is known by, so a session has one at a time.
+    fn id(&self) -> String {
+        match &self.which {
+            Which::Here(id) => format!("session-{id}"),
+            Which::There(sid) => format!("session-{sid}"),
+        }
+    }
+}
+
+/// Those of `rows` that wait for the user and didn't when the lists were last looked
+/// through (`waited`), in the list's order. A factory with work up for a verdict says
+/// nothing while a dev on its machine waits: it's that dev's work, and the dev says so.
+fn newly_waiting(rows: &[Listed], waited: &HashSet<Which>, this: &str) -> Vec<Notice> {
+    let dev_waits = |host: &str| {
+        rows.iter().any(|row| {
+            row.kind() == Kind::Dev && row.host(this) == host && row.waits_for().is_some()
+        })
+    };
+    rows.iter()
+        .filter(|row| row.doing() != Doing::Offline && !waited.contains(&row.which()))
+        .filter_map(|row| {
+            let what = row.waits_for()?;
+            let host = row.host(this);
+            let devs = row.kind() == Kind::Factory && what.contains("for your verdict");
+            if devs && dev_waits(&host) {
+                return None;
+            }
+            Some(Notice {
+                which: row.which(),
+                title: row.title(),
+                body: if host == this {
+                    what
+                } else {
+                    format!("{what} · on {host}")
+                },
+            })
+        })
+        .collect()
+}
+
+/// How often the sessions are looked through for one that has come to wait: this
+/// machine's each time, the hub's every few.
+const WATCH: std::time::Duration = std::time::Duration::from_secs(5);
+const WATCH_HUB_EVERY: u32 = 3;
+
+/// Notifies of each session that comes to wait for the user: a tool call to allow, work up
+/// for a verdict, a sign-in. For as long as the app runs, and on its own rather than from
+/// the list the window keeps: what the window draws from only runs on once each change
+/// has been drawn, which a window out of sight doesn't do, and out of sight is when a
+/// notification is the only way to hear of it. What already waits the first time is how
+/// things are, not news; nor is the session being looked at, which says so itself.
+fn watch_waiting() {
+    host::keep_listening();
+    tokio::spawn(async {
+        let this = host::host_name();
+        let mut here: Vec<Session> = Vec::new();
+        let mut there: Option<Vec<HubSession>> = None;
+        let mut waited: Option<HashSet<Which>> = None;
+        let mut pass = 0u32;
+        loop {
+            if let Ok(running) = host::sessions().await {
+                here = running;
+            }
+            // The hub's first answer is how things are there, too.
+            let mut hub_is_new = false;
+            if pass.is_multiple_of(WATCH_HUB_EVERY)
+                && let Ok(Some(listed)) = host::hub_sessions().await
+            {
+                hub_is_new = there.is_none();
+                there = Some(listed);
+            }
+            pass = pass.wrapping_add(1);
+            let rows = listed(&here, there.as_deref().unwrap_or_default(), &this);
+            if let Some(waited) = &waited {
+                let looking = match host::looked_at() {
+                    Some((Some(id), _)) => Some(Which::Here(id)),
+                    Some((None, sid)) => Some(Which::There(sid)),
+                    None => None,
+                };
+                for notice in newly_waiting(&rows, waited, &this) {
+                    let known = hub_is_new && matches!(notice.which, Which::There(_));
+                    if !known && Some(&notice.which) != looking.as_ref() {
+                        host::notify(&notice.id(), &notice.title, &notice.body);
+                    }
+                }
+            }
+            waited = Some(
+                rows.iter()
+                    .filter(|row| row.waits_for().is_some())
+                    .map(Listed::which)
+                    .collect(),
+            );
+            tokio::time::sleep(WATCH).await;
+        }
+    });
 }
 
 /// What to put above each of `rows`, where a machine's start: its name, whether it's
@@ -1616,6 +1764,85 @@ mod tests {
             note: String::new(),
             needs: false,
         }
+    }
+
+    #[test]
+    fn a_session_that_comes_to_wait_for_the_user_is_said_once() {
+        let this = "laptop";
+        let mut dev = running(3, "/work/api", "Rate limit the export endpoint", false);
+        dev.dev = true;
+        let mut factory = running(1, "/home", "", false);
+        factory.factory = true;
+        let plain = running(5, "/work/site", "Fix the header", false);
+        let rows = |here: &[&Session], there: &[HubSession]| {
+            let here: Vec<Session> = here.iter().map(|s| (*s).clone()).collect();
+            listed(&here, there, this)
+        };
+        let said = |rows: &[Listed], waited: &HashSet<Which>| -> Vec<(String, String)> {
+            newly_waiting(rows, waited, this)
+                .into_iter()
+                .map(|n| (n.title, n.body))
+                .collect()
+        };
+        let none = HashSet::new();
+
+        // Nobody waits: nothing to say.
+        assert!(said(&rows(&[&factory, &dev, &plain], &[]), &none).is_empty());
+
+        // A dev's work comes up for a verdict, and the factory's board says so too: the
+        // dev says it, by its ticket.
+        let mut reviewed = dev.clone();
+        reviewed.note = "Your verdict · T-2".into();
+        reviewed.needs = true;
+        let mut board = factory.clone();
+        board.note = "1 for your verdict · 2 working".into();
+        board.needs = true;
+        let now = rows(&[&board, &reviewed, &plain], &[]);
+        assert_eq!(
+            said(&now, &none),
+            [(
+                "Rate limit the export endpoint".to_string(),
+                "Your verdict · T-2".to_string()
+            )]
+        );
+        // Still waiting the next time: not said again.
+        let waited: HashSet<Which> = [Which::Here(3), Which::Here(1)].into();
+        assert!(said(&now, &waited).is_empty());
+
+        // A factory whose devs aren't here says it itself.
+        assert_eq!(
+            said(&rows(&[&board, &plain], &[]), &none),
+            [(
+                "tamale factory".to_string(),
+                "1 for your verdict · 2 working".to_string()
+            )]
+        );
+
+        // A tool call to allow, in any session.
+        let mut asking = plain.clone();
+        asking.state = SessionState::NeedsApproval;
+        assert_eq!(
+            said(&rows(&[&factory, &dev, &asking], &[]), &none),
+            [(
+                "Fix the header".to_string(),
+                "Waiting for you to allow a step".to_string()
+            )]
+        );
+
+        // One on another machine says where; one that's offline is as it was left, which
+        // isn't news.
+        let mut far = elsewhere("abc", "desktop", "~/dev/api", true);
+        far.title = "Port the importer".into();
+        far.approval = true;
+        let mut gone = elsewhere("def", "desktop", "~/dev/old", false);
+        gone.approval = true;
+        assert_eq!(
+            said(&rows(&[&plain], &[far, gone]), &none),
+            [(
+                "Port the importer".to_string(),
+                "Waiting for you to allow a step · on desktop".to_string()
+            )]
+        );
     }
 
     #[test]

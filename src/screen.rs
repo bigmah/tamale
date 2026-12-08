@@ -26,6 +26,9 @@ pub enum ScreenEvent {
     /// Someone wants the web page's address (`tamale web`, the desktop app).
     #[cfg(unix)]
     Web(crate::background::WebReply),
+    /// Someone wants this session to start the factory (`tamale web factory <id>`).
+    #[cfg(unix)]
+    Factory(crate::background::FactoryReply),
     Quit,
 }
 
@@ -123,6 +126,7 @@ impl Screen {
                 HostEvent::Attached => ScreenEvent::Attached,
                 HostEvent::Changed => ScreenEvent::Changed,
                 HostEvent::Web(reply) => ScreenEvent::Web(reply),
+                HostEvent::Factory(reply) => ScreenEvent::Factory(reply),
                 HostEvent::Quit => ScreenEvent::Quit,
             }),
         }
@@ -176,9 +180,8 @@ impl Screen {
             }
             if let Some(to) = app.take_switch_request() {
                 if !host.switch(to) {
-                    app.on_web(Err(format!(
-                        "Attach in a terminal to go to that session: tamale attach {to}"
-                    )));
+                    // No terminal to take there: a page that's open goes instead.
+                    app.went_without_terminal(to);
                 } else if app.is_blank_session() {
                     // Nothing's happened here, so nothing's left behind to come back to.
                     app.should_quit = true;

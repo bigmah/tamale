@@ -60,6 +60,11 @@ fn start(mut app: App) {
         View::Chat
     };
     app.set_view(view, false);
+    // What was kept from the last time this session was shown is drawn already: at its
+    // end, as it will be once the session says where it is now.
+    if !app.entries.peek().is_empty() {
+        app.stick(true);
+    }
     app.start();
     app.watch();
     spawn_session(async move {
@@ -275,6 +280,11 @@ fn Page() -> Element {
                             if *jump.peek() == near {
                                 jump.set(!near);
                             }
+                            // Scrolled back toward the earliest that's here: what's
+                            // before it comes ahead of being reached.
+                            if host::near_top(crate::app::SCROLLER, crate::app::FETCH_WITHIN) {
+                                app.load_older();
+                            }
                         },
                         thread::Thread {}
                         thread::Activity {}
@@ -320,10 +330,12 @@ fn Page() -> Element {
             if factory {
                 factory::TicketDialog {}
                 factory::EditorDialog {}
-                factory::RepoPickerDialog {}
                 factory::DevsDialog {}
                 factory::TrashDialog {}
             }
+            // A ticket's repositories in a factory, and in any session the directory
+            // `/add-dir` adds.
+            factory::RepoPickerDialog {}
             panels::GalleryDialog {}
             panels::ModelsDialog {}
             panels::BackendsDialog {}

@@ -365,6 +365,17 @@ impl App {
         self.switch_request.take()
     }
 
+    /// There's no terminal attached to take to session `to` (`/factory`, `/dev` or `/chef`
+    /// came from a page): the page is told instead, and goes there if it can.
+    pub fn went_without_terminal(&mut self, to: u32) {
+        self.page_goto = Some(to);
+    }
+
+    /// Where the pages should go next, since the last time this was asked.
+    pub fn take_page_goto(&mut self) -> Option<u32> {
+        self.page_goto.take()
+    }
+
     /// Whether leaving would lose nothing worth coming back to.
     pub fn is_blank_session(&self) -> bool {
         self.history.is_empty() && !self.is_running()

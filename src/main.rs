@@ -87,25 +87,47 @@ async fn stop_chef(cli: &cli::Cli) -> Result<()> {
     }
 }
 
-/// `tamale tickets add`: the tickets on stdin, onto this machine's factory board.
-async fn add_tickets() -> Result<()> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::io::stdin().read_to_string(&mut text)?;
-    let read: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("The tickets on stdin aren't JSON: {e}"))?;
-    // A bare list, or the tool's own arguments.
-    let args = match read {
-        serde_json::Value::Array(_) => serde_json::json!({ "tickets": read }),
-        serde_json::Value::Object(_) if read.get("title").is_some() => {
-            serde_json::json!({ "tickets": [read] })
-        }
-        other => other,
+/// `tamale tickets …`: this machine's factory board, for a script. `add` and `edit` read
+/// JSON on stdin.
+async fn tickets_command(command: &cli::Tickets) -> Result<()> {
+    use cli::Tickets;
+    use serde_json::{Value, json};
+    let stdin = |what: &str| -> Result<Value> {
+        use std::io::Read;
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)?;
+        serde_json::from_str(&text)
+            .map_err(|e| anyhow::anyhow!("The {what} on stdin aren't JSON: {e}"))
     };
-    let cwd = std::env::current_dir()?;
-    match tickets::create(&args, &cwd).await {
-        Ok(written) => {
-            println!("{written}");
+    let done = match command {
+        Tickets::Add => {
+            // A bare list, one ticket, or the tool's own arguments.
+            let args = match stdin("tickets")? {
+                read @ Value::Array(_) => json!({ "tickets": read }),
+                read @ Value::Object(_) if read.get("title").is_some() => {
+                    json!({ "tickets": [read] })
+                }
+                other => other,
+            };
+            tickets::create(&args, &std::env::current_dir()?).await
+        }
+        Tickets::List(status) => {
+            tickets::read(&json!({ "status": status.as_deref().unwrap_or("") })).await
+        }
+        Tickets::Show(ticket) => tickets::read(&json!({ "ticket": ticket })).await,
+        Tickets::Edit(ticket) => {
+            let mut fields = stdin("fields")?;
+            if !fields.is_object() {
+                bail!("The fields on stdin are a JSON object, like {{\"status\": \"ready\"}}.");
+            }
+            fields["ticket"] = json!(ticket);
+            tickets::edit(&fields).await
+        }
+        Tickets::Remove(ticket) => tickets::trash(ticket).await,
+    };
+    match done {
+        Ok(said) => {
+            println!("{}", said.trim_end());
             Ok(())
         }
         Err(e) => bail!(e),
@@ -116,8 +138,8 @@ async fn start(cli: cli::Cli) -> Result<()> {
     if cli.command == Some(cli::Command::Update) {
         return update::run().await;
     }
-    if cli.command == Some(cli::Command::AddTickets) {
-        return add_tickets().await;
+    if let Some(cli::Command::Tickets(command)) = &cli.command {
+        return tickets_command(command).await;
     }
     #[cfg(unix)]
     let (host, chef_lock, factory_lock) = {
@@ -622,6 +644,18 @@ async fn run(
             if app.should_quit {
                 break;
             }
+            // `/factory`, `/dev` or `/chef` from a page: the session it leads to is where
+            // the page goes, as a terminal would.
+            #[cfg(unix)]
+            if let Some(to) = app.take_page_goto() {
+                match &web {
+                    Some(web) if web.tabs() > 0 => web.go_to(to),
+                    _ => app.on_web(Err(format!(
+                        "Attach in a terminal to go to that session: tamale attach {to}"
+                    ))),
+                }
+                dirty = true;
+            }
             if !screen.has_terminal() {
                 // No terminal to sign in at: the web UI's page takes the user through it.
                 if let Some(request) = app.take_login_request() {
@@ -704,6 +738,8 @@ async fn run(
                         ScreenEvent::Web(reply) => {
                             let _ = reply.send(serve_web(&mut web).await);
                         }
+                        #[cfg(unix)]
+                        ScreenEvent::Factory(reply) => app.start_factory_for(reply),
                         ScreenEvent::Quit => app.should_quit = true,
                     }
                     dirty = true;

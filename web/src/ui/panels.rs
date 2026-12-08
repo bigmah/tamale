@@ -20,6 +20,7 @@ impl Which {
             Which::Chat => "chatShare",
             Which::Kitchen => "kitchenWidth",
             Which::Art => "artListWidth",
+            Which::Review => "reviewShare",
         }
     }
 
@@ -28,6 +29,7 @@ impl Which {
             Which::Chat => app.chat_share,
             Which::Kitchen => app.kitchen_width,
             Which::Art => app.art_width,
+            Which::Review => app.review_share,
         }
     }
 
@@ -53,6 +55,13 @@ impl Which {
                 });
                 value.min(width - 320.0).max(160.0)
             }
+            Which::Review => {
+                let width = host::rect("rv-body").map_or(1.0, |r| r.2.max(1.0));
+                // Room to read a review on one side and a file on the other.
+                let least = 320.0 / width;
+                let most = least.max(1.0 - 360.0 / width);
+                value.clamp(least, most)
+            }
         }
     }
 
@@ -64,6 +73,9 @@ impl Which {
             }
             Which::Kitchen => host::rect("main").map(|(left, _, width, _)| left + width - x),
             Which::Art => host::rect("art-list").map(|(left, ..)| x - left),
+            Which::Review => {
+                host::rect("rv-body").map(|(left, _, width, _)| (x - left) / width.max(1.0))
+            }
         }
     }
 
@@ -73,11 +85,16 @@ impl Which {
             Which::Chat => Some(host::rect("scroller")?.2 / host::rect("main")?.2.max(1.0)),
             Which::Kitchen => host::rect("kitchen").map(|r| r.2),
             Which::Art => host::rect("art-list").map(|r| r.2),
+            Which::Review => Some(host::rect("rv-review")?.2 / host::rect("rv-body")?.2.max(1.0)),
         }
     }
 
     fn step(self) -> f64 {
-        if self == Which::Chat { 0.02 } else { 24.0 }
+        if matches!(self, Which::Chat | Which::Review) {
+            0.02
+        } else {
+            24.0
+        }
     }
 
     fn set(self, app: App, value: Option<f64>, keep: bool) {
@@ -100,6 +117,11 @@ pub fn Seam(which: Which, hidden: bool) -> Element {
         Which::Chat => ("divider", "divider", "Resize the chat and the code"),
         Which::Kitchen => ("k-divider", "divider k-divider", "Resize the kitchen"),
         Which::Art => ("art-divider", "divider art-divider", "Resize the list"),
+        Which::Review => (
+            "rv-divider",
+            "divider rv-divider",
+            "Resize the review and the change",
+        ),
     };
     rsx! {
         div {
