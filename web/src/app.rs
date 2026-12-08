@@ -184,6 +184,15 @@ pub struct ReviewView {
 }
 
 /// The artifacts gallery.
+/// The commands palette the button beside the prompt opens.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Palette {
+    pub open: bool,
+    pub filter: String,
+    /// The row the arrows are on, among those the filter leaves.
+    pub at: usize,
+}
+
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct Gallery {
     pub open: bool,
@@ -410,6 +419,8 @@ pub struct App {
     pub input: Signal<String>,
     pub slash_at: Signal<usize>,
     pub slash_hidden: Signal<bool>,
+    /// The commands palette beside the prompt: open, what it's filtered by, and the row on.
+    pub palette: Signal<Palette>,
     pub view: Signal<View>,
     pub review: Signal<ReviewView>,
     pub changes: Signal<Changes>,
@@ -517,6 +528,7 @@ impl App {
             input: Signal::new(String::new()),
             slash_at: Signal::new(0),
             slash_hidden: Signal::new(false),
+            palette: Signal::new(Palette::default()),
             view: Signal::new(View::Chat),
             review: Signal::new(ReviewView {
                 note: "Opening the code…".into(),

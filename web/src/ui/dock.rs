@@ -13,6 +13,8 @@ pub struct Command {
     pub args: &'static str,
     pub desc: &'static str,
     pub local: bool,
+    /// What the commands palette shows it with.
+    pub icon: I,
 }
 
 /// What a command takes, where it's one of a few things: each with what it does. An empty
@@ -94,162 +96,189 @@ pub const COMMANDS: &[Command] = &[
         args: "",
         desc: "Show the code and its uncommitted changes; /review <path> opens a file there",
         local: true,
+        icon: I::Code,
     },
     Command {
         name: "/help",
         args: "",
         desc: "Commands and shortcuts",
         local: true,
+        icon: I::Help,
     },
     Command {
         name: "/model",
         args: "[id]",
         desc: "Pick a model from the list, or switch to one: /model <id>",
         local: false,
+        icon: I::Spark,
     },
     Command {
         name: "/effort",
         args: "<level>",
         desc: "low, medium, high, xhigh, max or default",
         local: false,
+        icon: I::Gauge,
     },
     Command {
         name: "/thinking",
         args: "[on|off]",
         desc: "Toggle adaptive thinking",
         local: false,
+        icon: I::Bulb,
     },
     Command {
         name: "/permissions",
         args: "[mode]",
         desc: "Show the rules, or set read-only, ask, accept-edits, auto",
         local: false,
+        icon: I::Shield,
     },
     Command {
         name: "/mcp",
         args: "",
         desc: "Turn the login's MCP servers on or off for tamale",
         local: true,
+        icon: I::Plug,
     },
     Command {
         name: "/compact",
         args: "[focus]",
         desc: "Summarize the conversation to free up context",
         local: false,
+        icon: I::Shrink,
     },
     Command {
         name: "/goal",
         args: "[<condition>|pause|resume|clear]",
         desc: "Keep working until the condition holds",
         local: false,
+        icon: I::Target,
     },
     Command {
         name: "/undo",
         args: "",
         desc: "Restore files the last turn changed and drop it",
         local: false,
+        icon: I::Undo,
     },
     Command {
         name: "/add-dir",
         args: "[path]",
         desc: "Add a directory to the agent's scope; alone, browse for one",
         local: false,
+        icon: I::Folder,
     },
     Command {
         name: "/rm-dir",
         args: "<path>",
         desc: "Take a directory /add-dir added back out of the scope",
         local: false,
+        icon: I::FolderMinus,
     },
     Command {
         name: "/backend",
         args: "",
         desc: "Choose what tamale runs on: an API key, or a Claude Code, Codex or Antigravity sign-in",
         local: true,
+        icon: I::Gear,
     },
     Command {
         name: "/factory",
         args: "",
         desc: "Go to this machine's factory, starting it if it isn't running: a board of tickets, and devs that work them",
         local: false,
+        icon: I::Board,
     },
     Command {
         name: "/dev",
         args: "[dir]",
         desc: "Start a dev here, or in dir, and go to it: a session that takes a ticket and sees it through",
         local: false,
+        icon: I::Wrench,
     },
     Command {
         name: "/go",
         args: "",
         desc: "In a dev with work up for review: ship it by the ticket's ship plan",
         local: false,
+        icon: I::Check,
     },
     Command {
         name: "/nogo",
         args: "<feedback>",
         desc: "In a dev with work up for review: send it back with what should change",
         local: false,
+        icon: I::Cross,
     },
     Command {
         name: "/chef",
         args: "[off]",
         desc: "Go to the tamale chef, which looks after every session on your hub key",
         local: false,
+        icon: I::Toque,
     },
     Command {
         name: "/resume",
         args: "<n|id>",
         desc: "Continue a saved session",
         local: false,
+        icon: I::History,
     },
     Command {
         name: "/copy",
         args: "[all]",
         desc: "Copy the latest reply to the clipboard",
         local: false,
+        icon: I::Copy,
     },
     Command {
         name: "/artifacts",
         args: "",
         desc: "Browse artifacts from this and earlier sessions",
         local: true,
+        icon: I::Artifacts,
     },
     Command {
         name: "/learn",
         args: "[what]",
         desc: "Learn something from the ground up, part by part, with questions that check you get it; alone, what you were just discussing",
         local: true,
+        icon: I::Learn,
     },
     Command {
         name: "/video",
         args: "[what]",
         desc: "Animate something with Manim and play it here; alone, what you were just discussing",
         local: true,
+        icon: I::Film,
     },
     Command {
         name: "/voice",
         args: "",
         desc: "Talk to tamale by voice through Gemini (needs a Gemini API key)",
         local: true,
+        icon: I::Mic,
     },
     Command {
         name: "/clear",
         args: "",
         desc: "Clear the conversation and start fresh",
         local: false,
+        icon: I::Trash,
     },
     Command {
         name: "/web off",
         args: "",
         desc: "Stop serving this page",
         local: false,
+        icon: I::Power,
     },
     Command {
         name: "/quit",
         args: "",
         desc: "Close this session (it stays saved); in the chef, stop it",
         local: true,
+        icon: I::Exit,
     },
 ];
 
@@ -346,6 +375,209 @@ fn complete_slash(app: App, choice: &Choice) {
     app.set_input(choice.fill.clone());
     if choice.run {
         app.submit();
+    }
+}
+
+/// The palette's sections, in order, and the commands in each.
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Model",
+        &["/model", "/effort", "/thinking", "/backend", "/mcp"],
+    ),
+    (
+        "Conversation",
+        &["/compact", "/goal", "/undo", "/copy", "/resume", "/clear"],
+    ),
+    (
+        "Code and scope",
+        &["/review", "/permissions", "/add-dir", "/rm-dir"],
+    ),
+    ("Make", &["/artifacts", "/learn", "/video", "/voice"]),
+    ("Factory", &["/factory", "/dev", "/go", "/nogo", "/chef"]),
+    ("Session", &["/help", "/web off", "/quit"]),
+];
+
+/// What the palette lists for `filter`: each section with its commands, the empty ones left
+/// out. A command is found by its name or by what it does.
+pub fn palette_groups(
+    filter: &str,
+    session: &Session,
+) -> Vec<(&'static str, Vec<&'static Command>)> {
+    let filter = filter.trim().trim_start_matches('/').to_lowercase();
+    let offered = |c: &&Command| session.dev || !matches!(c.name, "/go" | "/nogo");
+    let found = |c: &&Command| {
+        filter.is_empty()
+            || c.name[1..].contains(&filter)
+            || c.desc.to_lowercase().contains(&filter)
+    };
+    let mut groups: Vec<(&str, Vec<&Command>)> = GROUPS
+        .iter()
+        .map(|(title, names)| {
+            let commands = names
+                .iter()
+                .filter_map(|n| COMMANDS.iter().find(|c| c.name == *n))
+                .filter(offered)
+                .filter(found)
+                .collect();
+            (*title, commands)
+        })
+        .collect();
+    // Anything not put in a section still shows, at the end.
+    let rest: Vec<&Command> = COMMANDS
+        .iter()
+        .filter(|c| !GROUPS.iter().any(|(_, names)| names.contains(&c.name)))
+        .filter(offered)
+        .filter(found)
+        .collect();
+    groups.push(("More", rest));
+    groups.retain(|(_, commands)| !commands.is_empty());
+    groups
+}
+
+/// Takes a command from the palette. One that needs nothing more runs; one that takes one
+/// of a few things goes in the prompt with the menu of them open; one that takes what you
+/// type goes in the prompt to type it after.
+fn pick_command(mut app: App, command: &Command) {
+    close_palette(app);
+    let choosing = !values(command.name).is_empty() || command.name == "/rm-dir";
+    let needs = command.args.starts_with('<');
+    if choosing || needs {
+        app.set_input(format!("{} ", command.name));
+    } else {
+        app.set_input(command.name);
+        app.submit();
+    }
+    app.slash_at.set(0);
+}
+
+fn close_palette(app: App) {
+    let mut palette = app.palette;
+    *palette.write() = Default::default();
+}
+
+fn toggle_palette(app: App) {
+    let mut palette = app.palette;
+    if palette.peek().open {
+        close_palette(app);
+        app.focus_prompt();
+        return;
+    }
+    *palette.write() = crate::app::Palette {
+        open: true,
+        ..Default::default()
+    };
+    if !app.media.peek().touch {
+        spawn_session(async move {
+            host::next_frame().await;
+            host::focus("palette-filter");
+        });
+    }
+}
+
+/// The commands, every one with its icon, in sections: opened by the button at the left of
+/// the prompt, filtered by typing, and taken with a click or the arrows and Enter.
+#[component]
+fn CommandPalette() -> Element {
+    let app = use_context::<App>();
+    let mut palette = app.palette;
+    let state = palette.read().clone();
+    if !state.open {
+        return rsx! {};
+    }
+    let _ = (app.status.read(), app.dev.read());
+    let groups = palette_groups(&state.filter, &Session::of(app));
+    let flat: Vec<&'static Command> = groups.iter().flat_map(|(_, c)| c.iter().copied()).collect();
+    let n = flat.len();
+    let at = state.at.min(n.saturating_sub(1));
+    let mut row = 0usize;
+    rsx! {
+        div { class: "palette", id: "palette",
+            div { class: "palette-head",
+                {icon(I::Commands)}
+                input {
+                    id: "palette-filter",
+                    placeholder: "Find a command…",
+                    autocomplete: "off",
+                    spellcheck: false,
+                    value: "{state.filter}",
+                    oninput: move |ev| {
+                        let mut p = palette.write();
+                        p.filter = ev.value();
+                        p.at = 0;
+                    },
+                    onblur: move |_| {
+                        // The button and the rows keep the focus here, so this is a click
+                        // or a Tab somewhere else.
+                        spawn_session(async move {
+                            host::sleep(120).await;
+                            if palette.peek().open {
+                                close_palette(app);
+                            }
+                        });
+                    },
+                    onkeydown: move |ev| {
+                        match ev.key() {
+                            Key::ArrowDown | Key::ArrowUp if n > 0 => {
+                                ev.prevent_default();
+                                let by = if ev.key() == Key::ArrowDown { 1 } else { n - 1 };
+                                let next = (at + by) % n;
+                                palette.write().at = next;
+                                host::scroll_into_view(&format!("palette-{next}"), false);
+                            }
+                            Key::Enter => {
+                                ev.prevent_default();
+                                if let Some(c) = flat.get(at) {
+                                    pick_command(app, c);
+                                }
+                            }
+                            Key::Escape => {
+                                ev.prevent_default();
+                                ev.stop_propagation();
+                                close_palette(app);
+                                app.focus_prompt();
+                            }
+                            _ => {}
+                        }
+                    },
+                }
+                span { class: "palette-keys keys-only", kbd { "↑↓" } " " kbd { "⏎" } " " kbd { "esc" } }
+            }
+            div { class: "palette-list",
+                if n == 0 {
+                    div { class: "palette-none", "No command matches that." }
+                }
+                for (title, commands) in groups.iter() {
+                    div { class: "palette-group", key: "{title}",
+                        div { class: "palette-title", "{title}" }
+                        for c in commands.iter().copied() {
+                            {
+                                let i = row;
+                                row += 1;
+                                rsx! {
+                                    button {
+                                        key: "{c.name}",
+                                        class: if i == at { "palette-row on" } else { "palette-row" },
+                                        id: "palette-{i}",
+                                        title: "{c.desc}",
+                                        onmousedown: move |ev| ev.prevent_default(),
+                                        onclick: move |_| pick_command(app, c),
+                                        onmousemove: move |_| if palette.peek().at != i { palette.write().at = i },
+                                        span { class: "palette-icon", {icon(c.icon)} }
+                                        span { class: "palette-text",
+                                            span { class: "palette-name",
+                                                "{c.name}"
+                                                if !c.args.is_empty() { span { class: "slash-args", " {c.args}" } }
+                                            }
+                                            span { class: "palette-desc", "{c.desc}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -721,9 +953,21 @@ fn Composer() -> Element {
         format!("{who}   / for commands")
     };
     let n_items = items.len();
+    let palette_open = app.palette.read().open;
     rsx! {
         div { class: if empty { "composer empty" } else { "composer" }, id: "composer",
-            div { class: "slash", id: "slash", hidden: items.is_empty(),
+            CommandPalette {}
+            button {
+                class: if palette_open { "cmd-button on" } else { "cmd-button" },
+                id: "cmd-button",
+                title: "Browse commands",
+                "aria-label": "Browse commands",
+                "aria-expanded": "{palette_open}",
+                onmousedown: move |ev| ev.prevent_default(),
+                onclick: move |_| toggle_palette(app),
+                {icon(I::Commands)}
+            }
+            div { class: "slash", id: "slash", hidden: items.is_empty() || palette_open,
                 for (i, c) in items.iter().enumerate() {
                     button {
                         class: if i == slash_at { "slash-row on" } else { "slash-row" },
@@ -987,5 +1231,45 @@ mod tests {
             assert!(!values(name).is_empty(), "{name}");
             assert!(COMMANDS.iter().any(|c| c.name == name), "{name}");
         }
+    }
+
+    #[test]
+    fn the_palette_has_every_command_once_in_sections() {
+        let dev = Session {
+            dev: true,
+            ..Default::default()
+        };
+        let listed: Vec<&str> = palette_groups("", &dev)
+            .into_iter()
+            .flat_map(|(_, c)| c.into_iter().map(|c| c.name))
+            .collect();
+        assert_eq!(listed.len(), COMMANDS.len());
+        for c in COMMANDS {
+            assert_eq!(
+                listed.iter().filter(|n| **n == c.name).count(),
+                1,
+                "{}",
+                c.name
+            );
+        }
+        // Not every command fell through to the end.
+        assert!(palette_groups("", &dev).iter().all(|(t, _)| *t != "More"));
+        // A verdict is a dev's to give.
+        let plain = Session::default();
+        let names: Vec<&str> = palette_groups("", &plain)
+            .into_iter()
+            .flat_map(|(_, c)| c.into_iter().map(|c| c.name))
+            .collect();
+        assert!(!names.contains(&"/go") && !names.contains(&"/nogo"));
+        // Found by name, with or without the slash, or by what it does.
+        let found = |f: &str| -> Vec<&str> {
+            palette_groups(f, &plain)
+                .into_iter()
+                .flat_map(|(_, c)| c.into_iter().map(|c| c.name))
+                .collect()
+        };
+        assert_eq!(found("/eff"), ["/effort"]);
+        assert!(found("clipboard").contains(&"/copy"));
+        assert!(found("zzzz").is_empty());
     }
 }

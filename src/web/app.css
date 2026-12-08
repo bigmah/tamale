@@ -865,7 +865,7 @@ body.artifact-open .app::after { content: ""; position: fixed; inset: 0; z-index
   resize: none;
   border: none;
   background: transparent;
-  padding: 9px 52px 9px 13px;
+  padding: 9px 52px 9px 40px;
   font-size: 14px;
   line-height: 1.5;
   max-height: 40vh;
@@ -948,6 +948,103 @@ body.artifact-open .app::after { content: ""; position: fixed; inset: 0; z-index
 .slash-args { font-family: var(--mono); font-size: 12px; color: var(--fg-faint); }
 .slash-desc { margin-left: auto; padding-left: 12px; color: var(--fg-faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slash-tag { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); }
+
+/* The commands button at the prompt's left, and the palette it opens. */
+.cmd-button {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--fg-dim);
+  transition: all var(--quick) var(--ease);
+}
+.cmd-button:hover, .cmd-button.on { background: var(--bg-3); color: var(--fg-bright); }
+.cmd-button.on { color: var(--accent); }
+.cmd-button svg { width: 16px; height: 16px; stroke-width: 1.4; }
+.palette {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  max-height: min(460px, 60vh);
+  background: var(--bg-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  z-index: 6;
+  overflow: hidden;
+  animation: risein 110ms var(--ease);
+}
+.palette-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-faint);
+}
+.palette-head input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--fg-bright);
+}
+.palette-head input:focus-visible { outline: none; }
+.palette-head input::placeholder { color: var(--fg-faint); }
+.palette-keys { font-size: 11px; white-space: nowrap; }
+.palette-list { overflow-y: auto; padding: 4px; }
+.palette-none { padding: 14px 10px; color: var(--fg-faint); font-size: 12.5px; }
+.palette-group { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px; }
+.palette-group + .palette-group { margin-top: 4px; }
+.palette-title {
+  grid-column: 1 / -1;
+  padding: 8px 10px 4px;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--fg-faint);
+}
+.palette-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  text-align: left;
+}
+.palette-row.on { background: var(--bg-3); }
+.palette-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--bg-2);
+  color: var(--fg-dim);
+}
+.palette-row.on .palette-icon { color: var(--accent); }
+.palette-icon svg { width: 15px; height: 15px; stroke-width: 1.4; }
+.palette-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.palette-name { font-family: var(--mono); font-size: 12.5px; color: var(--fg-bright); }
+.palette-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg-faint);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 
 /* ---------- dialogs and help ---------- */
 
@@ -1405,7 +1502,8 @@ body.chef .msg.user { border-color: rgba(242, 169, 59, 0.18); }
   :root { --ctl: 40px; --hdr: 42px; }
   /* Under 16px, iOS zooms the page into a field when it's focused. */
   input, textarea, .composer textarea, .pickinput, .ap-reason input { font-size: 16px; }
-  .composer textarea { padding: 12px 54px 12px 15px; min-height: 50px; }
+  .composer textarea { padding: 12px 54px 12px 48px; min-height: 50px; }
+  .cmd-button { width: 38px; height: 38px; border-radius: 11px; left: 6px; bottom: 6px; }
   .send { width: 38px; height: 38px; border-radius: 11px; right: 6px; bottom: 6px; }
   .make-artifact { width: 38px; height: 38px; border-radius: 11px; right: 48px; bottom: 6px; }
   .make-video { right: 90px; }
