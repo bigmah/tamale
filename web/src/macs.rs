@@ -396,6 +396,9 @@ fn settings(quality: &str, display: &str, shortcuts: &str) -> ViewerSettings {
 
 /// How many tiles a page of them has.
 const PAGE: usize = 9;
+/// How long the system is given to load the microphone driver it has just been handed, in
+/// milliseconds, before the row says it hasn't.
+const MIC_LOADS_WITHIN: u32 = 12_000;
 /// The room between tiles, what a tile has under its picture (the gap, and the line with
 /// its name), the widest a tile gets and the shape its picture's box has until the picture
 /// says its own. In the page's points; `macs.css` goes by the same.
@@ -1074,18 +1077,28 @@ impl Macs {
                     HostEvent::ClientDisconnected(_) => share.viewer = None,
                 }
             }
-            Told::Mic(done) => {
-                {
-                    let mut share = self.share.write();
-                    share.mic.busy = false;
-                    share.mic.note = done.err();
-                }
-                // The system takes a moment to load a driver it has just been given.
-                self.run(async move {
-                    host::sleep(2500).await;
-                    self.look_at_share();
-                });
+            Told::Mic(Err(why)) => {
+                let mut share = self.share.write();
+                share.mic.busy = false;
+                share.mic.note = Some(why);
             }
+            // The system takes a moment to load a driver it has just been given: until it has,
+            // the row goes on saying it's being installed, and doesn't offer to again.
+            Told::Mic(Ok(())) => self.run(async move {
+                let mut waited = 0;
+                while !VirtualMic::is_available() && waited < MIC_LOADS_WITHIN {
+                    host::sleep(250).await;
+                    waited += 250;
+                }
+                let mut share = self.share;
+                {
+                    let mut share = share.write();
+                    share.mic.busy = false;
+                    share.mic.note = (!VirtualMic::is_available())
+                        .then(|| "It's in place, but this Mac hasn't loaded it yet.".to_string());
+                }
+                self.look_at_share();
+            }),
             Told::Camera(status) => {
                 {
                     let mut share = self.share.write();
