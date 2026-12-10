@@ -49,8 +49,21 @@
 .mac.found .mac-frame { box-shadow: none; }
 .mac-foot { height: 24px; display: flex; align-items: center; gap: 7px; min-width: 0; padding: 0 2px; }
 /* This Mac's camera and microphone, on a tile: dim while nothing there uses them, outlined
-   when something does and they aren't going, lit when they are. */
-.mac-ind { flex: none; display: inline-flex; color: var(--fg-faint); opacity: 0.45; }
+   when something does and they aren't going, lit when they are. Each is a button that goes
+   round Auto, On and Off. */
+.mac-ind {
+  position: relative; flex: none; display: inline-flex; padding: 2px; margin: -2px; border: 0; border-radius: 4px; background: none;
+  color: var(--fg-faint); opacity: 0.45; cursor: pointer;
+}
+.mac-ind:hover, .mac-ind:focus-visible { opacity: 1; background: var(--bg-2); outline: none; }
+/* Whether it may go there at all: struck out when it never does, a pip when it always does,
+   and nothing more on Auto. */
+.mac-ind[data-mode="off"]::after {
+  content: ""; position: absolute; left: 1px; right: 1px; top: 50%; height: 1.5px; background: currentColor; transform: rotate(-38deg);
+}
+.mac-ind[data-mode="on"]::after {
+  content: ""; position: absolute; right: 0; bottom: 0; width: 5px; height: 5px; border-radius: 50%; background: currentColor;
+}
 .mac-ind svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .mac-ind.wanted { opacity: 1; color: var(--modified); }
 .mac-ind.on { opacity: 1; color: var(--added); }

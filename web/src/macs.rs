@@ -29,9 +29,10 @@ use remotemac::core::wire::RemoteDisplayChoice;
 use remotemac::macos::camera::{CameraExtensionInstaller, ExtensionStatus, VirtualCameraFeeder};
 use remotemac::macos::mic::VirtualMic;
 use remotemac::macos::system::{self, HostKeyStore, SettingsPane, keychain};
+use remotemac::macos::view::SystemKeyTap;
 use remotemac::{
     AccessKey, DiscoveredHost, Discovery, Event, Host, HostConfig, HostEvent, Mode, Reason, Rect,
-    SessionId, State, Target, Uplink, Viewer, ViewerSettings,
+    SessionId, State, SystemKeyMode, Target, Uplink, Viewer, ViewerSettings,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -66,6 +67,15 @@ impl Sends {
             Sends::Auto => "Auto",
             Sends::On => "On",
             Sends::Off => "Off",
+        }
+    }
+
+    /// The one a click on a tile's icon goes to: round all three.
+    fn next(self) -> Sends {
+        match self {
+            Sends::Auto => Sends::On,
+            Sends::On => Sends::Off,
+            Sends::Off => Sends::Auto,
         }
     }
 }
@@ -340,6 +350,18 @@ const DISPLAYS: [(&str, &str, RemoteDisplayChoice); 3] = [
     ("own", "Always its own", RemoteDisplayChoice::HostsOwn),
 ];
 
+/// When what macOS keeps for itself (⌘Tab, ⌘Space, Mission Control) goes to the Mac that's
+/// opened up instead. It takes Accessibility on this Mac: without it they stay here.
+const SHORTCUTS: [(&str, &str, SystemKeyMode); 3] = [
+    (
+        "fullscreen",
+        "While this window is full screen",
+        SystemKeyMode::FullScreenOnly,
+    ),
+    ("always", "Always", SystemKeyMode::Always),
+    ("never", "Never", SystemKeyMode::Never),
+];
+
 /// What the store has under `key` if it's one of `known`, else `otherwise`.
 fn kept_choice(key: &str, known: &[&str], otherwise: &str) -> String {
     host::store_get(key)
@@ -348,8 +370,9 @@ fn kept_choice(key: &str, known: &[&str], otherwise: &str) -> String {
         .unwrap_or_else(|| otherwise.to_string())
 }
 
-/// How the viewer is set for a quality and a choice of display, by their names in the store.
-fn settings(quality: &str, display: &str) -> ViewerSettings {
+/// How the viewer is set for a quality, a choice of display and when the system's shortcuts
+/// go there, by their names in the store.
+fn settings(quality: &str, display: &str, shortcuts: &str) -> ViewerSettings {
     ViewerSettings {
         client_name: Some(host::host_name()),
         max_long_edge: QUALITIES
@@ -360,6 +383,10 @@ fn settings(quality: &str, display: &str) -> ViewerSettings {
             .iter()
             .find(|(name, ..)| *name == display)
             .map_or(RemoteDisplayChoice::Automatic, |(.., choice)| *choice),
+        system_keys: SHORTCUTS
+            .iter()
+            .find(|(name, ..)| *name == shortcuts)
+            .map_or(SystemKeyMode::FullScreenOnly, |(.., mode)| *mode),
         // For checks: a drawn picture and a tone go in place of this Mac's camera and
         // microphone, which are then never switched on or asked for.
         stand_in_devices: std::env::var("TAMALE_MACS_DEVICES").is_ok_and(|said| said == "stand-in"),
@@ -442,6 +469,7 @@ pub struct Macs {
     /// names in `QUALITIES` and `DISPLAYS`.
     quality: Signal<String>,
     display: Signal<String>,
+    shortcuts: Signal<String>,
 }
 
 impl Macs {
@@ -472,6 +500,11 @@ impl Macs {
                 "macsDisplay",
                 &DISPLAYS.map(|(name, ..)| name),
                 "automatic",
+            )),
+            shortcuts: Signal::new(kept_choice(
+                "macsShortcuts",
+                &SHORTCUTS.map(|(name, ..)| name),
+                "fullscreen",
             )),
         };
         let runtime = dioxus::core::Runtime::current();
@@ -511,7 +544,11 @@ impl Macs {
         // SAFETY: the app's window, which is there for as long as the app is, and this is its
         // thread: the one components and their handlers run on.
         let viewer = unsafe { Viewer::new(window.window.ns_window()) };
-        viewer.set_settings(settings(&self.quality.peek(), &self.display.peek()));
+        viewer.set_settings(settings(
+            &self.quality.peek(),
+            &self.display.peek(),
+            &self.shortcuts.peek(),
+        ));
         let Some(mut events) = viewer.events() else {
             return false;
         };
@@ -801,12 +838,23 @@ impl Macs {
     }
 
     /// Something chosen from the menu of the one that's opened up: which of its displays to
-    /// show, or to be done with it.
+    /// show, when the system's shortcuts go to it, or to be done with it.
     fn more(mut self, id: &str, chosen: &str) {
         if let Some(display) = chosen.strip_prefix("display-") {
             if DISPLAYS.iter().any(|(name, ..)| *name == display) {
                 host::store_set("macsDisplay", &json!(display));
                 self.display.set(display.to_string());
+                self.set_viewer();
+            }
+        } else if chosen == "keys-allow" {
+            // The system's own question, the first time; after that, where it's answered.
+            if !system::request_accessibility() {
+                system::open_settings(SettingsPane::Accessibility);
+            }
+        } else if let Some(shortcuts) = chosen.strip_prefix("keys-") {
+            if SHORTCUTS.iter().any(|(name, ..)| *name == shortcuts) {
+                host::store_set("macsShortcuts", &json!(shortcuts));
+                self.shortcuts.set(shortcuts.to_string());
                 self.set_viewer();
             }
         } else if chosen == "disconnect" {
@@ -833,7 +881,11 @@ impl Macs {
     }
 
     fn set_viewer(self) {
-        let settings = settings(&self.quality.peek(), &self.display.peek());
+        let settings = settings(
+            &self.quality.peek(),
+            &self.display.peek(),
+            &self.shortcuts.peek(),
+        );
         with_viewer(|viewer| viewer.set_settings(settings));
     }
 
@@ -1364,8 +1416,8 @@ fn Tile(mac: Saved, seen: Seen, wide: f64) -> Element {
     let shape = format!("width: {width}px; height: {height}px");
     // This Mac's camera and microphone, where that Mac has somewhere to put them.
     let sending = [
-        (true, seen.takes.0, seen.wants.0, seen.sends.0),
-        (false, seen.takes.1, seen.wants.1, seen.sends.1),
+        (true, mac.camera, seen.takes.0, seen.wants.0, seen.sends.0),
+        (false, mac.mic, seen.takes.1, seen.wants.1, seen.sends.1),
     ];
     let what = match (&seen.host, live) {
         (Some(host), true) if *host != mac.name => host.clone(),
@@ -1408,9 +1460,9 @@ fn Tile(mac: Saved, seen: Seen, wide: f64) -> Element {
                 span { class: "mac-dot {dot}" }
                 span { class: "mac-name", "{mac.name}" }
                 span { class: "mac-what", "{what}" }
-                for (camera, takes, wants, sends) in sending {
+                for (camera, chosen, takes, wants, sends) in sending {
                     if live && takes {
-                        Indicator { camera, wants, sends }
+                        Indicator { id: mac.id.clone(), camera, chosen, wants, sends }
                     }
                 }
                 button {
@@ -1427,23 +1479,29 @@ fn Tile(mac: Saved, seen: Seen, wide: f64) -> Element {
 }
 
 /// On a tile: whether this Mac's camera (or its microphone) is going to that Mac, is wanted
-/// there and isn't going, or neither.
+/// there and isn't going, or neither; and a click on it for whether it may, round Auto, On
+/// and Off.
 #[component]
-fn Indicator(camera: bool, wants: bool, sends: bool) -> Element {
+fn Indicator(id: String, camera: bool, chosen: Sends, wants: bool, sends: bool) -> Element {
+    let macs = use_context::<Macs>();
     let what = if camera { "camera" } else { "microphone" };
     let state = indicated(wants, sends);
-    let title = match state {
+    let now = match state {
         "on" => format!("This Mac's {what} is going there"),
         "wanted" => format!("An app there is using its {what}, and this Mac's isn't going there"),
         _ => format!("Nothing there is using its {what}"),
     };
+    let (mode, next) = (chosen.label(), chosen.next().label());
+    let title = format!("{now}. It's on {mode}: click for {next}");
     rsx! {
-        span {
+        button {
+            r#type: "button",
             class: "mac-ind {state}",
             "data-what": "{what}",
+            "data-mode": "{mode.to_lowercase()}",
             title: "{title}",
-            role: "img",
             "aria-label": "{title}",
+            onclick: move |_| macs.send(&id, camera, chosen.next()),
             {icon(if camera { I::Film } else { I::Mic })}
         }
     }
@@ -1466,6 +1524,10 @@ fn Opened(mac: Saved) -> Element {
     let (key_id, again_id, more_id) = (mac.id.clone(), mac.id.clone(), mac.id.clone());
     let quality = macs.quality.read().clone();
     let display = macs.display.read().clone();
+    let shortcuts = macs.shortcuts.read().clone();
+    // The shortcuts are caught before the system has them, which it lets the app do once
+    // it's allowed Accessibility: until then, the menu has the way to be.
+    let unheard = shortcuts != "never" && !SystemKeyTap::is_permitted();
     rsx! {
         div { class: "macs-bar",
             button {
@@ -1497,7 +1559,7 @@ fn Opened(mac: Saved) -> Element {
             select {
                 class: "mac-pick more",
                 id: "mac-more",
-                title: "Which of its displays, disconnect, forget",
+                title: "Which of its displays, where ⌘Tab and the like go, disconnect, forget",
                 "aria-label": "More",
                 onchange: move |ev| macs.more(&more_id, &ev.value()),
                 option { value: "", hidden: true, selected: true, "More" }
@@ -1508,6 +1570,18 @@ fn Opened(mac: Saved) -> Element {
                             value: "display-{name}",
                             if name == display { "✓ {label}" } else { "{label}" }
                         }
+                    }
+                }
+                optgroup { label: "⌘Tab, ⌘Space and the like go there",
+                    for (name, label, _) in SHORTCUTS {
+                        option {
+                            key: "{name}",
+                            value: "keys-{name}",
+                            if name == shortcuts { "✓ {label}" } else { "{label}" }
+                        }
+                    }
+                    if unheard {
+                        option { value: "keys-allow", "Allow tamale Accessibility, which that takes…" }
                     }
                 }
                 optgroup { label: "{mac.name}",
@@ -2053,6 +2127,31 @@ mod tests {
         assert_eq!(indicated(true, false), "wanted");
         assert_eq!(indicated(true, true), "on");
         assert_eq!(indicated(false, true), "on");
+        // A click on a tile's icon goes round all three and comes back.
+        let mut mode = Sends::Auto;
+        let mut round = Vec::new();
+        for _ in 0..3 {
+            mode = mode.next();
+            round.push(mode);
+        }
+        assert_eq!(round, [Sends::On, Sends::Off, Sends::Auto]);
+    }
+
+    #[test]
+    fn the_viewer_is_set_by_what_the_store_calls_each_choice() {
+        let set = settings("balanced", "own", "always");
+        assert_eq!(set.max_long_edge, 2560);
+        assert_eq!(set.display, RemoteDisplayChoice::HostsOwn);
+        assert_eq!(set.system_keys, SystemKeyMode::Always);
+        assert_eq!(
+            settings("sharp", "automatic", "never").system_keys,
+            SystemKeyMode::Never
+        );
+        // What it doesn't know is as if nothing had been chosen.
+        let set = settings("?", "?", "?");
+        assert_eq!(set.max_long_edge, 0);
+        assert_eq!(set.display, RemoteDisplayChoice::Automatic);
+        assert_eq!(set.system_keys, SystemKeyMode::FullScreenOnly);
     }
 
     #[test]

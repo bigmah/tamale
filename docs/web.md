@@ -385,13 +385,16 @@ what else the app remembers, and each key in your Keychain. The tiles are laid o
 the pane, all in sight at once, nine to a page. Under each is its name, a dot for how its
 connection stands, and this Mac's camera and microphone where that Mac can take them: dim
 while nothing there uses them, outlined when an app there does and they aren't going, lit
-when they are.
+when they are. A click on either goes round *Auto*, *On* (a dot on it) and *Off* (struck
+out).
 
 Click a tile and that Mac fills the pane, with the keyboard and the pointer its own;
 **Minimize** (⌃⌥⎋) makes it a tile again. Over it, **Camera** and **Microphone** say whether
 this Mac's go to it (*Auto* sends one while an app there is using it), the next menu how
-sharp its picture is, and **More** which of its displays it shows, with *Disconnect* and
-*Forget*. Tiles are small and slow on purpose, a few frames a second without sound, and
+sharp its picture is, and **More** which of its displays it shows and when ⌘Tab, ⌘Space and
+the like go to it rather than to this Mac (while the window is full screen, always or never;
+it takes Accessibility for the app on this Mac), with *Disconnect* and *Forget*. Tiles are
+small and slow on purpose, a few frames a second without sound, and
 slower still while you're on a session or they're on another page; the Mac that's open gets
 the full rate and its sound.
 
