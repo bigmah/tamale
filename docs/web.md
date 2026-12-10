@@ -280,8 +280,18 @@ doesn't, and needs updating.
 `tamale --local` opens it (`tamale --local <address>` on a session `/web` printed). From
 tamale's repository that's `cargo run --release -- --local`, which builds the app first:
 a few minutes the first time, a moment after that. A tamale installed without its source
-runs the `tamale-web` beside it, on the search path, or `TamaleWeb.app` among your
-applications. Built by hand it's `cd web && cargo run --release`, or
+runs the `tamale-web` beside it, on the search path, or the app among your applications.
+On a Mac that's Tamale.app, an app to keep, with tamale inside it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install-app.sh | sh
+```
+
+puts the latest release's in `/Applications`, and that line again or `tamale update` brings
+it up to date. It's signed by tamale's developer and notarized, so macOS opens it without a
+question and goes on allowing an update what it allowed the one before.
+`sh web/macos/package.sh --install` builds the same app from the source, into
+`~/Applications`. Built by hand it's `cd web && cargo run --release`, or
 `web/bundle-desktop.sh` for `TamaleWeb.app` (it needs only cargo), which is what
 `--local` runs. Nothing of the page is rewritten for it. The components, the session's state
 and the connection are the code above, compiled natively and drawn in the system's webview
@@ -412,6 +422,9 @@ under it away, and the menus over an open Mac are the system's own.
 xcodegen are, the microphone driver; the camera extension takes a bundle signed for a
 developer team (`web/macos/sign.sh`). To macOS each build signed ad hoc is another app, so
 after a rebuild it asks again for what the last one was allowed, the Keychain included.
+The app a release carries has both pieces and is the same app to macOS from one version to
+the next: it's signed with the team's Developer ID and notarized
+([`web/macos/release.sh`](development.md#the-mac-app-in-a-release)).
 To change what's under it, change remote_mac and push it, and point `remotemac` in
 `web/Cargo.toml` at that commit; to try one you haven't pushed, point it at
 `path = "../../remote_mac/crates/remotemac"` for the time being.

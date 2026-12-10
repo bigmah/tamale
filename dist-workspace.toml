@@ -18,7 +18,9 @@ hosting = "github"
 # Whether to install an updater program
 install-updater = false
 
-# Upload install.sh (the friendly wrapper around tamale-installer.sh) with each release.
+# Upload install.sh (the friendly wrapper around tamale-installer.sh) with each release,
+# and install-app.sh, which puts Tamale.app on a Mac and is what `tamale update` brings the
+# app up to date with. (The app itself is added by web/macos/release.sh.)
 [[dist.extra-artifacts]]
-artifacts = ["install.sh"]
+artifacts = ["install.sh", "install-app.sh"]
 build = ["true"]

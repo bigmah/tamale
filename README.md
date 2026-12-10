@@ -26,6 +26,16 @@ curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install.sh | sh
 
 Run `tamale update` later to get the latest release.
 
+On a Mac there's the desktop app as well, Tamale.app: your sessions in a window, and your
+other Macs' screens ([Remote Macs](docs/web.md#remote-macs)). It has tamale inside it, so
+it's whole by itself:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install-app.sh | sh
+```
+
+`tamale update` brings it up to date too, as does that line again.
+
 Or build from source with [Rust](https://rustup.rs):
 
 ```sh

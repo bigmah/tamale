@@ -20,6 +20,23 @@ During development, `cargo run --release -- <args>` works in place of `tamale <a
 `cargo run --release -- --local` builds the desktop app as well (`web/`, which tamale's own
 build leaves alone) and opens it: see [the desktop app](web.md).
 
+### The Mac app in a release
+
+A release's Tamale.app (what `install-app.sh` and `tamale update` put on a Mac) isn't built
+by GitHub with the rest: it's signed with the developer team's Developer ID, which only a
+Mac whose Xcode is signed in to the team can do. Once a release is out, the tag pushed and
+GitHub's build of it done, on that Mac and with the tag checked out:
+
+```sh
+TAMALE_TEAM=<team id> sh web/macos/release.sh --publish
+```
+
+builds the app (`web/macos/package.sh`, with the camera extension in it), has Xcode sign it
+and Apple notarize it, and adds it to the release as `Tamale.zip`. Without `--publish` it
+stops at `target/app-release/Tamale.zip`. Until a release has its app, the installer and
+`tamale update` go on with the newest release that has one. The script's own comment says
+what it needs: Xcode, xcodegen, and notary credentials in the keychain.
+
 ### Building the browser apps
 
 tamale serves two apps that run in the browser, both Rust compiled to WebAssembly: the `/web`

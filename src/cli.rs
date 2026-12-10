@@ -43,7 +43,8 @@ tickets show <id> Print one ticket in full, with its review once it's up.
 tickets edit <id> Change a ticket: a JSON object on stdin with the fields to replace, and
                   \"status\" (backlog, ready or done) to move it.
 tickets rm <id>   Move a ticket to the board's trash, where it stays 30 days.
-update            Install the latest release of tamale, if this one is older.
+update            Install the latest release of tamale, if this one is older. On a Mac
+                  it brings Tamale.app up to date as well, when the app is installed.
 
 -b, --backend      api (ANTHROPIC_API_KEY), claude-code (your Claude Code sign-in),
                    codex (your Codex sign-in), antigravity (your Antigravity sign-in),
