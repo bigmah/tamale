@@ -199,6 +199,9 @@ struct Share {
     /// The port it's listening on, once it is.
     port: Option<u16>,
     problem: Option<String>,
+    /// The port another program has, when that's why this Mac isn't shared from here: one that
+    /// shares it already, as a rule, with an access key of its own.
+    taken: Option<u16>,
     /// Who's looking, by the name their Mac gave.
     viewer: Option<String>,
     key: String,
@@ -1063,6 +1066,7 @@ impl Macs {
                     HostEvent::Listening { port } => {
                         share.port = Some(port);
                         share.problem = None;
+                        share.taken = None;
                     }
                     HostEvent::Stopped => {
                         share.port = None;
@@ -1072,6 +1076,11 @@ impl Macs {
                         share.port = None;
                         share.viewer = None;
                         share.problem = Some(why);
+                    }
+                    HostEvent::PortTaken { port } => {
+                        share.port = None;
+                        share.viewer = None;
+                        share.taken = Some(port);
                     }
                     HostEvent::ClientConnected(who) => share.viewer = Some(who),
                     HostEvent::ClientDisconnected(_) => share.viewer = None,
@@ -1185,6 +1194,7 @@ impl Macs {
             share.port = None;
             share.viewer = None;
             share.problem = None;
+            share.taken = None;
             return;
         }
         let Some(key) = own_key().map(|store| store.load_or_create()) else {
@@ -1204,6 +1214,7 @@ impl Macs {
         let mut share = self.share.write();
         share.on = true;
         share.problem = None;
+        share.taken = None;
         share.key = AccessKey::format(&key);
     }
 
@@ -1695,6 +1706,13 @@ fn ShareThis() -> Element {
     let mut macs = use_context::<Macs>();
     let share = macs.share.read().clone();
     let state = match (&share.problem, share.port, &share.viewer) {
+        // The key that works is that program's, so this one's isn't shown beside it.
+        _ if share.taken.is_some() => {
+            "Another app is sharing this Mac already (RemoteMac, if that's open), and \
+             it's the one your other Macs reach: they need its access key, not this app's. To \
+             share from here instead, quit that app and turn this on again."
+                .into()
+        }
         (Some(problem), _, _) => format!("It couldn't be shared: {problem}"),
         (None, Some(_), Some(viewer)) => format!("{viewer} is looking at it."),
         (None, Some(port), None) => format!(
@@ -1719,35 +1737,37 @@ fn ShareThis() -> Element {
                     if share.on { "On" } else { "Off" }
                 }
             }
-            p { class: if share.problem.is_some() { "mac-share-state problem" } else { "mac-share-state" }, id: "mac-share-state", "{state}" }
+            p { class: if share.problem.is_some() || share.taken.is_some() { "mac-share-state problem" } else { "mac-share-state" }, id: "mac-share-state", "{state}" }
             if share.on {
                 div { class: "mac-share-rows",
-                    div { class: "mac-row",
-                        span { class: "mac-row-what", "Access key" }
-                        code { id: "mac-share-key", "{share.key}" }
-                        button {
-                            r#type: "button",
-                            class: "btn sm",
-                            id: "mac-share-copy",
-                            onclick: move |_| {
-                                let key = key.clone();
-                                macs.run(async move {
-                                    host::copy_text(&key).await;
-                                });
-                            },
-                            {icon(I::Copy)}
-                            span { "Copy" }
-                        }
-                        button { r#type: "button", class: "btn sm", id: "mac-share-new-key", onclick: move |_| macs.asking.set(Some(Ask::NewKey)), "New key…" }
-                        if share.viewer.is_some() {
+                    if share.taken.is_none() {
+                        div { class: "mac-row",
+                            span { class: "mac-row-what", "Access key" }
+                            code { id: "mac-share-key", "{share.key}" }
                             button {
                                 r#type: "button",
-                                class: "btn sm danger",
-                                id: "mac-share-disconnect",
+                                class: "btn sm",
+                                id: "mac-share-copy",
                                 onclick: move |_| {
-                                    macs.sharing(|sharing| sharing.host.disconnect_client());
+                                    let key = key.clone();
+                                    macs.run(async move {
+                                        host::copy_text(&key).await;
+                                    });
                                 },
-                                "Disconnect"
+                                {icon(I::Copy)}
+                                span { "Copy" }
+                            }
+                            button { r#type: "button", class: "btn sm", id: "mac-share-new-key", onclick: move |_| macs.asking.set(Some(Ask::NewKey)), "New key…" }
+                            if share.viewer.is_some() {
+                                button {
+                                    r#type: "button",
+                                    class: "btn sm danger",
+                                    id: "mac-share-disconnect",
+                                    onclick: move |_| {
+                                        macs.sharing(|sharing| sharing.host.disconnect_client());
+                                    },
+                                    "Disconnect"
+                                }
                             }
                         }
                     }
