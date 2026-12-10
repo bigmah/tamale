@@ -5151,7 +5151,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "remotemac"
 version = "0.1.0"
-source = "git+https://github.com/bigmah/remote_mac?rev=865fddf396ea4362a2ae874c3b52ad25a7a398b0#865fddf396ea4362a2ae874c3b52ad25a7a398b0"
+source = "git+https://github.com/bigmah/remote_mac?rev=a760aa9e53a3253162e86e11a006c78b095a7492#a760aa9e53a3253162e86e11a006c78b095a7492"
 dependencies = [
  "block2",
  "bytes",
@@ -5175,7 +5175,7 @@ dependencies = [
 [[package]]
 name = "remotemac-core"
 version = "0.1.0"
-source = "git+https://github.com/bigmah/remote_mac?rev=865fddf396ea4362a2ae874c3b52ad25a7a398b0#865fddf396ea4362a2ae874c3b52ad25a7a398b0"
+source = "git+https://github.com/bigmah/remote_mac?rev=a760aa9e53a3253162e86e11a006c78b095a7492#a760aa9e53a3253162e86e11a006c78b095a7492"
 dependencies = [
  "aes-gcm 0.11.1",
  "bytes",
@@ -5188,7 +5188,7 @@ dependencies = [
 [[package]]
 name = "remotemac-macos"
 version = "0.1.0"
-source = "git+https://github.com/bigmah/remote_mac?rev=865fddf396ea4362a2ae874c3b52ad25a7a398b0#865fddf396ea4362a2ae874c3b52ad25a7a398b0"
+source = "git+https://github.com/bigmah/remote_mac?rev=a760aa9e53a3253162e86e11a006c78b095a7492#a760aa9e53a3253162e86e11a006c78b095a7492"
 dependencies = [
  "block2",
  "bytes",
@@ -5222,7 +5222,7 @@ dependencies = [
 [[package]]
 name = "remotemac-net"
 version = "0.1.0"
-source = "git+https://github.com/bigmah/remote_mac?rev=865fddf396ea4362a2ae874c3b52ad25a7a398b0#865fddf396ea4362a2ae874c3b52ad25a7a398b0"
+source = "git+https://github.com/bigmah/remote_mac?rev=a760aa9e53a3253162e86e11a006c78b095a7492#a760aa9e53a3253162e86e11a006c78b095a7492"
 dependencies = [
  "bytes",
  "libc",
