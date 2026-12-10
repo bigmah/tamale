@@ -79,6 +79,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNNotificationTrigger", "UNUserNotificationCenter",
 ] }
 block2 = "0.6"
+# Remote Macs (src/macs.rs): other Macs' screens in the window, and this one shared.
+remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "865fddf396ea4362a2ae874c3b52ad25a7a398b0" }
 
 # `--release` is the desktop app's: built for speed. The page is built for size, which
 # tamale's build.rs asks for when it builds this crate for the browser.

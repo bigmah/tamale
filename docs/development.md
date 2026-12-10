@@ -147,7 +147,9 @@ In a browser:
   `rail.css`). `web/src/host/` is what differs: `web.rs` reaches the browser, `native.rs`
   this machine (with `local.rs`, its background sessions, `hub.rs`, your other
   machines' through a hub: that list is of both, and `notify.rs`, the system's
-  notifications), and `web/src/desktop.rs` is the app's window and menu. What the window
+  notifications), and `web/src/desktop.rs` is the app's window and menu.
+  `web/src/macs.rs` is [Remote Macs](web.md#remote-macs), on a Mac only: your other Macs'
+  screens over the `remotemac` crate, which draws them above the page. What the window
   draws from only runs on once each change has been drawn, which a window out of sight
   doesn't do: anything that has to go on while it's hidden (the watch for sessions that
   wait, in `rail.rs`) is a task of its own, not one of the window's

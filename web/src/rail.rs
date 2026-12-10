@@ -39,6 +39,9 @@ enum Stage {
     Empty,
     /// A session, by its number among those the window has shown.
     Session(u64),
+    /// Your other Macs' screens (`macs.rs`), which a Mac shows in a session's place.
+    #[cfg(target_os = "macos")]
+    Macs,
 }
 
 /// One of the list's sessions: this machine's, or one on another machine, as the hub
@@ -644,6 +647,22 @@ impl Rail {
         });
     }
 
+    /// Shows your other Macs' screens where the session is: the menu's, and the button under
+    /// the list. The session that was there is left, as it is for another session.
+    #[cfg(target_os = "macos")]
+    pub fn open_macs(mut self) {
+        if *self.stage.peek() == Stage::Macs {
+            return;
+        }
+        self.problem.set(None);
+        host::set_place(Place::default());
+        self.stage.set(Stage::Macs);
+        host::set_title("Remote Macs");
+        if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
+            macs.show();
+        }
+    }
+
     /// Goes to the session before or after the one on screen, around the ends, or to the
     /// nth: the hub's `Alt+↑`/`↓` and `Alt+1`–`9`.
     fn switch_by(self, to: Move) {
@@ -675,6 +694,14 @@ impl Rail {
                 self.asking.set(None);
             }
             return Some(close);
+        }
+        // While the Macs are shown, what they ask and the one that's opened up come first.
+        #[cfg(target_os = "macos")]
+        if *self.stage.peek() == Stage::Macs
+            && let Some(handled) =
+                try_consume_context::<crate::macs::Macs>().and_then(|macs| macs.key(key))
+        {
+            return Some(handled);
         }
         if !key.alt || key.ctrl || key.meta {
             return None;
@@ -1212,6 +1239,8 @@ pub fn Shell() -> Element {
                     Stage::Opening => rsx! { p { class: "frames-note", id: "frames-note", "Opening the session…" } },
                     Stage::Empty => rsx! { Placeholder {} },
                     Stage::Session(_) => rsx! {},
+                    #[cfg(target_os = "macos")]
+                    Stage::Macs => rsx! { crate::macs::Panel {} },
                 }
                 // One of a list, by its number: a new number is a new one, not the old one
                 // updated.
@@ -1328,6 +1357,7 @@ fn List() -> Element {
                 "Clear {offline.len()} offline"
             }
         }
+        {macs_button(rail)}
         button {
             r#type: "button",
             class: "rail-keys",
@@ -1346,6 +1376,28 @@ fn List() -> Element {
             "New session…"
         }
     }
+}
+
+/// The way to your other Macs' screens, under the list: on a Mac, which is what shows them.
+#[cfg(target_os = "macos")]
+fn macs_button(rail: Rail) -> Element {
+    let on = *rail.stage.read() == Stage::Macs;
+    rsx! {
+        button {
+            r#type: "button",
+            class: if on { "rail-keys on" } else { "rail-keys" },
+            id: "remote-macs",
+            title: "See your other Macs' screens side by side, and work on one  ⇧⌘M",
+            "aria-pressed": if on { "true" } else { "false" },
+            onclick: move |_| rail.open_macs(),
+            "Remote Macs"
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macs_button(_rail: Rail) -> Element {
+    rsx! {}
 }
 
 /// One session in the list: what it's called and what it's up to, and its close button.

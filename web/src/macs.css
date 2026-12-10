@@ -1,0 +1,129 @@
+/* Remote Macs (macs.rs), shown where a session is: the page around the pictures. The
+   pictures themselves the app draws over the page, each in its `.mac-screen` box, so a box
+   with a picture has nothing of its own to show and nothing of the page goes over one. */
+
+.rail-keys.on { color: var(--fg-bright); background: var(--bg-3); }
+
+.macs {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg);
+  container-type: inline-size;
+  font: 14px/1.5 var(--sans); color: var(--fg);
+  -webkit-user-select: none; user-select: none; cursor: default;
+}
+.macs-bar {
+  flex: none; height: var(--bar); display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  border-bottom: 1px solid var(--border); background: var(--bg-1);
+}
+.macs-bar h1 { font-size: 14px; font-weight: 600; color: var(--fg-bright); letter-spacing: -0.01em; }
+.macs-bar .grow { flex: 1; }
+.macs-bar .btn .mac-dot { margin-right: 2px; }
+.macs-pages { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.macs-pages .iconbtn { font-size: 16px; line-height: 1; }
+.macs-pages .iconbtn:disabled { opacity: 0.35; cursor: default; }
+/* The room the tiles have: its size is what they're laid out to fit (`fit` in macs.rs),
+   so nothing of it scrolls and the margin isn't part of it. */
+.macs-body { flex: 1; min-width: 0; min-height: 0; overflow: hidden; margin: 18px; display: flex; }
+.macs-empty { max-width: 560px; color: var(--fg-dim); font-size: 13.5px; line-height: 1.6; }
+.macs-empty b { color: var(--fg); font-weight: 600; }
+
+/* ---------- the tiles ---------- */
+/* So many across, each so wide: said by the app, with the gap and a tile's foot as it has
+   them (GAP and FOOT there). */
+.macs-grid {
+  flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(var(--across), var(--wide)); gap: 18px;
+  justify-content: center; align-content: center; align-items: start;
+}
+.macs-grid.unmeasured { visibility: hidden; }
+.mac { width: var(--wide); display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+/* The edge is around the box, not in it: a picture fills its box to the edge. */
+.mac-frame { align-self: center; border-radius: 2px; box-shadow: 0 0 0 1px var(--border); }
+.mac-frame.live:hover, .mac-frame.live:focus-within { box-shadow: 0 0 0 1px var(--accent); }
+.mac-screen {
+  aspect-ratio: 16 / 10; width: var(--wide); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: 14px; background: #0c0d10; color: var(--fg-faint); font-size: 12.5px; line-height: 1.5; text-align: center; outline: none;
+  overflow: hidden;
+}
+.mac-frame.live .mac-screen { cursor: pointer; }
+.mac-screen p { max-width: 34ch; overflow-wrap: anywhere; }
+.mac.found .mac-screen { background: none; border: 1px dashed var(--border); }
+.mac.found .mac-frame { box-shadow: none; }
+.mac-foot { height: 24px; display: flex; align-items: center; gap: 7px; min-width: 0; padding: 0 2px; }
+/* This Mac's camera and microphone, on a tile: dim while nothing there uses them, outlined
+   when something does and they aren't going, lit when they are. */
+.mac-ind { flex: none; display: inline-flex; color: var(--fg-faint); opacity: 0.45; }
+.mac-ind svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.mac-ind.wanted { opacity: 1; color: var(--modified); }
+.mac-ind.on { opacity: 1; color: var(--added); }
+.mac-ind.on svg { fill: currentColor; fill-opacity: 0.35; }
+.mac-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-faint); opacity: 0.6; }
+.mac-dot.live { background: var(--added); opacity: 1; }
+.mac-dot.busy { background: var(--modified); opacity: 1; }
+.mac-dot.off { background: none; border: 1.5px solid var(--fg-faint); }
+.mac-name { font-size: 13.5px; font-weight: 600; color: var(--fg-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac-what { flex: 1; min-width: 0; font-size: 12px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac-forget { flex: none; }
+@media (hover: hover) and (pointer: fine) {
+  .mac .mac-forget { opacity: 0; }
+  .mac:hover .mac-forget, .mac-forget:focus-visible { opacity: 1; }
+}
+.mac-forget:hover { color: var(--deleted); }
+
+/* ---------- one opened up ---------- */
+.mac-stage { flex: 1; min-height: 0; display: flex; background: #000; }
+.mac-screen.open { aspect-ratio: auto; width: auto; flex: 1; min-width: 0; background: #000; }
+.mac-send { display: flex; align-items: center; gap: 7px; }
+.mac-send-what { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-dim); }
+.mac-send-what svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.mac-send.sending .mac-send-what { color: var(--added); }
+/* Menus of the system's own, which it draws over the picture where the page can't. */
+.mac-pick {
+  flex: none; height: 24px; max-width: 190px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--bg-2); color: var(--fg-dim); font: 12px var(--sans); outline: none; cursor: pointer;
+}
+.mac-pick:hover { color: var(--fg); }
+.mac-pick:focus-visible { border-color: var(--accent-line); }
+.mac-pick.more { width: 62px; }
+/* Where there's little room across, the pictures stand for the words, and then the
+   numbers go. */
+@container (max-width: 1080px) { .mac-send-what span { display: none; } .mac-pick { max-width: 124px; } }
+@container (max-width: 860px) { #mac-open-rate { display: none; } }
+.mac-seg { display: inline-flex; height: 24px; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
+.mac-seg button { padding: 0 9px; font-size: 12px; color: var(--fg-dim); border-right: 1px solid var(--border); }
+.mac-seg button:last-child { border-right: 0; }
+.mac-seg button:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
+.mac-seg button.on { background: var(--accent-soft); color: var(--accent); }
+.mac-seg button:disabled { opacity: 0.45; cursor: default; }
+
+/* ---------- sharing this Mac ---------- */
+.mac-ask.mac-share-box { width: 640px; max-width: calc(100vw - 48px); }
+.mac-share-head { display: flex; align-items: center; gap: 12px; }
+.mac-share h2 { font-size: 14px; font-weight: 600; color: var(--fg-bright); letter-spacing: -0.01em; }
+.mac-switch {
+  min-width: 44px; height: 22px; padding: 0 9px; border-radius: 999px; background: var(--bg-3); color: var(--fg-dim);
+  font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.mac-switch.on { background: var(--added); color: #0c1a11; }
+.mac-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mac-share-state { margin-top: 6px; color: var(--fg-dim); font-size: 13px; }
+.mac-share-state.problem { color: #f0b8bd; -webkit-user-select: text; user-select: text; }
+.mac-share-rows { margin-top: 12px; display: flex; flex-direction: column; }
+.mac-row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 5px 0; border-top: 1px solid var(--border-soft); font-size: 13px; }
+.mac-row-what { flex: none; width: 132px; color: var(--fg); }
+.mac-row-why { flex: 1; min-width: 0; color: var(--fg-faint); font-size: 12.5px; }
+.mac-row-note { color: var(--modified); }
+.mac-row-ok { display: inline-flex; align-items: center; gap: 4px; color: var(--added); font-size: 12.5px; }
+.mac-row-ok svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mac-row code { flex: 1; min-width: 0; font: 13px var(--mono); color: var(--fg-bright); letter-spacing: 0.02em; -webkit-user-select: text; user-select: text; }
+.mac-row.check { gap: 8px; color: var(--fg-dim); cursor: pointer; }
+.mac-row.check input { accent-color: var(--accent); }
+
+/* ---------- what's asked ---------- */
+.mac-ask { width: 440px; }
+.mac-field {
+  height: 34px; margin-top: 6px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--bg-2); font-size: 13.5px; outline: none;
+}
+.mac-field:focus { border-color: var(--accent-line); }
+.mac-field::placeholder { color: var(--fg-faint); }
+.mac-field.key { font-family: var(--mono); letter-spacing: 0.02em; }
+.mac-ask-problem { color: #f0b8bd !important; }

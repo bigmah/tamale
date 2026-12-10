@@ -36,8 +36,9 @@ const STYLE: &str = concat!(
     include_str!("../../openui/dioxus/openui.css")
 );
 
-/// The rules of what's around the session (`rail.rs`).
-const AROUND: &str = include_str!("rail.css");
+/// The rules of what's around the session (`rail.rs`), and of the remote Macs shown in a
+/// session's place (`macs.rs`).
+const AROUND: &str = concat!(include_str!("rail.css"), "\n", include_str!("macs.css"));
 
 /// The document the app draws in: the page's, with its rules and the host's script in it
 /// rather than fetched.
@@ -72,6 +73,8 @@ const NEW: &str = "new";
 const FACTORY: &str = "factory";
 const SESSIONS: &str = "sessions";
 const REFRESH: &str = "refresh";
+#[cfg(target_os = "macos")]
+const MACS: &str = "macs";
 
 /// The app's menu: without an Edit menu, macOS gives a webview no copy and paste keys.
 fn menu() -> Menu {
@@ -103,6 +106,13 @@ fn menu() -> Menu {
                 "Open Factory",
                 true,
                 "CmdOrCtrl+Shift+F".parse::<Accelerator>().ok(),
+            ),
+            #[cfg(target_os = "macos")]
+            &MenuItem::with_id(
+                MACS,
+                "Remote Macs",
+                true,
+                "CmdOrCtrl+Shift+M".parse::<Accelerator>().ok(),
             ),
             &MenuItem::with_id(
                 SESSIONS,
@@ -172,6 +182,23 @@ fn address() -> Option<String> {
         .filter(|a| a.starts_with("http://") || a.starts_with("https://"))
 }
 
+/// Has the page go on as if it were in sight while its window isn't. A window started from
+/// a script is often on another desktop than the one in front, or under what is, and WebKit
+/// neither draws such a page nor runs its timers on time: a check would wait on it for good.
+/// WebKit's own test runner asks this of it by the same name, which isn't a published one,
+/// so a WebKit without it leaves a check as it was.
+#[cfg(target_os = "macos")]
+fn run_unseen() {
+    use dioxus::desktop::wry::WebViewExtMacOS;
+    use objc2::runtime::NSObjectProtocol;
+    use objc2::{msg_send, sel};
+    let page = dioxus::desktop::window().webview.webview();
+    if page.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:)) {
+        // SAFETY: WKWebView's own setter, which takes a BOOL and returns nothing.
+        let _: () = unsafe { msg_send![&*page, _setWindowOcclusionDetectionEnabled: false] };
+    }
+}
+
 /// The session at the address the app was started with.
 fn given() -> Option<host::Place> {
     address().and_then(|url| host::place_at(&url, Path::new("")))
@@ -185,6 +212,9 @@ fn given() -> Option<host::Place> {
 fn Window() -> Element {
     // Everything the window tells the app, and the bytes it loads from it.
     use_asset_handler("tamale", host::serve);
+    // Before the list, which has the way to them.
+    #[cfg(target_os = "macos")]
+    use_hook(crate::macs::Macs::new);
     let rail = use_hook(|| {
         let rail = Rail::new();
         rail.start(given());
@@ -193,6 +223,8 @@ fn Window() -> Element {
     use_muda_event_handler(move |event| match event.id().0.as_str() {
         NEW => rail.ask_new(),
         FACTORY => rail.open_factory(),
+        #[cfg(target_os = "macos")]
+        MACS => rail.open_macs(),
         SESSIONS => rail.toggle(),
         REFRESH => rail.refresh(),
         _ => {}
@@ -208,7 +240,8 @@ fn Window() -> Element {
 /// machine's by its number, one on another machine by its id on the hub.
 /// `--check-run=<file>` runs that script in the window instead (the body of an async
 /// function) and prints what it returns; with `--check-again` the address is then shown
-/// once more and the script run a second time.
+/// once more and the script run a second time. `--check-size=<width>x<height>` makes the
+/// window that size.
 fn check() {
     let flag = |name: &str| std::env::args().any(|a| a == name);
     let value = |name: &str| std::env::args().find_map(|a| a.strip_prefix(name).map(String::from));
@@ -217,6 +250,16 @@ fn check() {
     if !flag("--check") && open.is_none() && run.is_none() {
         return;
     }
+    if let Some((width, height)) = value("--check-size=").and_then(|size| {
+        let (width, height) = size.split_once('x')?;
+        Some((width.parse::<f64>().ok()?, height.parse::<f64>().ok()?))
+    }) {
+        dioxus::desktop::window()
+            .window
+            .set_inner_size(LogicalSize::new(width, height));
+    }
+    #[cfg(target_os = "macos")]
+    run_unseen();
     let report = || async {
         let seen = document::eval("return window.tamale.check();").await;
         println!("CHECK {}", seen.unwrap_or(Value::Null));

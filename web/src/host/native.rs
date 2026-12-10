@@ -76,6 +76,8 @@ struct State {
     /// Goes to another of this machine's sessions (see [`set_go_to`]).
     go_to: Option<Rc<dyn Fn(u32)>>,
     around: Option<AroundKeys>,
+    /// Told where the boxes for remote Macs' pictures are (see [`set_mac_boxes`]).
+    mac_boxes: Option<MacBoxes>,
     /// What `blob_url` handed out, by number.
     blobs: HashMap<u64, (Rc<Vec<u8>>, String)>,
     next_blob: u64,
@@ -203,6 +205,23 @@ pub type AroundKeys = Rc<dyn Fn(&Key) -> Option<bool>>;
 
 pub fn set_around_keys(keys: AroundKeys) {
     state(|s| s.around = Some(keys));
+}
+
+/// Where the page's boxes for remote Macs' pictures are, by the Mac each is for: left, top,
+/// width and height, in the window (see `bridge.js`, "Remote Macs"). One that isn't told of
+/// has no box to be drawn in now.
+pub type MacBoxes = Rc<dyn Fn(HashMap<String, (f64, f64, f64, f64)>, Option<(f64, f64)>)>;
+
+/// Has `told` told of those boxes, whenever they change while they're watched.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn set_mac_boxes(told: MacBoxes) {
+    state(|s| s.mac_boxes = Some(told));
+}
+
+/// Starts watching those boxes, or stops (which says there are none).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn watch_mac_boxes(on: bool) {
+    run(format!("window.tamale.macs({on});"));
 }
 
 /// Tells the session on screen what happened in the window around it.
@@ -358,6 +377,12 @@ fn data_dir() -> Option<PathBuf> {
 
 fn store_file() -> Option<PathBuf> {
     Some(data_dir()?.join("app.json"))
+}
+
+/// Where the app keeps a file of its own by this name, beside what it remembers.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn data_file(name: &str) -> Option<PathBuf> {
+    Some(data_dir()?.join(name))
 }
 
 /// What a page keeps per session (its storage is its address's) is kept per project here.
@@ -814,6 +839,16 @@ pub fn serve(request: AssetRequest, responder: RequestAsyncResponder) {
                 }
             });
             json!({ "handled": handled })
+        }
+        ("macs", Some(told)) => {
+            let boxes = serde_json::from_value(told["boxes"].clone()).unwrap_or_default();
+            // The width and height of the room those boxes are laid out in, while there is one.
+            let room = serde_json::from_value(told["room"].clone()).ok().flatten();
+            // Not held while it runs, as with the keys.
+            if let Some(tell) = state(|s| s.mac_boxes.clone()) {
+                tell(boxes, room);
+            }
+            json!({})
         }
         ("event", Some(told)) => {
             let event = match told["t"].as_str().unwrap_or_default() {

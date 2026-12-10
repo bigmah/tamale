@@ -377,6 +377,42 @@ is running, or the one that was has ended) its side says so, as the hub's does. 
 ordinary background sessions: closing the window leaves them running, and `tamale attach`
 picks them up in a terminal.
 
+<a id="remote-macs"></a>**Remote Macs**, above those on a Mac (File → Remote Macs, ⇧⌘M),
+shows your other Macs' screens where the session is: a live tile for each Mac you've added,
+and one for any found sharing on this network. **Add a Mac…** asks its name or address and
+its access key, which that Mac shows where its sharing is turned on. The list is kept with
+what else the app remembers, and each key in your Keychain. The tiles are laid out to fit
+the pane, all in sight at once, nine to a page. Under each is its name, a dot for how its
+connection stands, and this Mac's camera and microphone where that Mac can take them: dim
+while nothing there uses them, outlined when an app there does and they aren't going, lit
+when they are.
+
+Click a tile and that Mac fills the pane, with the keyboard and the pointer its own;
+**Minimize** (⌃⌥⎋) makes it a tile again. Over it, **Camera** and **Microphone** say whether
+this Mac's go to it (*Auto* sends one while an app there is using it), the next menu how
+sharp its picture is, and **More** which of its displays it shows, with *Disconnect* and
+*Forget*. Tiles are small and slow on purpose, a few frames a second without sound, and
+slower still while you're on a session or they're on another page; the Mac that's open gets
+the full rate and its sound.
+
+**Share this Mac…**, beside *Add a Mac*, lets another Mac do the same with this one. It shows
+this Mac's access key, what macOS has to allow for it (Screen Recording, Accessibility) and
+what has to be installed for a viewer's microphone and camera to be this Mac's.
+
+It's [remote_mac](https://github.com/bigmah/remote_mac) in Rust, linked into the app
+(`web/src/macs.rs`, over its `remotemac` crate), so a Mac running the RemoteMac app is one
+of them, either way round. The Macs talk to each other directly, on one network, never
+through a hub. The pictures aren't in the page: the app draws them over it, each where the
+page left an empty box, so nothing of the page can be over one: a dialog takes the pictures
+under it away, and the menus over an open Mac are the system's own.
+`web/bundle-desktop.sh` puts what macOS asks about in the bundle and, where Xcode and
+xcodegen are, the microphone driver; the camera extension takes a bundle signed for a
+developer team (`web/macos/sign.sh`). To macOS each build signed ad hoc is another app, so
+after a rebuild it asks again for what the last one was allowed, the Keychain included.
+To change what's under it, change remote_mac and push it, and point `remotemac` in
+`web/Cargo.toml` at that commit; to try one you haven't pushed, point it at
+`path = "../../remote_mac/crates/remotemac"` for the time being.
+
 <a id="notifications"></a>**Notifications.** The app posts a notification when a session
 in its list comes to wait for you: a dev's work up for your verdict (`Your verdict · T-3`,
 under the ticket's title), a tool call to allow, a sign-in that ran out. On this machine or,
@@ -407,6 +443,14 @@ the list first (one on another machine by its id on the hub), `--check-again` sh
 address it was given a second time, and `--check-run=<file>` runs a script of yours in the
 window and prints what it returns (with `--check-again`, once more after the address is
 shown again, in the same document, so the script can see a session come back).
+`--check-size=<width>x<height>` makes the window that size. A check's window is often out
+of sight, on another desktop or under what's in front, and the page of one runs on all the
+same. A check of Remote Macs in a home folder of its own sets `TAMALE_MACS_KEYCHAIN=none`,
+which keeps access keys out of the Keychain: such a home has none, and macOS would ask
+whoever is at the screen about that. `TAMALE_MACS_DEVICES=stand-in` sends a drawn picture
+and a tone in place of this Mac's camera and microphone, which are then never switched on
+or asked for; remote_mac's `rmhost --stand-in-devices` is the other end of that, a host
+that says it has both and is told on its input when an app there opens one.
 `cd web && cargo test` runs the app's tests natively,
 the native host's among them. To try the hub's side without touching your own, run a hub
 on this machine ([self-hosting](self-hosting.md#try-it-locally-first)) and start the app

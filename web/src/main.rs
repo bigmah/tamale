@@ -13,6 +13,8 @@ mod desktop;
 mod host;
 mod html;
 mod icons;
+#[cfg(target_os = "macos")]
+mod macs;
 #[cfg(not(target_arch = "wasm32"))]
 mod rail;
 mod review;

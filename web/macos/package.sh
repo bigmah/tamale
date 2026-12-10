@@ -30,8 +30,7 @@ cp -R "$built" "$app"
 cp "$root/target/release/tamale" "$app/Contents/MacOS/tamale"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/MacOS/tamale"
-codesign --force --sign - "$app"
+sh "$here/sign.sh" "$app"
 # So the Finder shows the icon of this build, not one it remembers.
 touch "$app"
 

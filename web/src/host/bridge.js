@@ -414,4 +414,83 @@
       },
     };
   };
+
+  // Remote Macs (macs.rs). The app draws each Mac's picture over the page, in the box of the
+  // element marked `data-mac` for it; this keeps the app told of where those boxes are while
+  // the page that has them is shown: as they come and go, move, and change size. A picture
+  // can't be cut to fit and nothing of the page is drawn over one, so a box that is partly
+  // out of the room the boxes have (`data-mac-within`), or under something (a dialog), is
+  // said to be nowhere. The room's own size is told too: the app lays the boxes out to fit
+  // it.
+  let macs = null;
+  window.tamale.macs = (on) => {
+    if (macs) {
+      macs();
+      macs = null;
+    }
+    if (!on) {
+      tell("macs", { boxes: {} }, false);
+      return;
+    }
+    let said = null;
+    let due = false;
+    let over = false;
+    const measure = () => {
+      due = false;
+      if (over) return;
+      const boxes = {};
+      for (const e of document.querySelectorAll("[data-mac]")) {
+        const r = e.getBoundingClientRect();
+        if (r.width < 8 || r.height < 8) continue;
+        const within = e.closest("[data-mac-within]");
+        if (within) {
+          const w = within.getBoundingClientRect();
+          if (r.top < w.top - 0.5 || r.bottom > w.bottom + 0.5 || r.left < w.left - 0.5 || r.right > w.right + 0.5) continue;
+        }
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (top !== e && !e.contains(top)) continue;
+        boxes[e.dataset.mac] = [r.left, r.top, r.width, r.height];
+      }
+      const within = document.querySelector("[data-mac-within]");
+      const room = within ? [within.clientWidth, within.clientHeight] : null;
+      const now = JSON.stringify([boxes, room]);
+      if (now === said) return;
+      said = now;
+      tell("macs", { boxes, room }, false);
+    };
+    const soon = () => {
+      if (due) return;
+      due = true;
+      requestAnimationFrame(measure);
+    };
+    const sizes = new ResizeObserver(soon);
+    const watched = new Set();
+    const look = () => {
+      for (const e of document.querySelectorAll("[data-mac], [data-mac-within]")) {
+        if (!watched.has(e)) {
+          watched.add(e);
+          sizes.observe(e);
+        }
+      }
+      for (const e of watched) {
+        if (!e.isConnected) {
+          watched.delete(e);
+          sizes.unobserve(e);
+        }
+      }
+      soon();
+    };
+    const changes = new MutationObserver(look);
+    changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-mac", "class", "style"] });
+    window.addEventListener("resize", soon);
+    document.addEventListener("scroll", soon, true);
+    macs = () => {
+      over = true;
+      changes.disconnect();
+      sizes.disconnect();
+      window.removeEventListener("resize", soon);
+      document.removeEventListener("scroll", soon, true);
+    };
+    look();
+  };
 })();
