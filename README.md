@@ -2,6 +2,16 @@
 
 **A coding agent you can drive from your terminal, browser or phone.**
 
+```sh
+# The tamale CLI (macOS and Linux)
+curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install.sh | sh
+
+# Tamale.app, the desktop app (macOS 14+, works on its own)
+curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install-app.sh | sh
+```
+
+More in [Install](#install).
+
 tamale is a full agent harness: tools, permission prompts, undo, sessions and compaction
 are built in. Inference comes from whichever backend you choose: an Anthropic API key, an
 API key for any OpenAI-compatible provider (DeepSeek, Kimi, Gemini, OpenRouter, …), or
