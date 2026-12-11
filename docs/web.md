@@ -85,6 +85,14 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
     each opens that file there, at that line. `/review <path>` does too.
   - *From the code to the chat.* **Ask** (`⌘⏎`) quotes what you're looking at into the
     prompt: the code you selected, or the line whose number you clicked, or just the file.
+  - *Commits and branches.* The bar over the code picks what's read. **Working tree** is
+    the above. **Commits** reads one commit at a time, against the one before it: pick the
+    branch, then a commit from its list (the arrows step to the one after and the one
+    before). **Branches** reads what one branch has that another hasn't, from where the two
+    parted, as a pull request between them would show it: the branch you're on against the
+    repository's main one to start with, either side changeable, and a button swaps them.
+    All of it is read from the repository on the session's machine, so it's there for
+    commits and branches that were never pushed.
   - *On a phone.* The files are behind the button at the left of pullspace's bar, diffs
     are one column, and the search box takes the bar while you type in it.
   - While you're on the code alone and the agent asks for an approval or an answer, the
@@ -484,9 +492,18 @@ opens.
 the socket as `ps_snapshot` and `ps_blobs` (`src/web/pullspace.rs`, which runs git as `/diff`
 does and hashes working-tree files itself); the page tells it `changed` (read the files
 again) and `open` (show this file, at this line) through the link, and it tells the page
-`quote` (Ask) and `missing` (an `open` that named no file). The page has no chrome around
-it: pullspace's own bar is the pane's header, and it lays itself out for the width of its
-box. The two stylesheets stop at that box, `.pullspace`: pullspace scopes its own to it, and
+`quote` (Ask) and `missing` (an `open` that named no file). The two sides needn't be `HEAD`
+and the working tree: a `ps_snapshot` can name a commit (`commit`), which is read against
+its first parent, or two refs (`base`, `head`), read from their merge base; pullspace draws
+whichever two trees it's handed. The bar that picks (`web/src/ui/codebar.rs`, its state in
+`web/src/review.rs`) is the page's own, over pullspace, since pullspace's commit list and
+branch compare read GitHub and it never does that embedded; it lists branches with
+`ps_refs` and a branch's commits with `ps_log`, and when it picks, tells pullspace
+`changed` and then `open`s the first changed file, which pullspace only does by itself the
+first time. What the page sends as a ref is only ever handed to git as a revision
+(`rev-parse --verify --end-of-options`), and what git made of it, a hash, is all that goes
+into another command. Under the bar, pullspace's own bar is the pane's header, and it lays
+itself out for the width of its box. The two stylesheets stop at that box, `.pullspace`: pullspace scopes its own to it, and
 the server serves `app.css` with every rule kept out of it (`pullspace_embed::css`, from the
 `pullspace-embed` crate in pullspace's repository, which also has the message types). Keys
 pressed in the code are pullspace's, as they were in a page of its own, except `⌘B`. The

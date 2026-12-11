@@ -1454,7 +1454,99 @@ body.chef .msg.user { border-color: rgba(242, 169, 59, 0.18); }
 /* Over everything while the divider is dragged: the frame would swallow the pointer. */
 .dragmask { position: fixed; inset: 0; z-index: 100; cursor: col-resize; }
 
-.review { position: relative; display: flex; flex: 1; min-width: 0; background: var(--bg); }
+.review { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; background: var(--bg); }
+/* The bar over pullspace: what it's shown. The working tree, a commit, two branches. */
+.codebar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--hdr);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-1);
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 160ms var(--ease);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.codebar::-webkit-scrollbar { display: none; }
+.review.shown .codebar { opacity: 1; }
+.codebar-segs { flex: none; display: flex; padding: 2px; gap: 2px; border-radius: var(--r); background: var(--bg); border: 1px solid var(--border-soft); }
+.codebar-seg { height: 22px; padding: 0 9px; border-radius: var(--r-sm); color: var(--fg-dim); white-space: nowrap; transition: background var(--quick) var(--ease), color var(--quick) var(--ease); }
+.codebar-seg:hover { color: var(--fg); }
+.codebar-seg.on { background: var(--bg-3); color: var(--fg-bright); }
+.codebar-select {
+  flex: 0 1 auto;
+  min-width: 72px;
+  max-width: 200px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+}
+.codebar-select:hover { border-color: var(--line); }
+.codebar-commit {
+  flex: 1 1 120px;
+  min-width: 96px;
+  max-width: 520px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  text-align: left;
+}
+.codebar-commit:hover, .codebar-commit.on { border-color: var(--line); }
+.codebar-sha { flex: none; font-family: var(--mono); font-size: 11px; color: var(--accent); }
+.codebar-subject { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.codebar-subject.dim, .codebar-note.dim { color: var(--fg-faint); }
+.codebar-caret { flex: none; display: flex; color: var(--fg-faint); }
+.codebar-caret svg { width: 12px; height: 12px; transform: rotate(90deg); }
+.codebar .iconbtn:disabled { opacity: 0.35; pointer-events: none; }
+.codebar-note { flex: 1 1 auto; min-width: 0; color: var(--modified); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.codebar-shade { position: absolute; inset: var(--hdr) 0 0 0; z-index: 30; }
+.codebar-list {
+  position: absolute;
+  z-index: 31;
+  top: calc(var(--hdr) + 2px);
+  left: 10px;
+  width: min(560px, calc(100% - 20px));
+  max-height: min(60vh, calc(100% - var(--hdr) - 16px));
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  animation: fadein 120ms var(--ease) both;
+}
+.codebar-row { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 6px 9px; border-radius: var(--r-sm); text-align: left; color: var(--fg); }
+.codebar-row:hover { background: var(--bg-3); }
+.codebar-row.on { background: var(--accent-soft); }
+.codebar-row-subject { font-size: 12.5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.codebar-row-meta { display: flex; gap: 8px; font-size: 11px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; }
+.codebar-merge { padding: 0 5px; border-radius: 999px; border: 1px solid var(--border); color: var(--fg-dim); }
+.codebar-more, .codebar-empty { flex: none; padding: 7px 9px; border-radius: var(--r-sm); color: var(--fg-dim); font-size: 12px; text-align: center; }
+.codebar-more:hover { background: var(--bg-3); color: var(--fg); }
+@media (max-width: 760px) {
+  .codebar-select, .codebar-commit, .codebar-seg { height: 30px; }
+  .codebar-select { font-size: 16px; }
+}
 /* pullspace, drawn in this page: it fills the box it's given (see pullspace_embed::css). */
 .review-pane { position: relative; flex: 1; display: flex; width: 100%; min-width: 0; min-height: 0; background: var(--bg); opacity: 0; transition: opacity 160ms var(--ease); }
 .review.shown .review-pane { opacity: 1; }

@@ -181,6 +181,8 @@ pub struct ReviewView {
     /// Whether it has something to show.
     pub shown: bool,
     pub note: String,
+    /// What the bar over it has picked: the working tree, a commit, two branches.
+    pub picked: crate::review::Picked,
 }
 
 /// The artifacts gallery.
@@ -359,6 +361,9 @@ pub struct Mem {
     pub review_held: Vec<oneshot::Sender<()>>,
     /// Files may have changed while the code was out of sight.
     pub review_stale: bool,
+    /// The bar over the code picked something else to show, and its first changed file is
+    /// still to open (see `review::Code::snapshot`).
+    pub review_picked: bool,
     pub refresh: u64,
     pub toast: u64,
     /// The document at each artifact URL, once it came.

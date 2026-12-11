@@ -9,6 +9,17 @@
 //! - `ps_snapshot`: every file on each side, as git blob hashes and sizes ([`snapshot`]).
 //! - `ps_blobs`: the bytes of some of those blobs ([`blobs`]).
 //!
+//! The two sides needn't be `HEAD` and the working tree. The page can name a [`Target`]
+//! with its `ps_snapshot`: one commit, read against the one before it, or one branch
+//! against another, read from where the two parted (what a pull request between them would
+//! show). pullspace draws whichever two trees it's given the same way. So that the page has
+//! something to pick from, there are two more questions, which pullspace doesn't ask and
+//! the page's own bar over it does:
+//!
+//! - `ps_refs`: the repository's branches, the one checked out, and the one to compare
+//!   with unless told otherwise ([`refs`]).
+//! - `ps_log`: a branch's commits, newest first, a page at a time ([`log`]).
+//!
 //! Everything else (the store, search, symbols, the diff) happens in the frame. The bundle
 //! and the message types come from the `pullspace-embed` crate, in pullspace's repository.
 //!
@@ -212,6 +223,289 @@ pub fn snapshot_from(root: &Path, base: &str) -> Value {
         Ok(body) => json!({ "t": "ps_snapshot", "body": body }),
         Err(e) => json!({ "t": "ps_snapshot", "error": format!("{e:#}") }),
     }
+}
+
+/// What a review shows in place of the working tree, where the page asks for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// One commit, against its first parent (or nothing, for a repository's first).
+    Commit(String),
+    /// What `head` has that `base` hasn't: `head`'s tree against the commit the two last
+    /// shared, as a pull request from one to the other would show it.
+    Compare { base: String, head: String },
+}
+
+impl Target {
+    /// The target a `ps_snapshot` request names: `{"commit": rev}`, or `{"base": ref,
+    /// "head": ref}`. `None` for one that names neither, which is the working tree's.
+    pub fn of(request: &Value) -> Option<Target> {
+        let named = |key: &str| {
+            request
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(String::from)
+        };
+        match (named("commit"), named("base"), named("head")) {
+            (Some(commit), ..) => Some(Target::Commit(commit)),
+            (None, Some(base), Some(head)) => Some(Target::Compare { base, head }),
+            _ => None,
+        }
+    }
+}
+
+/// Both sides of `target`, as the `ps_snapshot` reply.
+pub fn snapshot_of(roots: &[PathBuf], target: &Target) -> Value {
+    let loaded = toplevel(roots).and_then(|root| match target {
+        Target::Commit(rev) => load_commit(&root, rev),
+        Target::Compare { base, head } => load_compare(&root, base, head),
+    });
+    match loaded {
+        Ok(body) => json!({ "t": "ps_snapshot", "body": body }),
+        Err(e) => json!({ "t": "ps_snapshot", "error": format!("{e:#}") }),
+    }
+}
+
+/// The commit `rev` names in the repository at `root`, if it names one. `rev` is whatever
+/// the page sent, so it's given to git as a revision and nothing else, and only what git
+/// made of it (a hash) goes into any other command.
+fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
+    if rev.is_empty() || rev.contains(['\0', '\n']) {
+        return Ok(None);
+    }
+    let out = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )?;
+    let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((out.status.success() && is_sha(&commit)).then_some(commit))
+}
+
+fn short(sha: &str) -> String {
+    sha[..sha.len().min(10)].to_string()
+}
+
+fn repo_name(root: &Path) -> String {
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A side for commit `sha`, called `label`.
+fn side_of(root: &Path, sha: &str, label: String) -> Result<protocol::Side> {
+    let Some((commit, files)) = tree_of(root, sha)? else {
+        bail!("commit {} isn't in the repository any more", short(sha));
+    };
+    Ok(protocol::Side {
+        label,
+        commit,
+        files,
+    })
+}
+
+fn load_commit(root: &Path, rev: &str) -> Result<Value> {
+    let Some(commit) = commit_of(root, rev)? else {
+        bail!("{rev} isn't a commit in this repository");
+    };
+    // A merge is read against the branch it was merged into.
+    let base = match commit_of(root, &format!("{commit}^1"))? {
+        Some(parent) => side_of(root, &parent, short(&parent))?,
+        // The repository's first commit: everything in it is new.
+        None => protocol::Side {
+            label: "nothing".into(),
+            commit: String::new(),
+            files: Vec::new(),
+        },
+    };
+    let snapshot = protocol::Snapshot {
+        name: repo_name(root),
+        base,
+        head: side_of(root, &commit, short(&commit))?,
+    };
+    Ok(serde_json::to_value(snapshot)?)
+}
+
+fn load_compare(root: &Path, base: &str, head: &str) -> Result<Value> {
+    let Some(base_tip) = commit_of(root, base)? else {
+        bail!("{base} isn't a branch or commit in this repository");
+    };
+    let Some(head_tip) = commit_of(root, head)? else {
+        bail!("{head} isn't a branch or commit in this repository");
+    };
+    // Where the two parted, so what `base` has gained since isn't shown as `head` losing it.
+    // Two histories with nothing in common are read tip against tip.
+    let parted = git(root, &["merge-base", &base_tip, &head_tip])?;
+    let parted = String::from_utf8_lossy(&parted.stdout).trim().to_string();
+    let from = if is_sha(&parted) { parted } else { base_tip };
+    let snapshot = protocol::Snapshot {
+        name: repo_name(root),
+        base: side_of(root, &from, base.to_string())?,
+        head: side_of(root, &head_tip, head.to_string())?,
+    };
+    Ok(serde_json::to_value(snapshot)?)
+}
+
+/// How many of a branch's commits one `ps_log` reply carries, at most.
+const MAX_LOG: usize = 100;
+/// And how many branches `ps_refs` lists: the ones that moved last.
+const MAX_REFS: usize = 300;
+
+/// The repository's branches, as the `ps_refs` reply: this repository's and those it has
+/// of its remotes, the ones that moved last first; the one checked out (`current`, empty
+/// when none is); and the one to compare with unless told otherwise (`default`): the
+/// remote's own, or `main`, or `master`.
+pub fn refs(roots: &[PathBuf]) -> Value {
+    match load_refs(roots) {
+        Ok(body) => json!({ "t": "ps_refs", "body": body }),
+        Err(e) => json!({ "t": "ps_refs", "error": format!("{e:#}") }),
+    }
+}
+
+fn load_refs(roots: &[PathBuf]) -> Result<Value> {
+    let root = toplevel(roots)?;
+    let out = git(
+        &root,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            &format!("--count={MAX_REFS}"),
+            "--format=%(refname)%00%(objectname)%00%(committerdate:unix)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    if !out.status.success() {
+        bail!(
+            "git for-each-ref failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let mut branches = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut fields = line.split('\0');
+        let (Some(name), Some(sha), Some(time)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (name, remote) = match (
+            name.strip_prefix("refs/heads/"),
+            name.strip_prefix("refs/remotes/"),
+        ) {
+            (Some(local), _) => (local, false),
+            // A remote's `HEAD` is a pointer to one of its branches, which is listed itself.
+            (None, Some(remote)) if !remote.ends_with("/HEAD") => (remote, true),
+            _ => continue,
+        };
+        branches.push(json!({
+            "name": name,
+            "sha": sha,
+            "time": time.trim().parse::<u64>().unwrap_or(0),
+            "remote": remote,
+        }));
+    }
+    let current = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let current = String::from_utf8_lossy(&current.stdout).trim().to_string();
+    let has = |name: &str| branches.iter().any(|branch| branch["name"] == name);
+    // What the remote calls its main branch, where a clone recorded that.
+    let remote_head = git(
+        &root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )?;
+    let remote_head = String::from_utf8_lossy(&remote_head.stdout)
+        .trim()
+        .to_string();
+    let default = [
+        remote_head.strip_prefix("origin/").unwrap_or_default(),
+        "main",
+        "master",
+        remote_head.as_str(),
+        "origin/main",
+        "origin/master",
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty() && has(name))
+    .unwrap_or_default();
+    Ok(json!({ "current": current, "default": default, "branches": branches }))
+}
+
+/// The commits of `rev` (a branch or a commit; `HEAD` when empty), newest first, as the
+/// `ps_log` reply: `limit` of them after the first `skip`, and whether there are more.
+pub fn log(roots: &[PathBuf], rev: &str, skip: usize, limit: usize) -> Value {
+    match load_log(roots, rev, skip, limit) {
+        Ok(body) => json!({ "t": "ps_log", "body": body }),
+        Err(e) => json!({ "t": "ps_log", "error": format!("{e:#}") }),
+    }
+}
+
+fn load_log(roots: &[PathBuf], rev: &str, skip: usize, limit: usize) -> Result<Value> {
+    let root = toplevel(roots)?;
+    let rev = match rev.trim() {
+        "" => "HEAD",
+        rev => rev,
+    };
+    let Some(tip) = commit_of(&root, rev)? else {
+        // A repository with nothing committed has no commits to list.
+        if rev == "HEAD" {
+            return Ok(json!({ "commits": [], "more": false }));
+        }
+        bail!("{rev} isn't a branch or commit in this repository");
+    };
+    let limit = limit.clamp(1, MAX_LOG);
+    // One more than asked for, to know whether there are more.
+    let out = git(
+        &root,
+        &[
+            "log",
+            "-z",
+            "--format=%H%x1f%P%x1f%an%x1f%at%x1f%s",
+            &format!("--skip={skip}"),
+            "-n",
+            &(limit + 1).to_string(),
+            &tip,
+        ],
+    )?;
+    if !out.status.success() {
+        bail!(
+            "git log failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let mut commits: Vec<Value> = records(&out.stdout)
+        .filter_map(|record| {
+            let mut fields = record.splitn(5, '\u{1f}');
+            let (sha, parents, author, time, subject) = (
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            );
+            is_sha(sha).then(|| {
+                json!({
+                    "sha": sha,
+                    "parents": parents.split_whitespace().collect::<Vec<_>>(),
+                    "author": author,
+                    "time": time.parse::<u64>().unwrap_or(0),
+                    "subject": subject,
+                })
+            })
+        })
+        .collect();
+    let more = commits.len() > limit;
+    commits.truncate(limit);
+    Ok(json!({ "commits": commits, "more": more }))
 }
 
 /// The files of commit `rev` in the repository at `root`: the commit, and its tree.
@@ -599,6 +893,200 @@ mod tests {
         assert_eq!(got.len(), 2, "{reply}");
         assert_eq!(decode(&base["src/edit.rs"].0), b"fn old() {}\n");
         assert_eq!(decode(&head["fresh.md"].0), b"# new\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Runs git in `dir` as the scratch repository's own committer.
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A repository with a branch off its first commit, and its main branch moved on since:
+    /// `first` on both; `feature` adds `feature.rs` and edits `src/edit.rs`; the main branch
+    /// then adds `later.txt`.
+    fn branched_repo() -> (PathBuf, String) {
+        let dir = scratch_repo();
+        git_in(&dir, &["checkout", "-q", "--", "."]);
+        git_in(&dir, &["reset", "-q", "--hard"]);
+        git_in(&dir, &["clean", "-q", "-fd"]);
+        let main = git_in(&dir, &["symbolic-ref", "--short", "HEAD"]);
+        git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(dir.join("feature.rs"), "fn feature() {}\n").unwrap();
+        std::fs::write(dir.join("src/edit.rs"), "fn edited() {}\n").unwrap();
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "Add the feature"]);
+        git_in(&dir, &["checkout", "-q", &main]);
+        std::fs::write(dir.join("later.txt"), "later\n").unwrap();
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "Later, on the main branch"]);
+        (dir, main)
+    }
+
+    #[test]
+    fn a_commit_is_read_against_the_one_before_it() {
+        let (dir, main) = branched_repo();
+        let roots = [dir.clone()];
+        let target = Target::of(&json!({ "t": "ps_snapshot", "commit": "feature" })).unwrap();
+        assert_eq!(target, Target::Commit("feature".into()));
+        let reply = snapshot_of(&roots, &target);
+        assert!(reply.get("error").is_none(), "{reply}");
+        let body = &reply["body"];
+        let first = git_in(&dir, &["rev-parse", "feature^"]);
+        let tip = git_in(&dir, &["rev-parse", "feature"]);
+        assert_eq!(body["base"]["commit"], first);
+        assert_eq!(body["head"]["commit"], tip);
+        assert_eq!(body["head"]["label"], tip[..10]);
+        let (base, head) = (side(body, "base"), side(body, "head"));
+        // What the commit did: one file added, one changed, the rest as they were.
+        assert!(!base.contains_key("feature.rs") && head.contains_key("feature.rs"));
+        assert_ne!(base["src/edit.rs"].0, head["src/edit.rs"].0);
+        assert_eq!(base["src/keep.rs"], head["src/keep.rs"]);
+        assert!(!head.contains_key("later.txt"));
+        // Its blobs are in the object store, whatever is checked out.
+        let reply = blobs(
+            &roots,
+            &[Want {
+                sha: head["feature.rs"].0.clone(),
+                path: "feature.rs".into(),
+            }],
+        );
+        assert_eq!(reply["body"]["blobs"].as_object().unwrap().len(), 1);
+
+        // The repository's first commit has nothing before it: all of it is new.
+        let root = git_in(&dir, &["rev-list", "--max-parents=0", &main]);
+        let reply = snapshot_of(&roots, &Target::Commit(root));
+        let body = &reply["body"];
+        assert_eq!(body["base"]["commit"], "");
+        assert!(side(body, "base").is_empty());
+        assert!(side(body, "head").contains_key("gone.txt"));
+
+        // What isn't a commit is said to be none, and nothing typed is taken for an option.
+        for bad in ["no-such-branch", "--output=/tmp/x", "-h", "main\nfeature"] {
+            let reply = snapshot_of(&roots, &Target::Commit(bad.into()));
+            assert!(
+                reply["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("isn't a commit")),
+                "{bad}: {reply}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_branches_are_read_from_where_they_parted() {
+        let (dir, main) = branched_repo();
+        let roots = [dir.clone()];
+        let request = json!({ "t": "ps_snapshot", "base": main, "head": "feature" });
+        let target = Target::of(&request).unwrap();
+        let reply = snapshot_of(&roots, &target);
+        assert!(reply.get("error").is_none(), "{reply}");
+        let body = &reply["body"];
+        assert_eq!(body["base"]["label"], main);
+        assert_eq!(body["head"]["label"], "feature");
+        // From the commit both have, so what the main branch gained since isn't shown as
+        // something the feature takes away.
+        let parted = git_in(&dir, &["merge-base", &main, "feature"]);
+        assert_eq!(body["base"]["commit"], parted);
+        let (base, head) = (side(body, "base"), side(body, "head"));
+        assert!(!base.contains_key("later.txt") && !head.contains_key("later.txt"));
+        assert!(!base.contains_key("feature.rs") && head.contains_key("feature.rs"));
+        assert_ne!(base["src/edit.rs"].0, head["src/edit.rs"].0);
+        // The other way round, it's what the main branch has that the feature hasn't.
+        let reply = snapshot_of(
+            &roots,
+            &Target::Compare {
+                base: "feature".into(),
+                head: main.clone(),
+            },
+        );
+        let (base, head) = (side(&reply["body"], "base"), side(&reply["body"], "head"));
+        assert!(!base.contains_key("later.txt") && head.contains_key("later.txt"));
+        assert!(!head.contains_key("feature.rs"));
+        // A request that names neither is the working tree's; half a pair is too.
+        assert_eq!(Target::of(&json!({ "t": "ps_snapshot" })), None);
+        assert_eq!(Target::of(&json!({ "base": "main", "head": " " })), None);
+        let reply = snapshot_of(
+            &roots,
+            &Target::Compare {
+                base: main,
+                head: "nowhere".into(),
+            },
+        );
+        assert!(reply["error"].as_str().unwrap().contains("nowhere"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn branches_and_a_branchs_commits_are_listed_for_the_page_to_pick_from() {
+        let (dir, main) = branched_repo();
+        let roots = [dir.clone()];
+        let reply = refs(&roots);
+        assert!(reply.get("error").is_none(), "{reply}");
+        let body = &reply["body"];
+        assert_eq!(body["current"], main);
+        let names: Vec<&str> = body["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|branch| branch["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&main.as_str()) && names.contains(&"feature"));
+        assert!(
+            body["branches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|branch| branch["remote"] == false
+                    && branch["sha"].as_str().unwrap().len() == 40)
+        );
+        // The branch to compare with is the main one, where there's one called that.
+        if main == "main" || main == "master" {
+            assert_eq!(body["default"], main);
+        }
+
+        let subjects = |reply: &Value| -> Vec<String> {
+            reply["body"]["commits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|commit| commit["subject"].as_str().unwrap().to_string())
+                .collect()
+        };
+        // The branch checked out, newest first, a page at a time.
+        let reply = log(&roots, "", 0, 1);
+        assert_eq!(subjects(&reply), ["Later, on the main branch"]);
+        assert_eq!(reply["body"]["more"], true);
+        let reply = log(&roots, "", 1, 50);
+        assert_eq!(subjects(&reply), ["first"]);
+        assert_eq!(reply["body"]["more"], false);
+        // Another branch's, by its name.
+        let reply = log(&roots, "feature", 0, 50);
+        assert_eq!(subjects(&reply), ["Add the feature", "first"]);
+        let commit = &reply["body"]["commits"][0];
+        assert_eq!(commit["author"], "t");
+        assert_eq!(commit["parents"].as_array().unwrap().len(), 1);
+        assert_eq!(commit["sha"], git_in(&dir, &["rev-parse", "feature"]));
+        assert!(log(&roots, "nowhere", 0, 50)["error"].is_string());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

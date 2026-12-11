@@ -1010,15 +1010,42 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
         },
         // The review panel's two questions (see `pullspace`): of the workspace, or of the
         // change under review (a dev's own, or for a factory the `ticket` it names).
-        "ps_snapshot" => match shared.review(&str_field("ticket")) {
-            Some(review) => reply(Box::new(move |_| {
-                pullspace::snapshot_from(&review.root, &review.base)
-            })),
-            None if !str_field("ticket").is_empty() => reply(Box::new(
-                |_| json!({ "t": "ps_snapshot", "error": "That ticket's change isn't on this machine: its dev runs on another one. Open the dev's session to read it." }),
-            )),
-            None => reply(Box::new(pullspace::snapshot)),
-        },
+        "ps_snapshot" => {
+            let ticket = str_field("ticket");
+            // A commit or two branches the page picked, in place of the working tree (or of
+            // a dev's own change): a factory's ticket is always its change.
+            let target = Some(pullspace::Target::of(&request))
+                .filter(|_| ticket.is_empty())
+                .flatten();
+            match (shared.review(&ticket), target) {
+                (_, Some(target)) => reply(Box::new(move |roots| {
+                    pullspace::snapshot_of(roots, &target)
+                })),
+                (Some(review), None) => reply(Box::new(move |_| {
+                    pullspace::snapshot_from(&review.root, &review.base)
+                })),
+                (None, None) if !ticket.is_empty() => reply(Box::new(
+                    |_| json!({ "t": "ps_snapshot", "error": "That ticket's change isn't on this machine: its dev runs on another one. Open the dev's session to read it." }),
+                )),
+                (None, None) => reply(Box::new(pullspace::snapshot)),
+            }
+        }
+        // What the page's bar over the review picks from: the repository's branches, and
+        // a branch's commits.
+        "ps_refs" => reply(Box::new(pullspace::refs)),
+        "ps_log" => {
+            let rev = str_field("rev");
+            let number = |key: &str, otherwise: u64| {
+                request
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .unwrap_or(otherwise) as usize
+            };
+            let (skip, limit) = (number("skip", 0), number("limit", 50));
+            reply(Box::new(move |roots| {
+                pullspace::log(roots, &rev, skip, limit)
+            }))
+        }
         "ps_blobs" => {
             let wants: Vec<pullspace_embed::protocol::Want> = request
                 .get("wants")

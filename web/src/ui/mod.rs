@@ -1,6 +1,7 @@
 //! The page: the top bar, the chat and the code side by side (or one of them), and the
 //! overlays.
 
+mod codebar;
 mod dock;
 mod factory;
 mod panels;
@@ -309,6 +310,7 @@ fn Page() -> Element {
                             span { id: "review-wait-note", "{review.note}" }
                         }
                         if let Some(link) = link {
+                            codebar::CodeBar {}
                             div { class: "review-pane",
                                 pullspace::Embedded { link }
                             }

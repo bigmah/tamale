@@ -544,13 +544,17 @@ impl App {
         });
     }
 
-    /// What the code view is asked of: the ticket open for review, in a factory. Nothing
-    /// in a session of its own, whose page has one workspace to read.
+    /// What the code view is asked of: the ticket open for review, in a factory. In a
+    /// session of its own, whose page has one workspace to read, what the bar over the
+    /// code picked of it: nothing for the working tree, or a commit, or two branches.
     pub fn review_scope(&self) -> Value {
-        match self.board.peek().open.clone() {
-            Some(ticket) if self.is_factory() => json!({ "ticket": ticket }),
-            _ => json!({}),
+        if self.is_factory() {
+            return match self.board.peek().open.clone() {
+                Some(ticket) => json!({ "ticket": ticket }),
+                None => json!({}),
+            };
         }
+        self.review.peek().picked.target.scope()
     }
 
     /// A go or a no go on the ticket open for review, from the factory's board.
