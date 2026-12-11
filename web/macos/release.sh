@@ -97,13 +97,21 @@ mkdir -p "$out"
 log="$out/xcodebuild.log"
 
 say "Building Tamale $version"
-built=$(TAMALE_SIGN_IDENTITY="$identity" TAMALE_TEAM="$team" sh "$here/package.sh" | tail -n 1)
+built=$(TAMALE_UNIVERSAL=1 TAMALE_SIGN_IDENTITY="$identity" TAMALE_TEAM="$team" sh "$here/package.sh" | tail -n 1)
 [ -d "$built" ] || die "package.sh made no app."
 bundle=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$built/Contents/Info.plist")
 extension="Contents/Library/SystemExtensions/$bundle.CameraExtension.systemextension"
 driver="Contents/Resources/RemoteMacAudio.driver"
 [ -d "$built/$extension" ] || die "The app was built without its camera extension."
 [ -d "$built/$driver" ] || die "The app was built without its microphone driver."
+# The one app is for every Mac, Apple silicon and Intel: each executable in it has to run on both.
+for piece in Contents/MacOS/tamale-web Contents/MacOS/tamale "$extension"/Contents/MacOS/* "$driver"/Contents/MacOS/*; do
+    archs=$(lipo -archs "$built/$piece" 2>/dev/null) || die "${piece##*/} isn't an executable lipo can read."
+    case " $archs " in
+        *" arm64 "*" x86_64 "* | *" x86_64 "*" arm64 "*) ;;
+        *) die "${piece##*/} is built for $archs only; the app has to be for arm64 and x86_64 alike." ;;
+    esac
+done
 
 say "Signing with the team's Developer ID"
 archive="$out/Tamale.xcarchive"
@@ -118,7 +126,7 @@ cat >"$archive/Info.plist" <<EOF
     <key>ApplicationProperties</key>
     <dict>
         <key>ApplicationPath</key><string>Applications/Tamale.app</string>
-        <key>Architectures</key><array><string>$(uname -m)</string></array>
+        <key>Architectures</key><array><string>arm64</string><string>x86_64</string></array>
         <key>CFBundleIdentifier</key><string>$bundle</string>
         <key>CFBundleShortVersionString</key><string>$version</string>
         <key>CFBundleVersion</key><string>$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$built/Contents/Info.plist")</string>

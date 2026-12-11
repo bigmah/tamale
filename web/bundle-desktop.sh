@@ -14,10 +14,23 @@
 # go in the bundle; where they aren't, the app is whole but for those two.
 # TAMALE_NATIVE=none leaves them out. The camera extension takes an app signed by a
 # developer team: macos/sign.sh says how, and without that only the driver goes in.
+#
+# TAMALE_UNIVERSAL=1 builds it for both kinds of Mac, Apple silicon and Intel, in the one
+# executable: what macos/release.sh asks for, so the app a release carries opens on either.
 set -eu
 cd "$(dirname "$0")"
-cargo build --release --locked
-bin=target/release/tamale-web
+if [ "$(uname)" = Darwin ] && [ "${TAMALE_UNIVERSAL:-}" = 1 ]; then
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo build --release --locked --target "$target"
+    done
+    bin=target/universal/tamale-web
+    mkdir -p target/universal
+    lipo -create -output "$bin" target/aarch64-apple-darwin/release/tamale-web \
+        target/x86_64-apple-darwin/release/tamale-web
+else
+    cargo build --release --locked
+    bin=target/release/tamale-web
+fi
 if [ "$(uname)" != Darwin ]; then
     echo "$PWD/$bin"
     exit 0
