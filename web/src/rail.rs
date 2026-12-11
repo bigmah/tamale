@@ -1815,6 +1815,7 @@ mod tests {
             worker: false,
             note: String::new(),
             needs: false,
+            parent: String::new(),
         }
     }
 

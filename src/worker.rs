@@ -38,6 +38,10 @@ pub struct Job {
     /// The permission mode of the session that started it.
     pub mode: String,
     pub branch: String,
+    /// The session that started it, by its `sid` (see `web::sid`): what the worker says
+    /// it's under, in the lists that show them both.
+    #[serde(default)]
+    pub parent: String,
 }
 
 /// What a worker leaves when it's done: `result.json` in its job directory.
@@ -303,6 +307,7 @@ mod running {
             spec: spec.to_string(),
             mode: mode.as_str().to_string(),
             branch: branch.clone(),
+            parent: crate::web::sid().to_string(),
         };
         crate::secure::write_private(&job_dir.join("job.json"), serde_json::to_vec(&job)?)?;
 
@@ -324,6 +329,10 @@ mod running {
             "--effort".into(),
             reasoning.effort.map_or("default", |e| e.as_str()).into(),
         ]);
+        // A session your other machines can open has its workers there too, under it.
+        if crate::web::on_hub() {
+            server_args.push("--remote".into());
+        }
         // The same place in the worktree as the caller is in the repository, if it's there.
         let worker_cwd = Some(worktree.join(&prefix))
             .filter(|dir| dir.is_dir())

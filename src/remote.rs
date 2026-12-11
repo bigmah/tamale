@@ -33,7 +33,8 @@ const MAX_MESSAGE: usize = 64 << 20;
 /// A session in the hub's list, with its sealed labels opened.
 pub use tamale_core::hub::Session as HubSession;
 
-/// The sessions this key can reach, in the hub's order: waiting for approval first.
+/// The sessions this key can reach, in the hub's order: waiting for approval first. On an
+/// isolated machine, only its own.
 pub async fn sessions(hub: &HubSettings) -> Result<Vec<HubSession>, String> {
     let key = hub.key_bytes()?;
     let url = format!("{}/api/sessions", hub.site());
@@ -46,7 +47,8 @@ pub async fn sessions(hub: &HubSettings) -> Result<Vec<HubSession>, String> {
         .map_err(|e| format!("Couldn't reach the hub: {}", e.without_url()))?;
     let status = response.status().as_u16();
     let body = response.text().await.unwrap_or_default();
-    tamale_core::hub::read(status, &body, &Keys::from_key(&key))
+    // An isolated machine keeps to its own (see `isolation`).
+    tamale_core::hub::read(status, &body, &Keys::from_key(&key)).map(crate::isolation::seen)
 }
 
 /// A `/web` message this end acts on.

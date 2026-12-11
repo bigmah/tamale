@@ -395,6 +395,8 @@ pub struct App {
     /// Only here to show a session on another machine (`tamale chef` when the chef runs
     /// elsewhere): leaving it leaves tamale.
     remote_only: bool,
+    /// On the hub from the start (`--remote`), where its settings alone wouldn't put it.
+    remote_from_start: bool,
     /// Why the session ended, when it ended because of a problem.
     pub exit_error: Option<String>,
 }
@@ -519,6 +521,7 @@ impl App {
             chef_checking: false,
             chef_stopping: false,
             remote_only: false,
+            remote_from_start: false,
             exit_error: None,
         }
     }
@@ -530,6 +533,15 @@ impl App {
     /// Whether this tamale only shows a session on another machine (see `open_remote_chef`).
     pub fn is_remote_only(&self) -> bool {
         self.remote_only
+    }
+
+    /// The session is to be on the hub from the start (`--remote`).
+    pub fn set_remote_from_start(&mut self) {
+        self.remote_from_start = true;
+    }
+
+    pub fn remote_from_start(&self) -> bool {
+        self.remote_from_start
     }
 
     /// Loads earlier prompts from this directory for ↑ recall, and saves new ones.

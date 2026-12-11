@@ -12,6 +12,8 @@ use crate::worker::{self, Outcome};
 pub struct WorkerJob {
     dir: PathBuf,
     reported: bool,
+    /// The session that started it, by its `sid`.
+    parent: String,
 }
 
 impl App {
@@ -25,6 +27,7 @@ impl App {
         self.worker_job = Some(WorkerJob {
             dir: dir.to_path_buf(),
             reported: false,
+            parent: job.parent.clone(),
         });
         self.entries.push(Entry::Info(format!(
             "Working on a spec from another session, on branch {}. It gets the summary at the end.",
@@ -36,6 +39,14 @@ impl App {
 
     pub fn is_worker(&self) -> bool {
         self.worker_job.is_some()
+    }
+
+    /// The `sid` of the session that started this worker; empty for any other session.
+    pub fn worker_parent(&self) -> String {
+        self.worker_job
+            .as_ref()
+            .map(|job| job.parent.clone())
+            .unwrap_or_default()
     }
 
     /// The worker's turn is over: leaves its summary for the session that started it, and

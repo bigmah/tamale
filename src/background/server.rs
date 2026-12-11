@@ -121,6 +121,15 @@ impl Host {
         Ok(host)
     }
 
+    /// Says which session started this one, a worker: its `sid`, which a list of sessions
+    /// puts this one under.
+    pub fn set_parent(&mut self, parent: String) {
+        if self.status.parent != parent {
+            self.status.parent = parent;
+            self.write_status();
+        }
+    }
+
     pub(super) fn bind_in(dir: &Path, id: u32) -> Result<Self> {
         ensure_private(dir)?;
         let path = socket_path(dir, id);
@@ -160,6 +169,7 @@ impl Host {
                 worker: false,
                 note: String::new(),
                 needs: false,
+                parent: String::new(),
             },
             idle_since: None,
             quit: false,
@@ -312,6 +322,7 @@ impl Host {
             worker: self.status.worker,
             note,
             needs,
+            parent: self.status.parent.clone(),
         };
         if status != self.status {
             self.status = status;

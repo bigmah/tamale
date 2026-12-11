@@ -1695,6 +1695,23 @@ async fn a_dev_takes_tickets_and_verdicts_and_a_factory_what_its_board_asks() {
         Some(WebEvent::FactoryOp { tab, seq: 9, request })
             if tab == id && request["op"] == "start" && request["ticket"] == "T-3"
     ));
+    // Another machine's app asking this one for a session of its own, and for its factory.
+    let start = json!({ "t": "start", "seq": 4, "what": "session", "dir": "~/dev/api" });
+    handle(&server.shared, id, start);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Start { tab, seq: 4, what, dir })
+            if tab == id && what == "session" && dir == "~/dev/api"
+    ));
+    handle(
+        &server.shared,
+        id,
+        json!({ "t": "start", "seq": 5, "what": "factory" }),
+    );
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Start { seq: 5, what, dir, .. }) if what == "factory" && dir.is_empty()
+    ));
 }
 
 #[test]

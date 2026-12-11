@@ -62,6 +62,10 @@ pub struct Status {
     /// Whether what `note` says is waiting for the user: a verdict, a sign-in.
     #[serde(default)]
     pub needs: bool,
+    /// For a worker, the session that started it, by that session's `sid`: a list puts
+    /// the worker under it. Empty for any other, and for a worker from before this.
+    #[serde(default)]
+    pub parent: String,
 }
 
 #[cfg(test)]
@@ -85,6 +89,7 @@ mod tests {
             worker: false,
             note: "Your verdict · T-3".into(),
             needs: true,
+            parent: "cd34".into(),
         };
         let written = serde_json::to_string(&status).unwrap();
         assert!(written.contains(r#""state":"NeedsApproval""#));
@@ -95,6 +100,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!((old.sid.as_str(), old.chef), ("", false));
-        assert!(!old.dev && !old.factory);
+        assert!(!old.dev && !old.factory && old.parent.is_empty());
     }
 }

@@ -25,14 +25,31 @@ pub struct Session {
     /// A dev, which takes tickets, or the factory that hands them out.
     pub dev: bool,
     pub factory: bool,
-    /// A worker, which another session started to carry out a spec.
+    /// A worker, which another session started to carry out a spec, and that session's
+    /// `sid` where the worker says (one from before it did says nothing).
     pub worker: bool,
+    pub parent: String,
     /// Where it stands beyond busy or idle, in a few words ("T-3 · working"), and whether
     /// that's waiting for the user (see [`crate::local::Status`]). Only a sealed status says.
     pub note: String,
     pub needs: bool,
     /// How long ago it last did something, in seconds.
     pub idle: u64,
+}
+
+/// The file in tamale's data directory (`~/.local/share/tamale`) whose being there makes
+/// this machine an isolated one: its tamale, and the desktop app on it, neither list nor
+/// reach the sessions on your other machines, while those go on seeing this one's. The
+/// app's lock writes it; tamale looks for it each time it asks a hub.
+pub const ISOLATED: &str = "isolated";
+
+/// What an isolated machine keeps of a hub's list: its own sessions (those `host` runs),
+/// which it mostly lists itself anyway.
+pub fn only_on(sessions: Vec<Session>, host: &str) -> Vec<Session> {
+    sessions
+        .into_iter()
+        .filter(|session| session.host == host)
+        .collect()
 }
 
 /// The hub's site, from its agent socket's base (`wss://tamale-hub.com` →
@@ -120,6 +137,7 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 session.dev = label["dev"].as_bool().unwrap_or(false);
                 session.factory = label["factory"].as_bool().unwrap_or(false);
                 session.worker = label["worker"].as_bool().unwrap_or(false);
+                session.parent = text(&label, "parent");
             }
             if let Some(status) = status {
                 session.title = text(&status, "title");
@@ -180,6 +198,38 @@ mod tests {
             (&*session.note, session.needs),
             ("Your verdict · T-3", true)
         );
+    }
+
+    #[test]
+    fn a_worker_says_which_session_started_it_and_an_isolated_machine_keeps_its_own() {
+        let keys = keys();
+        let (dev, worker, far) = (
+            "0123456789abcdef0123456789abcdef",
+            "1123456789abcdef0123456789abcdef",
+            "2123456789abcdef0123456789abcdef",
+        );
+        let label = |sid: &str, label: Value| keys.seal(sid, "label", &label.to_string()).unwrap();
+        let list = json!({ "sessions": [
+            { "sid": dev, "e2e": true, "online": true,
+              "sealed_label": label(dev, json!({ "host": "mini", "cwd": "~/api", "model": "m", "dev": true })) },
+            { "sid": worker, "e2e": true, "online": true,
+              "sealed_label": label(worker, json!({
+                  "host": "mini", "cwd": "~/api/.tamale/worktrees/limits", "model": "m",
+                  "worker": true, "parent": dev,
+              })) },
+            { "sid": far, "e2e": true, "online": true,
+              "sealed_label": label(far, json!({ "host": "laptop", "cwd": "~/notes", "model": "m" })) },
+        ]});
+        let sessions = sessions(&list, &keys);
+        assert_eq!(sessions.len(), 3);
+        assert!(sessions[1].worker && sessions[1].parent == dev);
+        // One that isn't a worker, or a worker from before they said, names nobody.
+        assert!(sessions[0].parent.is_empty() && sessions[2].parent.is_empty());
+        // An isolated machine keeps what it runs itself, and nothing of the others'.
+        let kept = only_on(sessions.clone(), "mini");
+        let sids: Vec<&str> = kept.iter().map(|session| &*session.sid).collect();
+        assert_eq!(sids, [dev, worker]);
+        assert!(only_on(sessions, "nas").is_empty());
     }
 
     #[test]

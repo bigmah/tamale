@@ -61,7 +61,7 @@ pub struct ReviewRoot {
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -99,6 +99,14 @@ const VIEWER_SCRIPT: &str = include_str!(concat!(env!("OUT_DIR"), "/openui.js"))
 const VIEWER_MODULE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openui_bg.wasm.gz"));
 
 /// What a tab asked for that the app has to handle.
+/// Whether this session is on a hub now: a worker it starts goes there too (see
+/// `crate::worker`), under it in your other machines' lists.
+static ON_HUB: AtomicBool = AtomicBool::new(false);
+
+pub fn on_hub() -> bool {
+    ON_HUB.load(Ordering::Relaxed)
+}
+
 pub enum WebEvent {
     /// A tab connected and needs the session; see [`Server::welcome`].
     Connected(u64),
@@ -168,6 +176,16 @@ pub enum WebEvent {
     SignIn {
         op: String,
         code: String,
+    },
+    /// Someone looking at this session from another machine (the desktop app there, through
+    /// a hub) asks this machine for a session of its own: `what` is `session`, a new one in
+    /// folder `dir`, or `factory`, the machine's factory. The new session's ids go back to
+    /// tab `tab`, for its request `seq`.
+    Start {
+        tab: u64,
+        seq: u64,
+        what: String,
+        dir: String,
     },
     /// Something the page's board asked of a factory (see `crate::factory`), for its
     /// request `seq`: the answer goes back to tab `tab`.
@@ -575,14 +593,17 @@ impl Server {
         if let Some(relay) = &self.relay {
             relay.status(&self.mirror.hub_status);
         }
+        ON_HUB.store(true, Ordering::Relaxed);
     }
 
     pub fn disconnect_hub(&mut self) -> bool {
+        ON_HUB.store(false, Ordering::Relaxed);
         self.relay.take().is_some()
     }
 
     /// The session is over: tells the hub, if connected to one, so it stops listing it.
     pub async fn end(&mut self) {
+        ON_HUB.store(false, Ordering::Relaxed);
         if let Some(relay) = self.relay.take() {
             relay.end().await;
         }
@@ -991,6 +1012,16 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
             let _ = shared.events.send(WebEvent::SignIn {
                 op: str_field("op"),
                 code: str_field("code"),
+            });
+        }
+        // A session of this machine's own, asked for from another: a new one in a folder, or
+        // the factory. What `tamale web new` and `tamale web factory` do for the app here.
+        "start" => {
+            let _ = shared.events.send(WebEvent::Start {
+                tab: id,
+                seq,
+                what: str_field("what"),
+                dir: str_field("dir"),
             });
         }
         // What the page's board asks of a factory.

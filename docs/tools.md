@@ -83,7 +83,10 @@ subagent investigates and reports, a worker makes a change for the caller to rev
    its worktree, it commits its work to its branch, and its last message is a summary.
 3. The call waits. The chat shows `↳ Worker <id> is working…`, and the worker is an ordinary
    background session meanwhile: `/sessions` or `tamale attach <id>` watches it, and answers
-   its approval prompts if its permission mode asks (the chat says when it's waiting).
+   its approval prompts if its permission mode asks (the chat says when it's waiting). It
+   says which session started it (`parent` in `tamale ls --json`), so
+   [the desktop app](web.md#the-session-list) lists it under that one; started by a session
+   that's on your [hub](remote-access.md), it's on the hub too, for as long as it works.
 4. When its turn ends, the worker hands back its summary and exits, and stays saved. The tool's
    result has the summary, the branch's commits, anything left uncommitted, and the diff stat,
    with the commands to review (`git diff`), merge (`git merge tamale/<name>`) or drop it.

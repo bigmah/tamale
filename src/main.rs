@@ -14,6 +14,7 @@ mod dev;
 mod diff;
 mod dirs;
 mod factory;
+mod isolation;
 mod permissions;
 #[cfg(unix)]
 mod remote;
@@ -169,10 +170,16 @@ async fn start(cli: cli::Cli) -> Result<()> {
             factory: cli.factory,
             worker: cli.worker.is_some(),
         };
-        let host = cli
+        let mut host = cli
             .server
             .then(|| background::Host::bind(kind))
             .transpose()?;
+        // A worker is listed under the session that started it.
+        if let (Some(host), Some(dir)) = (&mut host, &cli.worker)
+            && let Ok(job) = worker::read_job(dir)
+        {
+            host.set_parent(job.parent);
+        }
         (host, chef_lock, factory_lock)
     };
     #[cfg(unix)]
@@ -287,6 +294,9 @@ async fn start(cli: cli::Cli) -> Result<()> {
     // Before a session is resumed: a dev picks its ticket back up with it.
     if cli.dev {
         app.set_dev();
+    }
+    if cli.remote {
+        app.set_remote_from_start();
     }
     match (&cli.session, cli.resume) {
         (Some(id), _) => app.resume(id),
@@ -564,7 +574,9 @@ async fn connect_hub_on_start(app: &mut App, web: &mut Option<web::Server>) {
     }
     // A chef is reachable from the start, so a phone can talk to it too. So are a factory,
     // for its board, and a dev, which a factory on another machine reaches this way.
-    let from_start = app.is_chef() || app.is_factory() || app.is_dev();
+    // And one that was asked to be (`--remote`): started for another machine to open, or
+    // a worker of a session that's there itself.
+    let from_start = app.is_chef() || app.is_factory() || app.is_dev() || app.remote_from_start();
     if hub.connect != config::HubConnect::Auto && !(from_start && hub.key.is_some()) {
         return;
     }
@@ -842,6 +854,15 @@ async fn run(
                             "check" => app.web_sign_in_check(),
                             _ => {}
                         },
+                        web::WebEvent::Start { tab, seq, what, dir } => {
+                            if let Some(web) = &web {
+                                let replier = web.replier();
+                                let reply = app.web_start(seq, &what, &dir);
+                                tokio::spawn(async move {
+                                    replier.send(tab, reply.await.to_string());
+                                });
+                            }
+                        }
                         web::WebEvent::FactoryOp { tab, seq, request } => {
                             if let Some(web) = &web {
                                 let replier = web.replier();

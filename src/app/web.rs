@@ -286,6 +286,7 @@ have it next time."
             dev: self.is_dev(),
             factory: self.is_factory(),
             worker: self.is_worker(),
+            parent: self.worker_parent(),
         }
     }
 

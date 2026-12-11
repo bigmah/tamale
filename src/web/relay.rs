@@ -71,6 +71,10 @@ pub fn open_url(hub: &str, sid: &str) -> String {
 
 /// This machine's name, for the session list.
 pub fn hostname() -> String {
+    // What you'd rather it went by, to your hub and in the lists your other machines keep.
+    if let Some(named) = named_machine(std::env::var("TAMALE_HOST_NAME").ok()) {
+        return named;
+    }
     #[cfg(unix)]
     {
         let mut buf = [0u8; 256];
@@ -87,6 +91,19 @@ pub fn hostname() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "tamale".into())
+}
+
+/// The name `TAMALE_HOST_NAME` gives this machine, if it gives one: a line of it, and not
+/// so long that a list couldn't show it.
+fn named_machine(said: Option<String>) -> Option<String> {
+    let said = said?;
+    let name: String = said
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 /// Why tamale closed a channel, which the page acts on (see `web/src/conn.rs`).
@@ -805,6 +822,23 @@ fn sealed_field(data: &str, kind: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_goes_by_the_name_its_told_to_if_its_told_one() {
+        assert_eq!(named_machine(None), None);
+        assert_eq!(named_machine(Some("  ".into())), None);
+        assert_eq!(
+            named_machine(Some(" Build box\n".into())).as_deref(),
+            Some("Build box")
+        );
+        // One line of it, and no longer than a list can show.
+        let long = named_machine(Some("m".repeat(200))).unwrap();
+        assert_eq!(long.len(), 64);
+        assert_eq!(
+            named_machine(Some("mini\u{7}\tone".into())).as_deref(),
+            Some("minione")
+        );
+    }
 
     #[test]
     fn repeated_handshake_failures_back_off_until_one_succeeds() {

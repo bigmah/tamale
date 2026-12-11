@@ -142,8 +142,17 @@ fn parses_background_subcommands() {
     );
     assert_eq!(
         parse(&["web", "new"]).unwrap().command,
-        Some(Command::Web(Web::New))
+        Some(Command::Web(Web::New { remote: false }))
     );
+    // On the hub from the start, for your other machines to open.
+    assert_eq!(
+        parse(&["web", "new", "--remote"]).unwrap().command,
+        Some(Command::Web(Web::New { remote: true }))
+    );
+    assert!(parse(&["web", "new", "--elsewhere"]).is_err());
+    // What a session started that way is started with, and a worker of one that's there.
+    assert!(parse(&["--remote", "--server"]).unwrap().remote);
+    assert!(!parse(&["--server"]).unwrap().remote);
     assert_eq!(
         parse(&["web", "factory"]).unwrap().command,
         Some(Command::Web(Web::Factory(None)))

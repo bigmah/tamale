@@ -29,6 +29,9 @@ How the encryption was designed, and what it protects against, is in [`e2e.md`](
    QR code; `esc` goes back to the TUI and stays connected, and the footer's tab says **Remote
    on**, **connecting** or **off**, and how many are viewing. `/remote` or the tab shows the code again. `/remote off`, or `x` on that
    screen, disconnects, and `[hub] connect = "auto"` connects on startup.
+   `tamale web new --remote` starts a background session that's connected from the start
+   (it's what [the desktop app](web.md)'s **Remote** switch runs), and a
+   [worker](tools.md#workers) a connected session starts is connected too.
 3. **On your phone**, scan the key's QR code from the site, once. Your sessions are listed
    there; tap one to drive it. Add the page to the home screen for an app-like icon, or use the
    [iPhone app](ios.md), which keeps the key in the Keychain and artifacts on the phone.
@@ -45,6 +48,40 @@ using it needs the new one. **Delete** ends it.
 
 Keys made on the site are limited to 5 new keys per IP per day. Keys that never connect are
 deleted after 7 days, and keys unused for 90 days are deleted too.
+
+A machine is listed by the name its system gives it (`Tonys-Mac-mini.local`). Set
+`TAMALE_HOST_NAME` where its tamale runs to have it go by another, everywhere; the desktop
+app can also [call it something](web.md#machines) for itself.
+
+## Starting sessions on another machine
+
+[The desktop app](web.md#starting-on-another-machine) starts a session, or the factory, on
+any machine that has a session connected: **+** and the board on that machine's card. The
+request goes to that machine over one of its sessions' encrypted channels, as a prompt
+typed there would, so the hub can't make one up or read where it's for; the tamale there
+starts the session in the folder asked for, connected to the hub, and says which one it is.
+Whoever holds the key could already run commands on that machine, so this gives a key
+nothing it didn't have.
+
+## An isolated machine
+
+A machine can be told to leave your others alone while they go on reaching it: a Mac mini
+that only does work, say, which has no business looking at the rest. On it, the lock on
+this machine's card in the desktop app turns that on (and off), or:
+
+```sh
+touch ~/.local/share/tamale/isolated     # rm it to undo; TAMALE_ISOLATED=1 does it for one process
+```
+
+Then tamale there lists and opens only its own sessions: `/sessions`, a chef's view and the
+app's list show nothing of your other machines, its factory hands tickets only to its own
+devs, and the app doesn't look at your other Macs' screens. Its own sessions still connect
+to the hub, so the machine you work from sees them, opens them and starts more there.
+
+**It's that machine's own promise, not a wall.** It still holds the key, which is what
+reaches the rest: a tool run there, or anyone at its keyboard, can use the key by hand. A
+machine that must not be *able* to reach the others gets [a key of its own](#what-a-key-gives-access-to),
+which you then add to the browser or app you watch from.
 
 ## The chef
 

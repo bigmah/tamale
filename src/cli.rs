@@ -10,12 +10,12 @@ use crate::config::Settings;
 #[cfg(test)]
 mod tests;
 
-pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--config <path>] [--model <id>] [--effort <level>] [--thinking <mode>] [-c | -r] [--foreground] [-p <prompt> [--yes]]
+pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--config <path>] [--model <id>] [--effort <level>] [--thinking <mode>] [-c | -r] [--foreground] [--remote] [-p <prompt> [--yes]]
        tamale chef [off]
        tamale factory
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
-       tamale web <id> | web new | web factory [<id>]
+       tamale web <id> | web new [--remote] | web factory [<id>]
        tamale tickets add < tickets.json | tickets list [<status>] | tickets show <id>
        tamale tickets edit <id> < fields.json | tickets rm <id>
        tamale --local [<address>]
@@ -33,6 +33,7 @@ attach [<id>]     Go back to a session running in the background.
 kill <id>         End a session running in the background.
 web <id>          Serve a background session's web page and print its address.
 web new           Start a session in the background here and print its page's address.
+                  With --remote it's on your hub from the start.
 web factory       Print the factory's page's address, starting the factory if it isn't
                   running: on session <id>'s backend, given one.
 tickets add       Write tickets onto this machine's factory board: a JSON array of them on
@@ -59,6 +60,8 @@ update            Install the latest release of tamale, if this one is older. On
 -c, --continue    Go back to the most recent session in this directory, running or saved.
 -r, --resume      Pick a saved session to resume.
 --foreground      Run the session in this terminal's process, so it can't detach.
+--remote          Put the session on your hub from the start (TAMALE_HUB_KEY), as /remote
+                  does later, so your other machines can open it.
 --local           Open the desktop app: the web UI in a window of its own, your sessions in
                   a list beside the one showing. From tamale's source it's built first, so
                   `cargo run --release -- --local` is all it takes. An address /web printed
@@ -85,8 +88,9 @@ pub enum Resume {
 pub enum Web {
     /// A running one, by its id.
     Session(u32),
-    /// A new one, started in the background here.
-    New,
+    /// A new one, started in the background here; `remote`, reachable through the hub
+    /// from the start (`--remote`).
+    New { remote: bool },
     /// The machine's factory, started if it isn't running: by this session, given one,
     /// so that it runs on that session's backend.
     Factory(Option<u32>),
@@ -150,6 +154,9 @@ pub struct Cli {
     pub factory: bool,
     /// Be a dev, which takes tickets and sees them through.
     pub dev: bool,
+    /// Be reachable through the hub from the start, as `/remote` makes a session later:
+    /// what a session started from another machine is, and a worker whose session is.
+    pub remote: bool,
     /// Approve every call that would prompt in `-p` mode (deny rules still apply).
     pub yes: bool,
     pub help: bool,
@@ -191,7 +198,9 @@ impl Cli {
                     .next()
                     .context("web needs a session id (`tamale ls` lists them), new or factory")?;
                 let web = match target.as_str() {
-                    "new" => Web::New,
+                    "new" => Web::New {
+                        remote: args.next_if(|arg| arg == "--remote").is_some(),
+                    },
                     "factory" => {
                         let from = args.next_if(|arg| arg.parse::<u32>().is_ok());
                         Web::Factory(from.and_then(|id| id.parse().ok()))
@@ -275,6 +284,7 @@ impl Cli {
                 // Whatever follows is the app's.
                 "--local" => cli.local = Some(args.by_ref().collect()),
                 "--server" => cli.server = true,
+                "--remote" => cli.remote = true,
                 "--worker" => {
                     cli.worker = Some(args.next().context("--worker needs a directory")?.into())
                 }

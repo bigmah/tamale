@@ -211,6 +211,13 @@ fn find(shop: &Arc<Shop>, id: &str) -> Result<Option<Target>, Away> {
             stopped: true,
         });
     }
+    if !this_machine && crate::isolation::on() {
+        return Err(format!(
+            "It runs on {}, and this machine is isolated: it doesn't reach your other machines.",
+            entry.host
+        )
+        .into());
+    }
     match shop.hub.key_bytes() {
         Ok(_) if !entry.sid.is_empty() => Ok(Some(Target::Hub(entry.sid))),
         Ok(_) => Err("Its session isn't known.".to_string().into()),
@@ -380,6 +387,7 @@ mod tests {
             worker: false,
             note: String::new(),
             needs: false,
+            parent: String::new(),
         }
     }
 

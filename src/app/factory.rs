@@ -250,6 +250,78 @@ impl App {
         });
     }
 
+    /// Starts a session on this machine for someone looking at this one from another (the
+    /// desktop app there, through a hub): a new session in folder `dir`, which is on the
+    /// hub from the start so that whoever asked can open it, or the machine's factory, the
+    /// one running if there is one. Either is on this session's backend, as `/dev` and
+    /// `/factory` typed here would have it. The answer is the session's number here and its
+    /// id on the hub, or why there's none.
+    pub fn web_start(&self, seq: u64, what: &str, dir: &str) -> BoxFuture<'static, Value> {
+        let problem = move |why: String| json!({ "t": "start", "seq": seq, "error": why });
+        #[cfg(unix)]
+        {
+            let started = move |started: Result<u32, String>| match started {
+                Ok(id) => {
+                    let sid = crate::background::status_of(id)
+                        .map(|status| status.sid)
+                        .unwrap_or_default();
+                    json!({
+                        "t": "start", "seq": seq,
+                        "body": { "id": id, "sid": sid, "host": crate::web::hostname() },
+                    })
+                }
+                Err(why) => problem(why),
+            };
+            match what {
+                "factory" => {
+                    if let Some(factory) = crate::background::running_factory() {
+                        return futures::future::ready(started(Ok(factory))).boxed();
+                    }
+                    let (args, env) = self.factory_start();
+                    async move {
+                        started(
+                            crate::background::client::start_factory(args, &env)
+                                .await
+                                .map_err(|e| format!("Couldn't start the factory: {e:#}")),
+                        )
+                    }
+                    .boxed()
+                }
+                "session" => {
+                    let dir = match start_folder(dir) {
+                        Ok(dir) => dir,
+                        Err(why) => return futures::future::ready(problem(why)).boxed(),
+                    };
+                    let (backend, env) = crate::factory::backend_args(&self.backend);
+                    let mut args = vec!["--remote".to_string()];
+                    args.extend(backend);
+                    async move {
+                        started(
+                            crate::background::client::start_server_in(args, Some(&dir), &env)
+                                .await
+                                .map_err(|e| format!("Couldn't start a session: {e:#}")),
+                        )
+                    }
+                    .boxed()
+                }
+                _ => futures::future::ready(problem(
+                    "The tamale there doesn't know how to start that. Update it.".into(),
+                ))
+                .boxed(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (what, dir);
+            futures::future::ready(problem(
+                "Starting a session from another machine needs background sessions, which \
+                 that machine's platform doesn't have."
+                    .into(),
+            ))
+            .boxed()
+        }
+    }
+
     /// `/dev [dir]`: starts a dev in `dir` (or here) and goes to it.
     pub(super) fn dev_command(&mut self, dir: &str) {
         #[cfg(unix)]
@@ -571,4 +643,62 @@ fn board_summary(view: &wire::Factory) -> Vec<Span<'static>> {
         }
     }
     spans
+}
+
+/// The folder a session asked for from another machine starts in: typed there, so it's
+/// read as a whole path here, from the home directory (`~/…`) or the root.
+#[cfg(unix)]
+fn start_folder(typed: &str) -> Result<std::path::PathBuf, String> {
+    let typed = typed.trim();
+    let home = std::env::var("HOME").ok().filter(|home| !home.is_empty());
+    let dir = match (typed, home) {
+        ("~", Some(home)) => std::path::PathBuf::from(home),
+        (typed, Some(home)) if typed.starts_with("~/") => {
+            std::path::PathBuf::from(home).join(&typed[2..])
+        }
+        (typed, _) if typed.starts_with('/') => std::path::PathBuf::from(typed),
+        _ => {
+            return Err(format!(
+                "A folder on {} starts with ~ or /.",
+                crate::web::hostname()
+            ));
+        }
+    };
+    if dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(format!(
+            "There's no folder {typed} on {}.",
+            crate::web::hostname()
+        ))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::start_folder;
+
+    #[test]
+    fn a_session_asked_for_from_another_machine_starts_in_a_folder_that_is_there() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        if !std::path::Path::new(&home).is_dir() {
+            return;
+        }
+        assert_eq!(start_folder("~").unwrap(), std::path::PathBuf::from(&home));
+        assert_eq!(start_folder(" / ").unwrap(), std::path::PathBuf::from("/"));
+        // A path from wherever the asked session happens to be would mean nothing there.
+        assert!(
+            start_folder("dev/api")
+                .unwrap_err()
+                .contains("starts with ~ or /")
+        );
+        assert!(start_folder("").unwrap_err().contains("starts with ~ or /"));
+        let missing = start_folder("~/no/such/folder/here").unwrap_err();
+        assert!(
+            missing.contains("There's no folder ~/no/such/folder/here"),
+            "{missing}"
+        );
+    }
 }

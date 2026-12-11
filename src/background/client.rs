@@ -42,7 +42,17 @@ pub async fn run_command(command: &Command) -> Result<()> {
         Command::Web(web) => {
             let id = match web {
                 Web::Session(id) => *id,
-                Web::New => start_server(std::iter::empty::<&str>()).await?,
+                Web::New { remote: false } => start_server(std::iter::empty::<&str>()).await?,
+                Web::New { remote: true } => {
+                    // Said here, where whoever asked reads it, and not in a session
+                    // nobody is looking at yet.
+                    if std::env::var("TAMALE_HUB_KEY").map_or(true, |key| key.trim().is_empty()) {
+                        bail!(
+                            "A session on your hub needs a hub key: set TAMALE_HUB_KEY (one is made on the hub's site)."
+                        );
+                    }
+                    start_server(["--remote"]).await?
+                }
                 // There's one to a machine: the one running, or a new one, which a session
                 // asked to start it starts on its own backend.
                 Web::Factory(from) => match super::running_factory() {
@@ -566,6 +576,7 @@ mod tests {
             worker: false,
             note: String::new(),
             needs: false,
+            parent: String::new(),
         }]);
         assert!(
             !lines[0].contains('\u{1b}') && !lines[0].contains('\u{7}'),

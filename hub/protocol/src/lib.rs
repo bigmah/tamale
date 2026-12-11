@@ -186,6 +186,10 @@ pub struct Label {
     /// worktree of its own.
     #[serde(default, skip_serializing_if = "is_false")]
     pub worker: bool,
+    /// For a worker, the id (`sid`) of the session that started it, which a list puts it
+    /// under.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
 }
 
 fn is_false(value: &bool) -> bool {
