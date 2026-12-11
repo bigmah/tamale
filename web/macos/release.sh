@@ -105,12 +105,15 @@ driver="Contents/Resources/RemoteMacAudio.driver"
 [ -d "$built/$extension" ] || die "The app was built without its camera extension."
 [ -d "$built/$driver" ] || die "The app was built without its microphone driver."
 # The one app is for every Mac, Apple silicon and Intel: each executable in it has to run on both.
-for piece in Contents/MacOS/tamale-web Contents/MacOS/tamale "$extension"/Contents/MacOS/* "$driver"/Contents/MacOS/*; do
-    archs=$(lipo -archs "$built/$piece" 2>/dev/null) || die "${piece##*/} isn't an executable lipo can read."
-    case " $archs " in
-        *" arm64 "*" x86_64 "* | *" x86_64 "*" arm64 "*) ;;
-        *) die "${piece##*/} is built for $archs only; the app has to be for arm64 and x86_64 alike." ;;
-    esac
+for piece in "$built"/Contents/MacOS/tamale-web "$built"/Contents/MacOS/tamale \
+    "$built/$extension"/Contents/MacOS/* "$built/$driver"/Contents/MacOS/*; do
+    archs=$(lipo -archs "$piece" 2>/dev/null) || die "${piece##*/} isn't an executable lipo can read."
+    for arch in arm64 x86_64; do
+        case " $archs " in
+            *" $arch "*) ;;
+            *) die "${piece##*/} is built for $archs only; the app has to be for arm64 and x86_64 alike." ;;
+        esac
+    done
 done
 
 say "Signing with the team's Developer ID"
