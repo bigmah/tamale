@@ -209,8 +209,15 @@ struct Share {
     /// Whether this app may record the screen, and may type and click.
     screen: bool,
     control: bool,
+    /// Whether each was asked for from here since the app was opened: one that still
+    /// isn't allowed after that is said more about.
+    asked_screen: bool,
+    asked_control: bool,
     mic: Piece,
     camera: Piece,
+    /// Whether this app may use the camera, which is what handing a viewer's picture to
+    /// this Mac's camera goes through: `Some(false)` once it's been refused.
+    camera_access: Option<bool>,
     /// Whether the speakers go quiet while someone's looking (they hear it instead).
     mute: bool,
 }
@@ -221,6 +228,8 @@ enum Told {
     Host(HostEvent),
     Mic(Result<(), String>),
     Camera(ExtensionStatus),
+    /// The system's answer about the camera has come.
+    CameraAccess,
 }
 
 /// The viewer and what it's been told, which only the window's thread touches.
@@ -400,8 +409,10 @@ fn settings(quality: &str, display: &str, shortcuts: &str) -> ViewerSettings {
 /// How many tiles a page of them has.
 const PAGE: usize = 9;
 /// How long the system is given to load the microphone driver it has just been handed, in
-/// milliseconds, before the row says it hasn't.
+/// milliseconds, before the row says it hasn't; and to bring up the camera it has just been
+/// allowed.
 const MIC_LOADS_WITHIN: u32 = 12_000;
+const CAMERA_LOADS_WITHIN: u32 = 20_000;
 /// The room between tiles, what a tile has under its picture (the gap, and the line with
 /// its name), the widest a tile gets and the shape its picture's box has until the picture
 /// says its own. In the page's points; `macs.css` goes by the same.
@@ -467,6 +478,8 @@ pub struct Macs {
     share: Signal<Share>,
     /// Whether the window is showing them.
     shown: Signal<bool>,
+    /// Whether what this Mac may do is being kept current (`watch_share`).
+    watching: Signal<bool>,
     /// The width and height of the room the tiles have, once the page has said.
     room: Signal<Option<(f64, f64)>>,
     /// Which page of tiles is shown, when there are more than one page takes.
@@ -495,6 +508,7 @@ impl Macs {
                 ..Share::default()
             }),
             shown: Signal::new(false),
+            watching: Signal::new(false),
             room: Signal::new(None),
             page: Signal::new(0),
             quality: Signal::new(kept_choice(
@@ -601,16 +615,35 @@ impl Macs {
         }
         with_viewer(|viewer| viewer.set_visible(true));
         host::watch_mac_boxes(true);
+        self.watch_share();
+    }
+
+    /// Keeps what this Mac may do, and has installed, as it is now, for as long as that's
+    /// being looked at: it changes in System Settings, outside the app, with nothing to say
+    /// so. Looked at again the moment the window has the focus back, which is when
+    /// whoever went there to allow something returns.
+    fn watch_share(mut self) {
         self.look_at_share();
-        // What this Mac may do, and has installed, changes in System Settings: outside the
-        // app, with nothing to say so.
+        if std::mem::replace(&mut *self.watching.write(), true) {
+            return;
+        }
         self.run(async move {
-            while *self.shown.peek() {
-                host::sleep(2000).await;
-                if *self.shown.peek() {
+            let looked_at = || {
+                *self.shown.peek() || matches!(*self.asking.peek(), Some(Ask::Share | Ask::NewKey))
+            };
+            let mut focused = host::has_focus();
+            let mut waited = 0;
+            while looked_at() {
+                host::sleep(250).await;
+                waited += 250;
+                let focus = host::has_focus();
+                if waited >= 2000 || focus && !focused {
+                    waited = 0;
                     self.look_at_share();
                 }
+                focused = focus;
             }
+            self.watching.set(false);
         });
     }
 
@@ -1109,6 +1142,7 @@ impl Macs {
                 self.look_at_share();
             }),
             Told::Camera(status) => {
+                let finished = matches!(status, ExtensionStatus::Installed);
                 {
                     let mut share = self.share.write();
                     let (busy, note) = match status {
@@ -1132,11 +1166,36 @@ impl Macs {
                     share.camera.busy = busy;
                     share.camera.note = note;
                 }
+                // Allowed, it takes the system a moment to bring the camera up: until it
+                // has, the row goes on saying it's being installed, as the microphone's
+                // does, rather than offering to install it again.
+                if finished {
+                    self.share.write().camera.busy = true;
+                }
                 self.run(async move {
                     host::sleep(1500).await;
+                    let mut waited = 1500;
+                    while finished
+                        && !VirtualCameraFeeder::is_available()
+                        && waited < CAMERA_LOADS_WITHIN
+                    {
+                        host::sleep(500).await;
+                        waited += 500;
+                    }
+                    if finished {
+                        let mut share = self.share;
+                        let mut share = share.write();
+                        share.camera.busy = false;
+                        share.camera.note = (!VirtualCameraFeeder::is_available()).then(|| {
+                            "It's allowed, but this Mac hasn't brought it up yet. Quit tamale \
+                             and open it again; if it still isn't here, restart this Mac."
+                                .to_string()
+                        });
+                    }
                     self.look_at_share();
                 });
             }
+            Told::CameraAccess => self.look_at_share(),
         }
     }
 
@@ -1151,11 +1210,22 @@ impl Macs {
                 .unwrap_or_default();
         }
         next.screen = system::screen_recording_allowed();
-        next.control = system::accessibility_allowed();
+        // Asked both ways: whether this process is trusted for Accessibility is answered
+        // as it is now, where whether it may post events is, on some systems, answered as
+        // it was when the app was opened, so the switch could be on and this still say no.
+        next.control = SystemKeyTap::is_permitted() || system::accessibility_allowed();
         next.mic.there = VirtualMic::is_available();
         next.mic.bundled = VirtualMic::bundled_driver_path().is_some();
         next.camera.there = VirtualCameraFeeder::is_available();
         next.camera.bundled = CameraExtensionInstaller::is_bundled();
+        next.camera_access = match system::camera_permission() {
+            system::Permission::Granted => Some(true),
+            system::Permission::Denied => Some(false),
+            system::Permission::NotDetermined => None,
+        };
+        // What's allowed needs nothing more said about it.
+        next.asked_screen &= !next.screen;
+        next.asked_control &= !next.control;
         if *self.share.peek() != next {
             self.share.set(next);
         }
@@ -1257,7 +1327,55 @@ impl Macs {
             share.camera.busy = true;
             share.camera.note = None;
         }
+        // A viewer's picture is handed to this Mac's camera through the system's camera
+        // machinery, which takes this app being allowed the camera: asked for with it, the
+        // once, rather than found out when a viewer's camera never shows.
+        self.ask_camera();
         self.sharing(|sharing| sharing.camera.install());
+    }
+
+    /// Asks the system to allow this app the camera, if it never has been asked; refused
+    /// before, it's System Settings that can allow it.
+    fn ask_camera(self) {
+        match system::camera_permission() {
+            system::Permission::Granted => {}
+            system::Permission::Denied => system::open_settings(SettingsPane::Camera),
+            system::Permission::NotDetermined => {
+                let tell = teller();
+                system::request_camera(move |_| {
+                    if let Some(tell) = tell {
+                        let _ = tell.unbounded_send(Told::CameraAccess);
+                    }
+                });
+            }
+        }
+    }
+
+    /// Asks the system to let this app record the screen (`screen`), or type and click:
+    /// its own question the first time, and after that System Settings, where it's
+    /// answered. Looked at again at once, and said more about if it still isn't allowed.
+    fn ask_allow(mut self, screen: bool) {
+        let allowed = if screen {
+            system::request_screen_recording()
+        } else {
+            system::request_accessibility()
+        };
+        if !allowed {
+            system::open_settings(if screen {
+                SettingsPane::ScreenRecording
+            } else {
+                SettingsPane::Accessibility
+            });
+        }
+        {
+            let mut share = self.share.write();
+            if screen {
+                share.asked_screen = true;
+            } else {
+                share.asked_control = true;
+            }
+        }
+        self.look_at_share();
     }
 }
 
@@ -1775,21 +1893,16 @@ fn ShareThis() -> Element {
                         what: "Screen Recording",
                         why: "to show the screen",
                         allowed: share.screen,
-                        onallow: move |_| {
-                            if !system::request_screen_recording() {
-                                system::open_settings(SettingsPane::ScreenRecording);
-                            }
-                        },
+                        // macOS answers this one as it was when the app was opened.
+                        still: share.asked_screen.then_some("If it's on in System Settings already, quit tamale and open it again: macOS only tells an app so when it starts."),
+                        onallow: move |_| macs.ask_allow(true),
                     }
                     Allowed {
                         what: "Accessibility",
                         why: "to be typed and clicked on",
                         allowed: share.control,
-                        onallow: move |_| {
-                            if !system::request_accessibility() {
-                                system::open_settings(SettingsPane::Accessibility);
-                            }
-                        },
+                        still: share.asked_control.then_some("If its switch is on in System Settings already, it may be an older copy of tamale's: remove tamale from that list (−), add it again, and turn it on."),
+                        onallow: move |_| macs.ask_allow(false),
                     }
                     Installed {
                         what: "Microphone",
@@ -1804,6 +1917,17 @@ fn ShareThis() -> Element {
                         without: "It takes an app signed by a developer team to install one.",
                         piece: share.camera.clone(),
                         oninstall: move |_| macs.install_camera(),
+                    }
+                    // Installed, it still takes this app being allowed the camera to hand
+                    // a viewer's picture to it.
+                    if share.camera.there && share.camera_access != Some(true) {
+                        Allowed {
+                            what: "Camera access",
+                            why: "to hand a viewer's picture to that camera",
+                            allowed: false,
+                            still: (share.camera_access == Some(false)).then_some("It was refused before: turn tamale on under Camera in System Settings."),
+                            onallow: move |_| macs.ask_camera(),
+                        }
                     }
                     label { class: "mac-row check",
                         input {
@@ -1821,17 +1945,26 @@ fn ShareThis() -> Element {
 }
 
 /// Something the system has to allow this app, and the way to ask.
+///
+/// `still` is what to say of one that was asked for from here and still isn't allowed:
+/// what the switch in System Settings may be up to.
 #[component]
 fn Allowed(
     what: &'static str,
     why: &'static str,
     allowed: bool,
+    #[props(default)] still: Option<&'static str>,
     onallow: EventHandler<()>,
 ) -> Element {
     rsx! {
         div { class: "mac-row", "data-what": "{what}",
             span { class: "mac-row-what", "{what}" }
-            span { class: "mac-row-why", "{why}" }
+            span { class: "mac-row-why",
+                "{why}"
+                if let Some(still) = still.filter(|_| !allowed) {
+                    span { class: "mac-row-note", " · {still}" }
+                }
+            }
             if allowed {
                 span { class: "mac-row-ok", {icon(I::Check)} "Allowed" }
             } else {

@@ -418,7 +418,17 @@ the full rate and its sound.
 
 **Share this Mac…**, beside *Add a Mac*, lets another Mac do the same with this one. It shows
 this Mac's access key, what macOS has to allow for it (Screen Recording, Accessibility) and
-what has to be installed for a viewer's microphone and camera to be this Mac's.
+what has to be installed for a viewer's microphone and camera to be this Mac's. What's
+allowed is looked at again every couple of seconds and the moment the window has the focus
+back, so a switch turned on in System Settings shows when you return. Two things macOS does
+can leave a row saying **Allow…** with its switch on, and the row says which once you've
+pressed it: Screen Recording is only told to an app when it starts, so quit tamale and open
+it again; and an Accessibility switch can belong to an older copy of the app, so take tamale
+off that list, add it again and turn it on. The camera, once installed and allowed in System
+Settings, can take the system some seconds to bring up: the row says *Installing…* until
+it's there, and what to do if it doesn't come. Handing a viewer's picture to it also takes
+tamale being allowed the camera, which is asked for with the install and has a row of its
+own if it was refused.
 
 It's [remote_mac](https://github.com/bigmah/remote_mac) in Rust, linked into the app
 (`web/src/macs.rs`, over its `remotemac` crate), so a Mac running the RemoteMac app is one
