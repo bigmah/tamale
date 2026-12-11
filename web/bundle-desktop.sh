@@ -19,6 +19,10 @@
 # executable: what macos/release.sh asks for, so the app a release carries opens on either.
 set -eu
 cd "$(dirname "$0")"
+# Built for the macOS the app asks for (LSMinimumSystemVersion below). Rust's own default
+# for Intel Macs is 10.12, older than Swift's place in macOS, and for that the linker looks
+# for Swift's libraries beside the app and not in /usr/lib/swift: tamale-web stops at launch.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 if [ "$(uname)" = Darwin ] && [ "${TAMALE_UNIVERSAL:-}" = 1 ]; then
     for target in aarch64-apple-darwin x86_64-apple-darwin; do
         cargo build --release --locked --target "$target"

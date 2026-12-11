@@ -23,6 +23,8 @@ fi
 # tamale, then the app (the bundle without TAMALE_BIN: it finds the tamale beside it). With
 # TAMALE_UNIVERSAL=1 both are built for Apple silicon and Intel Macs alike, in one executable
 # each: what release.sh asks for.
+# Built for the macOS the app asks for, as bundle-desktop.sh says why.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 if [ "${TAMALE_UNIVERSAL:-}" = 1 ]; then
     targets="aarch64-apple-darwin x86_64-apple-darwin"
     for target in $targets; do

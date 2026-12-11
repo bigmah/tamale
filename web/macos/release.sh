@@ -113,6 +113,11 @@ for piece in "$built"/Contents/MacOS/tamale-web "$built"/Contents/MacOS/tamale \
             *" $arch "*) ;;
             *) die "${piece##*/} is built for $archs only; the app has to be for arm64 and x86_64 alike." ;;
         esac
+        # A library looked for on a search path the executable doesn't have stops it at launch.
+        if otool -arch "$arch" -L "$piece" | grep -q '@rpath/' &&
+            ! otool -arch "$arch" -l "$piece" | grep -q LC_RPATH; then
+            die "${piece##*/} ($arch) needs $(otool -arch "$arch" -L "$piece" | sed -n 's/^[[:space:]]*\(@rpath[^ ]*\).*/\1/p' | head -n 1) and has no search path to find it on."
+        fi
     done
 done
 
