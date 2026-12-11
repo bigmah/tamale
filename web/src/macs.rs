@@ -11,6 +11,11 @@
 //! The tiles are laid out to fit the room there is, all in sight at once, nine to a page: a
 //! picture can't be cut where a list would scroll it out of sight.
 //!
+//! Each saved Mac is also on its machine's card in the pane beside the session (`rail.rs`,
+//! which is told of them as [`crate::rail::Screen`]s): a small picture of a screen there
+//! puts its live picture on the card, whatever the window is showing, and a click on that
+//! opens it up here.
+//!
 //! The pictures aren't the page's. `remotemac` (github.com/bigmah/remote_mac) receives and
 //! decodes them and draws them itself, in layers of its own over the window; the page says
 //! where: an empty box per Mac, which `bridge.js` keeps this told the place of. Everything
@@ -97,6 +102,27 @@ struct Saved {
     camera: Sends,
     #[serde(default)]
     mic: Sends,
+    /// What the Mac called itself the last time it was connected to: one of the names its
+    /// machine's card in the pane knows it by.
+    #[serde(default)]
+    called: String,
+    /// The machine in the pane it was said to be (by that machine's key there), once it's
+    /// been: naming it from its card says so, as does adding it from one.
+    #[serde(default)]
+    machine: String,
+}
+
+/// What a machine's card in the pane asks about its screen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ScreenAsk {
+    /// Open it up where the session is.
+    Open,
+    Connect,
+    Disconnect,
+    /// Its access key.
+    Key,
+    /// Whether to forget it.
+    Forget,
 }
 
 impl Saved {
@@ -167,6 +193,8 @@ enum Ask {
         key: String,
         announced: Option<(String, String)>,
         problem: Option<String>,
+        /// The machine in the pane it's being added as the screen of, by its key there.
+        machine: String,
     },
     /// The access key of one that's saved.
     Key {
@@ -478,6 +506,10 @@ pub struct Macs {
     share: Signal<Share>,
     /// Whether the window is showing them.
     shown: Signal<bool>,
+    /// Those whose pictures are on their machines' cards in the pane, by their ids.
+    peeked: Signal<Vec<String>>,
+    /// Whether the page is being asked where its boxes are, and the pictures are drawn.
+    drawing: Signal<bool>,
     /// Whether what this Mac may do is being kept current (`watch_share`).
     watching: Signal<bool>,
     /// The width and height of the room the tiles have, once the page has said.
@@ -508,6 +540,8 @@ impl Macs {
                 ..Share::default()
             }),
             shown: Signal::new(false),
+            peeked: Signal::new(Vec::new()),
+            drawing: Signal::new(false),
             watching: Signal::new(false),
             room: Signal::new(None),
             page: Signal::new(0),
@@ -613,9 +647,32 @@ impl Macs {
                 self.connect(&mac);
             }
         }
-        with_viewer(|viewer| viewer.set_visible(true));
-        host::watch_mac_boxes(true);
+        self.draw();
         self.watch_share();
+    }
+
+    /// The window shows something else. The Macs stay connected, at rest: nothing of them is
+    /// drawn but those on their machines' cards, and each sends only enough to have a
+    /// picture ready.
+    pub fn hide(mut self) {
+        if !*self.shown.peek() {
+            return;
+        }
+        self.shown.set(false);
+        self.minimize();
+        self.draw();
+    }
+
+    /// Has the pictures drawn, and the page asked where their boxes are, for as long as
+    /// there's anywhere for one to go: the Macs are shown, or one is on its machine's card.
+    fn draw(mut self) {
+        let on = *self.shown.peek() || !self.peeked.peek().is_empty();
+        if *self.drawing.peek() == on {
+            return;
+        }
+        self.drawing.set(on);
+        host::watch_mac_boxes(on);
+        with_viewer(|viewer| viewer.set_visible(on));
     }
 
     /// Keeps what this Mac may do, and has installed, as it is now, for as long as that's
@@ -647,17 +704,152 @@ impl Macs {
         });
     }
 
-    /// The window shows something else. The Macs stay connected, at rest: nothing of them is
-    /// drawn, and each sends only enough to have a picture ready.
-    pub fn hide(mut self) {
-        if !*self.shown.peek() {
-            return;
+    // ------------------------------------------------------------ on their machines' cards
+
+    /// The saved Macs, as the pane has each on its machine's card.
+    pub fn screens(self) -> Vec<crate::rail::Screen> {
+        let seen = self.seen.read();
+        let peeked = self.peeked.read();
+        self.saved
+            .read()
+            .iter()
+            .map(|mac| {
+                let seen = seen.get(&mac.id).cloned().unwrap_or_default();
+                let (state, says) = standing(&seen.phase);
+                let announced = mac.announced.as_ref().map(|(name, _)| name.clone());
+                let known = [
+                    Some(mac.name.clone()),
+                    announced,
+                    Some(mac.called.clone()),
+                    seen.host.clone(),
+                    Some(mac.address.clone()),
+                ];
+                crate::rail::Screen {
+                    id: mac.id.clone(),
+                    name: mac.name.clone(),
+                    known: known
+                        .into_iter()
+                        .flatten()
+                        .filter(|name| !name.is_empty())
+                        .collect(),
+                    machine: mac.machine.clone(),
+                    state: match state {
+                        "live" => "live",
+                        "busy" => "busy",
+                        _ => "off",
+                    },
+                    says,
+                    wants_key: matches!(seen.phase, Phase::Ended { key: true, .. }),
+                    connected: seen.session.is_some(),
+                    picture: seen.picture,
+                    peeked: peeked.contains(&mac.id),
+                }
+            })
+            .collect()
+    }
+
+    /// Puts a Mac's picture on its machine's card, connecting to it if it isn't connected,
+    /// or takes it off again. It stays connected, at rest, as the others do.
+    pub fn peek(mut self, id: &str, on: bool) {
+        let was = self.peeked.peek().iter().any(|peeked| peeked == id);
+        if on && !was {
+            if !self.native() {
+                return;
+            }
+            self.peeked.write().push(id.to_string());
+            // Asked for, so one that ended is tried again.
+            let connected = self
+                .seen
+                .peek()
+                .get(id)
+                .is_some_and(|seen| seen.session.is_some());
+            if !connected {
+                self.again(id);
+            }
+        } else if !on && was {
+            self.peeked.write().retain(|peeked| peeked != id);
         }
-        self.shown.set(false);
-        self.minimize();
-        self.asking.set(None);
-        host::watch_mac_boxes(false);
-        with_viewer(|viewer| viewer.set_visible(false));
+        self.draw();
+    }
+
+    /// Opens a Mac up, once the Macs are shown: a click on its picture on its card.
+    pub fn open_up(self, id: &str) {
+        self.expand(id);
+    }
+
+    /// Something its machine's card asks about a Mac.
+    pub fn screen_ask(mut self, id: &str, ask: ScreenAsk) {
+        match ask {
+            ScreenAsk::Open => self.expand(id),
+            ScreenAsk::Connect => {
+                if self.native() {
+                    self.again(id);
+                }
+            }
+            ScreenAsk::Disconnect => self.more(id, "disconnect"),
+            ScreenAsk::Key => self.ask_key(id),
+            ScreenAsk::Forget => self.asking.set(Some(Ask::Forget(id.to_string()))),
+        }
+    }
+
+    /// Calls a Mac what its machine's card was named (nothing leaves its name alone), and
+    /// says which machine that is, so the name it was known by needn't be what matches.
+    pub fn rename(mut self, id: &str, name: &str, machine: &str) {
+        {
+            let mut saved = self.saved.write();
+            let Some(mac) = saved.iter_mut().find(|mac| mac.id == id) else {
+                return;
+            };
+            if !name.is_empty() {
+                mac.name = name.to_string();
+            }
+            if !machine.is_empty() {
+                mac.machine = machine.to_string();
+            }
+        }
+        self.keep();
+    }
+
+    /// Asks for the Mac that is a machine's screen, from that machine's card: one found on
+    /// the network by that name, if there is one, or one to type in.
+    pub fn ask_add_for(mut self, machine: &str, name: &str) {
+        let found = self
+            .found
+            .peek()
+            .iter()
+            .find(|found| crate::rail::same_machine(&found.name, machine))
+            .cloned();
+        self.native();
+        self.ask_add(found);
+        if let Some(Ask::Add {
+            name: asked,
+            machine: of,
+            ..
+        }) = self.asking.write().as_mut()
+        {
+            if asked.is_empty() {
+                *asked = name.to_string();
+            }
+            *of = machine.to_string();
+        }
+    }
+
+    /// Shows this Mac's own sharing: from its card in the pane, and the Macs' own bar.
+    pub fn ask_share(mut self) {
+        self.asking.set(Some(Ask::Share));
+        self.watch_share();
+    }
+
+    /// This machine is isolated from now on (`host::isolated`): it stops looking at the
+    /// others. Sharing its own screen is another matter, and stays as it is.
+    pub fn isolate(mut self) {
+        let ids: Vec<String> = self.seen.peek().keys().cloned().collect();
+        for id in ids {
+            self.disconnect(&id);
+        }
+        self.peeked.write().clear();
+        self.hide();
+        self.draw();
     }
 
     /// Where the page has its boxes now: each Mac's picture goes in its own, and one with no
@@ -771,6 +963,26 @@ impl Macs {
         let Some(id) = id else { return };
         if event == Event::MinimizeRequested {
             return self.minimize();
+        }
+        // What it calls itself is kept: its machine's card in the pane knows it by that
+        // too, the next time, before it's connected.
+        if let Event::Host { name, .. } = &event {
+            let changed = {
+                let mut saved = self.saved.write();
+                match saved
+                    .iter_mut()
+                    .find(|mac| mac.id == id && mac.called != *name)
+                {
+                    Some(mac) => {
+                        mac.called = name.clone();
+                        true
+                    }
+                    None => false,
+                }
+            };
+            if changed {
+                self.keep();
+            }
         }
         let mut all = self.seen.write();
         let Some(seen) = all.get_mut(&id) else { return };
@@ -937,14 +1149,15 @@ impl Macs {
     /// A key pressed anywhere in the window while the Macs are shown, before anything else
     /// hears of it. `None` leaves it to whatever would have had it.
     pub fn key(mut self, key: &host::Key) -> Option<bool> {
-        if !*self.shown.peek() {
-            return None;
-        }
+        // What's asked is over the window whatever it's showing.
         if self.asking.peek().is_some() {
             if key.key == "Escape" && !key.composing {
                 self.dismiss();
                 return Some(true);
             }
+            return None;
+        }
+        if !*self.shown.peek() {
             return None;
         }
         // The picture hears this one itself while the keys are going to it; here it's the
@@ -980,6 +1193,7 @@ impl Macs {
             key: String::new(),
             announced,
             problem: None,
+            machine: String::new(),
         }));
         self.focus(first);
     }
@@ -1012,6 +1226,7 @@ impl Macs {
                 address,
                 key,
                 announced,
+                machine,
                 ..
             }) => {
                 let address = address.trim().to_string();
@@ -1043,11 +1258,18 @@ impl Macs {
                     announced,
                     camera: Sends::Auto,
                     mic: Sends::Auto,
+                    called: String::new(),
+                    machine: machine.clone(),
                 };
                 self.saved.write().push(mac.clone());
                 self.keep();
                 self.asking.set(None);
-                self.connect(&mac);
+                // Added from a machine's card, its picture goes there.
+                if machine.is_empty() || !self.native() {
+                    self.connect(&mac);
+                } else {
+                    self.peek(&mac.id, true);
+                }
             }
             Some(Ask::Key { id, key, .. }) => {
                 if !AccessKey::is_valid(&key) {
@@ -1068,6 +1290,8 @@ impl Macs {
                 self.saved.write().retain(|mac| mac.id != id);
                 self.keep();
                 self.asking.set(None);
+                self.peeked.write().retain(|peeked| *peeked != id);
+                self.draw();
             }
             Some(Ask::NewKey) => {
                 self.asking.set(Some(Ask::Share));
@@ -1395,7 +1619,6 @@ pub fn Panel() -> Element {
                 Some(mac) => rsx! { Opened { mac } },
                 None => rsx! { Tiles {} },
             }
-            Asked {}
         }
     }
 }
@@ -1480,7 +1703,7 @@ fn Tiles() -> Element {
                 class: "btn sm",
                 id: "mac-share-open",
                 title: "Let your other Macs see and control this one",
-                onclick: move |_| macs.asking.set(Some(Ask::Share)),
+                onclick: move |_| macs.ask_share(),
                 if share.on {
                     span { class: if share.viewer.is_some() { "mac-dot busy" } else { "mac-dot live" } }
                     span { "Sharing this Mac…" }
@@ -1498,7 +1721,7 @@ fn Tiles() -> Element {
                 span { "Add a Mac…" }
             }
         }
-        div { class: "macs-body", id: "macs-body", "data-mac-within": "",
+        div { class: "macs-body", id: "macs-body", "data-mac-within": "", "data-mac-room": "",
             if here.is_empty() {
                 p { class: "macs-empty", id: "macs-empty",
                     "No Macs yet. A Mac that's sharing on this network shows up here by itself; "
@@ -2009,9 +2232,10 @@ fn Installed(
     }
 }
 
-/// What's asked over the page: a Mac to save, a key, whether to forget one.
+/// What's asked over the window: a Mac to save, a key, whether to forget one, this Mac's
+/// own sharing. Wherever it was asked from: the Macs' own bar, or a machine's card.
 #[component]
-fn Asked() -> Element {
+pub fn Asked() -> Element {
     let mut macs = use_context::<Macs>();
     let asking = macs.asking.read().clone();
     let Some(asking) = asking else {
@@ -2037,6 +2261,15 @@ fn Asked() -> Element {
         Ask::Add { announced: Some((name, _)), .. } => (
             format!("Connect to “{name}”"),
             "Its access key is shown on that Mac, where its sharing is turned on.".to_string(),
+            "Connect",
+            false,
+        ),
+        // Asked from a machine's card, it's that machine's screen that's being added.
+        Ask::Add { machine, .. } if !machine.is_empty() => (
+            "Add this machine's screen".to_string(),
+            "The Mac it runs on, by its name or address. Its access key is shown on that \
+             Mac, where its sharing is turned on."
+                .to_string(),
             "Connect",
             false,
         ),
@@ -2211,6 +2444,8 @@ mod tests {
             announced: None,
             camera: Sends::Auto,
             mic: Sends::Auto,
+            called: String::new(),
+            machine: String::new(),
         };
         assert!(
             matches!(mac.target(), Target::Address { ref host, port: 5000 } if host == "10.0.0.7")
@@ -2234,6 +2469,8 @@ mod tests {
                 announced: None,
                 camera: Sends::Auto,
                 mic: Sends::Auto,
+                called: String::new(),
+                machine: String::new(),
             });
         }
     }

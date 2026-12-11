@@ -326,10 +326,37 @@ for each **machine**. A machine is where the work of one place gets done, with a
 | *(no heading)* | A **chef**, which looks after the others: first, in amber. |
 | **A machine's name** | That machine's sessions: its [factory](factory.md) first, in teal; then its **devs**, each called by the ticket it has (its folder when it has none) and tagged `DEV`; then its other sessions, a [worker](tools.md#workers) among them, tagged `WORKER`. This machine's comes first in the app, marked *this machine*, then each of your other machines', by name. |
 
-A machine's heading is a band that says whether it's connected (a green square; hollow, and
-*offline*, when none of its sessions is), how many of its sessions wait for you (an amber
-count), and what runs there: `factory · 2 devs · 3 sessions`. Since every row is under its
-machine's name, a row's line doesn't say the machine again.
+A machine's heading says whether it's connected (a green square; hollow, and *offline*,
+when none of its sessions is), how many of its sessions wait for you (an amber count), and
+what runs there: `factory · 2 devs · 3 sessions`. Since every row is under its machine's
+name, a row's line doesn't say the machine again.
+
+A [worker](tools.md#workers) is listed under the session that started it, indented, for as
+long as it works: a dev's under the dev. Click it to watch what it's doing; when it's done
+it leaves the list, and the app goes back to the session that started it, which has its
+summary.
+
+<a id="machines"></a>**In the app each machine is a card**, and the pane is as wide as that
+takes (drag its edge for more). This machine's is first, marked *this machine*, with one
+for each other machine a [hub](remote-access.md) lists for your key, and one for each Mac
+whose screen you've added and that runs no session. A card's head has what can be done
+*there*:
+
+| On a card | Does |
+| --- | --- |
+| ⌄ | Folds the card to its head, and back. Which are folded is kept. |
+| A small screen | That machine's screen, if it's a Mac you've [added](#remote-macs): its picture on the card, live, and away again. A click on the picture opens it up beside the list to work on. Its dot is green while connected. |
+| **+** | A new session on that machine (⌘N for this one). |
+| The board | That machine's [factory](factory.md): starts it, or goes to it (teal while it runs). ⇧⌘F for this one. |
+| A lock | On this machine's card: [isolates it](remote-access.md#an-isolated-machine) from your others. |
+| ⋯ | **Rename…**, what's to do with its screen (**Add its screen…** on one that has none yet, else open, connect, disconnect, forget), **Clear offline** for one with sessions that are gone, and on this machine **Share this Mac's screen…**. |
+
+**Rename…** gives a machine a name of your own in place of the one it has from its system
+(`Tonys-Mac-mini.local` becomes *Build box*); the card then says the system's name in small
+beside what runs there. It's this app's name for it, kept with what else the app remembers,
+and its Mac's tile goes by it too. Nothing typed gives it its own name back. To have a
+machine go by another name everywhere (the hub's page, a terminal's `/sessions`, the iPhone
+app), set `TAMALE_HOST_NAME` where its tamale runs.
 
 Each row has what the session was first asked (or its folder), a line under it, and a dot
 for what it's doing: grey for idle with how long, violet while it works, amber when it
@@ -381,22 +408,40 @@ else `[hub] url` in `~/.config/tamale/config.toml`, else tamale-hub.com. If the 
 be asked (a key it doesn't know, no network), the list says why under this machine's
 sessions, which work as before; without a key nothing changes.
 
-**New session…** under the list (⌘N) asks where: type a folder (anything that starts with
-`~` or `/`), pick one with the system's dialog, or take one a session already runs in, and
-`tamale web new` runs there. An address `/web` printed, typed there or given as an argument,
-opens that session in the app instead; a hub's own address opens in your browser, for its
-keys and whatever other keys that browser holds. **Start factory**, above it (File → Open
-Factory, ⇧⌘F), starts this machine's [factory](factory.md) with `tamale web factory` and
-shows its board; with the factory running already it says **Open factory** and goes to it.
+**+** on this machine's card (⌘N) asks where a new session goes: type a folder (anything
+that starts with `~` or `/`), pick one with the system's dialog, or take one a session
+already runs in, and `tamale web new` runs there. **Remote**, over the folders, starts it
+connected to your hub (`tamale web new --remote`), so your other machines and your phone
+have it from the start rather than once `/remote` is run in it; the app remembers how you
+left the switch, and it takes a hub key. An address `/web` printed, typed there or given as
+an argument, opens that session in the app instead; a hub's own address opens in your
+browser, for its keys and whatever other keys that browser holds. The board on the card
+(File → Open Factory, ⇧⌘F) starts this machine's [factory](factory.md) with
+`tamale web factory` and shows its board; with the factory running already it goes to it.
 Started with one of this machine's sessions on screen, the factory runs on that session's
 backend.
+
+<a id="starting-on-another-machine"></a>**On another machine's card** the same two start
+things *there*. **+** asks for a folder on that machine, typed or one its sessions already
+run in (this machine's dialog can't look through that one's folders), and the session is
+started there, on your hub, and opened here. The board starts that machine's factory, or
+goes to it. The app asks through the hub, over the sealed channel of a session that machine
+already has on it, so the hub sees only that something was said; the tamale there checks
+the folder exists and starts it as it would its own. That takes one session of that machine
+connected to your hub (start tamale there with `[hub] connect = "auto"` and it always has
+one): with none, the two buttons are dim and say so. A tamale there too old to be asked
+doesn't answer, and the pane says to update it.
 With no session on screen (none
 is running, or the one that was has ended) its side says so, as the hub's does. They're
 ordinary background sessions: closing the window leaves them running, and `tamale attach`
 picks them up in a terminal.
 
-<a id="remote-macs"></a>**Remote Macs**, above those on a Mac (File → Remote Macs, ⇧⌘M),
-shows your other Macs' screens where the session is: a live tile for each Mac you've added,
+<a id="remote-macs"></a>**Remote Macs** are your other Macs' screens. Each is on its
+machine's card: the small screen there puts its picture on the card, and a click on the
+picture opens it up. A Mac is matched to its machine by name (the name you gave it, what it
+calls itself, its address), and one added from a card's **Add its screen…** is that
+machine's whatever it's called. The two squares by the pane's name (File → Remote Macs,
+⇧⌘M) show them all at once where the session is: a live tile for each Mac you've added,
 and one for any found sharing on this network. **Add a Mac…** asks its name or address and
 its access key, which that Mac shows where its sharing is turned on. The list is kept with
 what else the app remembers, and each key in your Keychain. The tiles are laid out to fit
@@ -416,19 +461,19 @@ small and slow on purpose, a few frames a second without sound, and
 slower still while you're on a session or they're on another page; the Mac that's open gets
 the full rate and its sound.
 
-**Share this Mac…**, beside *Add a Mac*, lets another Mac do the same with this one. It shows
-this Mac's access key, what macOS has to allow for it (Screen Recording, Accessibility) and
-what has to be installed for a viewer's microphone and camera to be this Mac's. What's
-allowed is looked at again every couple of seconds and the moment the window has the focus
-back, so a switch turned on in System Settings shows when you return. Two things macOS does
-can leave a row saying **Allow…** with its switch on, and the row says which once you've
-pressed it: Screen Recording is only told to an app when it starts, so quit tamale and open
-it again; and an Accessibility switch can belong to an older copy of the app, so take tamale
-off that list, add it again and turn it on. The camera, once installed and allowed in System
-Settings, can take the system some seconds to bring up: the row says *Installing…* until
-it's there, and what to do if it doesn't come. Handing a viewer's picture to it also takes
-tamale being allowed the camera, which is asked for with the install and has a row of its
-own if it was refused.
+**Share this Mac…**, beside *Add a Mac* and in this machine's ⋯, lets another Mac do the
+same with this one. It shows this Mac's access key, what macOS has to allow for it (Screen
+Recording, Accessibility) and what has to be installed for a viewer's microphone and camera
+to be this Mac's. What's allowed is looked at again every couple of seconds and the moment
+the window has the focus back, so a switch turned on in System Settings shows when you
+return. Two things macOS does can leave a row saying **Allow…** with its switch on, and the
+row says which once you've pressed it: Screen Recording is only told to an app when it
+starts, so quit tamale and open it again; and an Accessibility switch can belong to an older
+copy of the app, so take tamale off that list, add it again and turn it on. The camera, once
+installed and allowed in System Settings, can take the system some seconds to bring up: the
+row says *Installing…* until it's there, and what to do if it doesn't come. Handing a
+viewer's picture to it also takes tamale being allowed the camera, which is asked for with
+the install and has a row of its own if it was refused.
 
 It's [remote_mac](https://github.com/bigmah/remote_mac) in Rust, linked into the app
 (`web/src/macs.rs`, over its `remotemac` crate), so a Mac running the RemoteMac app is one
@@ -461,9 +506,10 @@ they follow your settings for it, and clicking one brings the app forward, where
 marks who waits. The app run straight from a build posts them through `osascript`
 instead, and on Linux through `notify-send`.
 
-The list is the hub page's, redrawn by the app (`web/src/rail.rs`) with the hub's own rules
-(`web/src/rail.css`, kept in step with `hub/static/hub.css`). The session beside it is the
-page exactly as a hub's frame holds it, its own name left to the list.
+The list is the hub page's, redrawn by the app (`web/src/rail.rs`): a row is the hub's
+own, by the hub's own rules (`web/src/rail.css`, kept in step with `hub/static/hub.css`),
+and a machine's card is the app's. The session beside it is the page exactly as a hub's
+frame holds it, its own name left to the list.
 
 It runs the `tamale` on your search path, or in `~/.cargo/bin`, `~/.local/bin`,
 `/opt/homebrew/bin` or `/usr/local/bin`, or `TAMALE_BIN`; opened from the Finder, it runs it

@@ -13,8 +13,16 @@
 //! other sessions. The app draws them: the same markup, with the
 //! hub's rules (`rail.css`) and its keys (`Alt+↑`/`↓` and `Alt+1`–`9` go between sessions). The session itself is `ui::Root`, the page a frame
 //! would hold, and nothing here reaches into it.
+//!
+//! Where the app goes past the hub's page is the machines. Each is one card ([`Machine`],
+//! `MachineCard`): what it's called (a name of your own, if you gave it one), whether it's
+//! connected, its sessions with each dev's workers under the dev, and what can be done
+//! there: start a session or the factory on it, which for another machine is asked of a
+//! session that's connected there (`host::start_through`); and, for a Mac whose screen the
+//! app can show (`macs.rs`), its picture on the card, which opens up where the session is.
+//! This machine's card has the lock that isolates it (`host::isolated`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -25,10 +33,10 @@ use crate::icons::{I, icon};
 
 /// The list's width when it hasn't been dragged, and how far it drags: narrower than `OFF`
 /// puts it away.
-const WIDTH: f64 = 248.0;
-const LEAST: f64 = 180.0;
-const MOST: f64 = 520.0;
-const OFF: f64 = 120.0;
+const WIDTH: f64 = 320.0;
+const LEAST: f64 = 240.0;
+const MOST: f64 = 640.0;
+const OFF: f64 = 140.0;
 
 /// What the session's side of the window shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -143,6 +151,213 @@ impl Group {
     }
 }
 
+/// A Mac whose screen the app can show (`macs.rs`), as the pane has it on its machine's
+/// card.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Screen {
+    pub id: String,
+    pub name: String,
+    /// Every name it goes by: here, on the network and to itself, and its address.
+    pub known: Vec<String>,
+    /// The machine it was said to be, by that machine's key, once it has been.
+    pub machine: String,
+    /// `live`, `busy` or `off`; and when it isn't live, what's in the way of a picture.
+    pub state: &'static str,
+    pub says: String,
+    /// Whether what's in the way is its access key.
+    pub wants_key: bool,
+    /// Whether it's connected, or being connected to.
+    pub connected: bool,
+    /// Its picture's width and height.
+    pub picture: Option<(u16, u16)>,
+    /// Whether its picture is on its card.
+    pub peeked: bool,
+}
+
+/// One machine in the pane: everything of one place.
+#[derive(Clone, PartialEq, Debug)]
+struct Machine {
+    /// What it's kept by, here: its host name made plain ([`plain`]), so that the names it
+    /// goes by come to the same; or `mac:` and a Mac's id, for one that runs no session.
+    key: String,
+    /// What its sessions call it. Empty for a Mac that runs none.
+    host: String,
+    /// What over its sessions says: whether it's connected and what runs there.
+    group: Group,
+    /// Its sessions in the list's order, and whether each is under the one before it that
+    /// started it (a dev's worker).
+    rows: Vec<(Listed, bool)>,
+    /// Its screen, if it's a Mac the app can show.
+    screen: Option<Screen>,
+}
+
+impl Machine {
+    /// What it's called: the name it was given here, or its screen's, or its own.
+    fn name(&self, names: &HashMap<String, String>) -> String {
+        if let Some(name) = names.get(&self.key).filter(|name| !name.is_empty()) {
+            return name.clone();
+        }
+        match (&self.screen, self.host.is_empty()) {
+            (Some(screen), true) => screen.name.clone(),
+            _ => self.group.name.clone(),
+        }
+    }
+
+    /// The sessions of its that are gone, by their ids on the hub.
+    fn offline(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter_map(|(row, _)| match row {
+                Listed::There(session) if !session.online => Some(session.sid.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A machine's name made plain, for telling whether two names are one machine's: what a Mac
+/// is called ("Tony's Mac mini"), what its sessions call it (`Tonys-Mac-mini.local`) and
+/// where it is on the network (`tonys-mac-mini.lan:5900`) all come to `tonysmacmini`. An
+/// address in numbers is only ever itself.
+fn plain(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    let host = match name.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => &name,
+    };
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return host.to_string();
+    }
+    let first = host.split('.').next().unwrap_or_default();
+    first.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Whether `name` is one of the names the machine kept by `key` goes by.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn same_machine(name: &str, key: &str) -> bool {
+    !key.is_empty() && plain(name) == key
+}
+
+/// The session that started the one whose `parent` this is, if it's listed and can be
+/// gone to: where a worker's ending leaves whoever was watching it.
+fn starter(parent: &str, rows: &[Listed]) -> Option<Listed> {
+    if parent.is_empty() {
+        return None;
+    }
+    rows.iter()
+        .find(|row| {
+            row.sid() == parent
+                && match row {
+                    Listed::Here(_) => true,
+                    Listed::There(there) => there.online,
+                }
+        })
+        .cloned()
+}
+
+/// The screen that is the machine kept by `key`: the one said to be, or else one that goes
+/// by its name and hasn't been said to be another.
+fn screen_of<'a>(key: &str, screens: &'a [Screen]) -> Option<&'a Screen> {
+    let named = |screen: &&Screen| {
+        screen.machine.is_empty() && screen.known.iter().any(|name| plain(name) == key)
+    };
+    screens
+        .iter()
+        .find(|screen| screen.machine == key)
+        .or_else(|| screens.iter().find(named))
+}
+
+/// The pane's cards for `rows`, which are in the list's order: a chef's rows stand above
+/// them and are left out. This machine has one whether or not anything runs here, since
+/// it's where to start something; then each of the others, with the Mac that is its screen
+/// if `screens` has one; then the Macs that run nothing, each a card of its own.
+fn machines(rows: &[Listed], this: &str, screens: &[Screen]) -> Vec<Machine> {
+    let nested = under(rows);
+    let mut cards: Vec<Machine> = Vec::new();
+    for ((row, group), nested) in rows.iter().zip(groups(rows, this)).zip(nested) {
+        if row.chef() {
+            continue;
+        }
+        if let Some(group) = group {
+            let host = row.host(this);
+            cards.push(Machine {
+                key: plain(&host),
+                host,
+                group,
+                rows: Vec::new(),
+                screen: None,
+            });
+        }
+        if let Some(card) = cards.last_mut() {
+            card.rows.push((row.clone(), nested));
+        }
+    }
+    if !cards.iter().any(|card| card.group.this) {
+        cards.insert(
+            0,
+            Machine {
+                key: plain(this),
+                host: this.to_string(),
+                group: Group {
+                    name: this.to_string(),
+                    this: true,
+                    online: true,
+                    factory: false,
+                    devs: 0,
+                    sessions: 0,
+                    waiting: 0,
+                },
+                rows: Vec::new(),
+                screen: None,
+            },
+        );
+    }
+    let mut taken: HashSet<String> = HashSet::new();
+    for card in cards.iter_mut().filter(|card| !card.group.this) {
+        // One a machine before this one has is that machine's.
+        let free: Vec<Screen> = screens
+            .iter()
+            .filter(|screen| !taken.contains(&screen.id))
+            .cloned()
+            .collect();
+        if let Some(screen) = screen_of(&card.key, &free) {
+            taken.insert(screen.id.clone());
+            card.screen = Some(screen.clone());
+        }
+    }
+    for screen in screens.iter().filter(|screen| !taken.contains(&screen.id)) {
+        cards.push(Machine {
+            key: format!("mac:{}", screen.id),
+            host: String::new(),
+            group: Group {
+                name: screen.name.clone(),
+                this: false,
+                online: screen.state == "live",
+                factory: false,
+                devs: 0,
+                sessions: 0,
+                waiting: 0,
+            },
+            rows: Vec::new(),
+            screen: Some(screen.clone()),
+        });
+    }
+    cards
+}
+
+/// Whether each of `rows` is under the session that started it: a worker whose dev (or
+/// whichever session asked for it) is in the list too.
+fn under(rows: &[Listed]) -> Vec<bool> {
+    let sids: HashSet<&str> = rows
+        .iter()
+        .map(Listed::sid)
+        .filter(|sid| !sid.is_empty())
+        .collect();
+    rows.iter()
+        .map(|row| !row.parent().is_empty() && sids.contains(row.parent()))
+        .collect()
+}
+
 impl Doing {
     fn class(self) -> &'static str {
         match self {
@@ -164,6 +379,23 @@ impl Listed {
 
     fn chef(&self) -> bool {
         self.kind() == Kind::Chef
+    }
+
+    /// What it goes by on a hub, which it has whether or not it's on one.
+    fn sid(&self) -> &str {
+        match self {
+            Listed::Here(session) => &session.sid,
+            Listed::There(session) => &session.sid,
+        }
+    }
+
+    /// The session that started it, by that one's [`Listed::sid`]: a worker's. Empty for
+    /// one nobody started but you.
+    fn parent(&self) -> &str {
+        match self {
+            Listed::Here(session) => &session.parent,
+            Listed::There(session) => &session.parent,
+        }
     }
 
     fn kind(&self) -> Kind {
@@ -312,11 +544,19 @@ enum Ask {
     End(Listed),
     /// Whether to take these, which are offline, off the hub's list.
     Clear(Vec<String>),
+    /// Whether to isolate this machine (`true`), or to stop.
+    Isolate(bool),
 }
 
 /// The box a session is started from.
 #[derive(Clone, PartialEq, Default, Debug)]
 struct New {
+    /// The machine it starts on, where that's another one: what its sessions call it, and
+    /// what the pane does.
+    there: Option<(String, String)>,
+    /// Whether it's on your hub from the start, for your other machines to open. One
+    /// started on another machine always is: that's how it's reached from here.
+    remote: bool,
     typed: String,
     at: usize,
     /// What's being done about the row that was picked, while it is.
@@ -386,6 +626,19 @@ pub struct Rail {
     now: Signal<u64>,
     /// Bumped to have both lists asked for again now, rather than when they're next due.
     kick: Signal<u64>,
+    /// What each machine is called here, where it was given a name: by its key.
+    names: Signal<HashMap<String, String>>,
+    /// The machines whose sessions are folded away, by their keys.
+    folded: Signal<Vec<String>>,
+    /// The machine whose menu is open, by its key.
+    menu: Signal<Option<String>>,
+    /// The machine being named, by its key, and what's typed so far.
+    naming: Signal<Option<(String, String)>>,
+    /// The machines being asked for a session or their factory, by what their sessions
+    /// call them.
+    starting: Signal<HashSet<String>>,
+    /// Whether this machine keeps to itself (`host::isolated`).
+    isolated: Signal<bool>,
 }
 
 impl Rail {
@@ -407,6 +660,20 @@ impl Rail {
             drag: Signal::new(None),
             now: Signal::new(now()),
             kick: Signal::new(0),
+            names: Signal::new(
+                host::store_get("machineNames")
+                    .and_then(|kept| serde_json::from_value(kept).ok())
+                    .unwrap_or_default(),
+            ),
+            folded: Signal::new(
+                host::store_get("machinesFolded")
+                    .and_then(|kept| serde_json::from_value(kept).ok())
+                    .unwrap_or_default(),
+            ),
+            menu: Signal::new(None),
+            naming: Signal::new(None),
+            starting: Signal::new(HashSet::new()),
+            isolated: Signal::new(host::isolated()),
         };
         host::set_show(Rc::new(move || rail.shown()));
         let runtime = dioxus::core::Runtime::current();
@@ -533,6 +800,16 @@ impl Rail {
         host::set_title("tamale");
     }
 
+    /// Leaves a session that has ended: for the one that started it, if one did and it's
+    /// among `rows` (the list as it is now), and for none otherwise. A worker that was being
+    /// watched is done, and what it did is that session's to read.
+    fn left(self, parent: &str, rows: &[Listed]) {
+        self.leave();
+        if let Some(starter) = starter(parent, rows) {
+            self.open(starter);
+        }
+    }
+
     /// Asks tamale which sessions are running on this machine.
     async fn list(mut self) {
         let before = self.sessions.peek().clone();
@@ -545,14 +822,18 @@ impl Rail {
                 order(&mut running);
                 // The one on screen was running and no longer is: it has ended, and there's
                 // nothing left of it to show. (One that isn't listed yet has just started.)
-                let listed =
-                    |list: &[Session], id: u32| list.iter().any(|session| session.id == id);
+                let was = |list: &[Session], id: u32| {
+                    list.iter()
+                        .find(|session| session.id == id)
+                        .map(|session| session.parent.clone())
+                };
                 if let Some(id) = on_screen
                     && self.on_screen() == Some(Which::Here(id))
-                    && before.as_deref().is_some_and(|before| listed(before, id))
-                    && !listed(&running, id)
+                    && let Some(parent) = before.as_deref().and_then(|before| was(before, id))
+                    && was(&running, id).is_none()
                 {
-                    self.leave();
+                    let there = self.there.peek().clone().unwrap_or_default();
+                    self.left(&parent, &listed(&running, &there, &host::host_name()));
                 }
                 if before.as_ref() != Some(&running) {
                     self.sessions.set(Some(running));
@@ -581,20 +862,25 @@ impl Rail {
         };
         let problem = match host::hub_sessions().await {
             Ok(None) => return false,
-            Ok(Some(listed)) => {
+            Ok(Some(there)) => {
                 // The one on screen was listed and no longer is: it has ended, and the hub
                 // has dropped it. (One that's only offline stays listed, and its page goes
                 // on trying.)
-                let has = |list: &[HubSession], sid: &str| list.iter().any(|s| s.sid == sid);
+                let was = |list: &[HubSession], sid: &str| {
+                    list.iter()
+                        .find(|session| session.sid == sid)
+                        .map(|session| session.parent.clone())
+                };
                 if let Some(sid) = on_screen
                     && self.on_screen() == Some(Which::There(sid.clone()))
-                    && before.as_deref().is_some_and(|before| has(before, &sid))
-                    && !has(&listed, &sid)
+                    && let Some(parent) = before.as_deref().and_then(|before| was(before, &sid))
+                    && was(&there, &sid).is_none()
                 {
-                    self.leave();
+                    let here = self.sessions.peek().clone().unwrap_or_default();
+                    self.left(&parent, &listed(&here, &there, &host::host_name()));
                 }
-                if before.as_ref() != Some(&listed) {
-                    self.there.set(Some(listed));
+                if before.as_ref() != Some(&there) {
+                    self.there.set(Some(there));
                 }
                 None
             }
@@ -654,6 +940,14 @@ impl Rail {
         if *self.stage.peek() == Stage::Macs {
             return;
         }
+        if *self.isolated.peek() {
+            self.problem.set(Some(
+                "This machine is isolated: it doesn't look at your other Macs. The lock by \
+                 its name lets it again."
+                    .into(),
+            ));
+            return;
+        }
         self.problem.set(None);
         host::set_place(Place::default());
         self.stage.set(Stage::Macs);
@@ -695,11 +989,21 @@ impl Rail {
             }
             return Some(close);
         }
-        // While the Macs are shown, what they ask and the one that's opened up come first.
+        // A machine's menu, or its name being typed, is put away with Escape; the name's
+        // other keys are its own.
+        if self.menu.peek().is_some() || self.naming.peek().is_some() {
+            let close = key.key == "Escape" && !key.composing;
+            if close {
+                self.menu.set(None);
+                self.naming.set(None);
+            }
+            return if close { Some(true) } else { None };
+        }
+        // What the Macs ask comes first wherever it was asked from, and while they're
+        // shown, so does the one that's opened up.
         #[cfg(target_os = "macos")]
-        if *self.stage.peek() == Stage::Macs
-            && let Some(handled) =
-                try_consume_context::<crate::macs::Macs>().and_then(|macs| macs.key(key))
+        if let Some(handled) =
+            try_consume_context::<crate::macs::Macs>().and_then(|macs| macs.key(key))
         {
             return Some(handled);
         }
@@ -744,9 +1048,23 @@ impl Rail {
 
     // ------------------------------------------------------------ a new session
 
-    /// Asks where to start a session: the menu's, and the button under the list.
-    pub fn ask_new(mut self) {
-        self.new.set(New::default());
+    /// Asks where to start a session on this machine: the menu's, and its card's button.
+    pub fn ask_new(self) {
+        self.ask_new_on(None);
+    }
+
+    /// Asks where to start a session: on this machine, or on another one (what its
+    /// sessions call it, and what the pane does).
+    fn ask_new_on(mut self, there: Option<(String, String)>) {
+        self.menu.set(None);
+        self.new.set(New {
+            // As it was left the last time, on this machine; always, on another.
+            remote: there.is_some()
+                || host::has_hub()
+                    && host::store_get("newRemote").and_then(|kept| kept.as_bool()) == Some(true),
+            there,
+            ..New::default()
+        });
         self.asking.set(Some(Ask::New));
         self.run(async move {
             host::next_frame().await;
@@ -756,22 +1074,52 @@ impl Rail {
         });
     }
 
-    /// The folders sessions run in now, as they're shown: somewhere to start another.
+    /// The folders sessions run in now, as they're shown: somewhere to start another. On
+    /// this machine, or on the one the box is asking about.
     fn folders(self) -> Vec<String> {
         let mut folders = Vec::new();
-        for session in self.sessions.peek().iter().flatten() {
-            let shown = host::tilde(&session.cwd);
-            if !session.chef && !folders.contains(&shown) {
-                folders.push(shown);
+        match self.new.peek().there.clone() {
+            None => {
+                for session in self.sessions.peek().iter().flatten() {
+                    let shown = host::tilde(&session.cwd);
+                    if !session.chef && !folders.contains(&shown) {
+                        folders.push(shown);
+                    }
+                }
+            }
+            Some((host, _)) => {
+                for session in self.there.peek().iter().flatten() {
+                    // A worker's is a worktree of its own, and a factory's is the board's.
+                    let project = !(session.chef || session.worker || session.factory);
+                    let whole = session.cwd.starts_with(['~', '/']);
+                    if session.host == host && project && whole && !folders.contains(&session.cwd) {
+                        folders.push(session.cwd.clone());
+                    }
+                }
             }
         }
         folders
     }
 
+    /// The box's rows, as they are now.
+    fn new_rows(self) -> Vec<NewRow> {
+        let new = self.new.peek();
+        new_rows(&new.typed, &self.folders(), new.there.is_some())
+    }
+
     fn step_new(mut self, by: isize) {
-        let count = new_rows(&self.new.peek().typed, &self.folders()).len() as isize;
+        let count = self.new_rows().len() as isize;
         let at = self.new.peek().at as isize;
-        self.new.write().at = (at + by).clamp(0, count - 1) as usize;
+        self.new.write().at = (at + by).clamp(0, (count - 1).max(0)) as usize;
+    }
+
+    /// Whether what the box starts is on the hub from the start: its switch.
+    fn set_new_remote(mut self, remote: bool) {
+        if self.new.peek().there.is_some() {
+            return;
+        }
+        host::store_set("newRemote", &json!(remote));
+        self.new.write().remote = remote;
     }
 
     /// Does what the row is for.
@@ -779,14 +1127,22 @@ impl Rail {
         if self.new.peek().busy.is_some() {
             return;
         }
-        let Some(row) = new_rows(&self.new.peek().typed, &self.folders())
-            .get(i)
-            .cloned()
-        else {
+        let Some(row) = self.new_rows().get(i).cloned() else {
             return;
         };
+        let there = self.new.peek().there.clone();
         match row {
-            NewRow::Start(folder) => self.start_in(Some(folder)),
+            NewRow::Start(folder) => match there {
+                Some((host, _)) => {
+                    {
+                        let mut new = self.new.write();
+                        new.busy = Some("Starting it there…");
+                        new.problem = None;
+                    }
+                    self.start_there(host, "session", folder);
+                }
+                None => self.start_in(Some(folder)),
+            },
             NewRow::Choose => self.start_in(None),
             NewRow::Address(url) => match host::open_address(&url) {
                 // It's on its way to the screen.
@@ -825,7 +1181,8 @@ impl Rail {
             let started = match folder {
                 Some(folder) => {
                     self.new.write().busy = Some("Starting…");
-                    host::start_session(&folder).await
+                    let remote = self.new.peek().remote;
+                    host::start_session(&folder, remote).await
                 }
                 // The dialog was put away: back to the box as it was.
                 None => {
@@ -844,6 +1201,226 @@ impl Rail {
         });
     }
 
+    // ------------------------------------------------------------ on another machine
+
+    /// One of the sessions on `host` that can be asked for another: connected, and
+    /// encrypted, so that what it's asked is its own key's to ask. The factory or a
+    /// session of your own before a worker, which may be done before it has answered.
+    fn asked_on(self, host: &str) -> Option<HubSession> {
+        let there = self.there.peek();
+        let mut able: Vec<&HubSession> = there
+            .iter()
+            .flatten()
+            .filter(|session| session.host == host && session.online && session.e2e)
+            .collect();
+        able.sort_by_key(|session| (session.worker, !session.factory, session.chef, &session.sid));
+        able.first().map(|session| (*session).clone())
+    }
+
+    /// Starts a session on another machine (`what` is `session`, in `dir` there) or its
+    /// factory (`factory`), and goes to it once the hub lists it.
+    fn start_there(mut self, host: String, what: &'static str, dir: String) {
+        // What went wrong is said where it was asked: in the box, or over the list.
+        let mut say = move |why: String| {
+            if *self.asking.peek() == Some(Ask::New) {
+                let mut new = self.new.write();
+                new.busy = None;
+                new.problem = Some(why);
+            } else {
+                self.problem.set(Some(why));
+            }
+        };
+        if self.starting.peek().contains(&host) {
+            return;
+        }
+        let Some(through) = self.asked_on(&host) else {
+            return say(format!(
+                "Nothing of tamale's is connected on {host} to ask. Start a session there \
+                 that's on your hub (its factory is, with a key set), and it can start the \
+                 rest from here."
+            ));
+        };
+        self.problem.set(None);
+        self.starting.write().insert(host.clone());
+        self.run(async move {
+            let started = host::start_through(&through.sid, what, &dir).await;
+            let found = match started {
+                Ok(sid) => {
+                    // It connects to the hub once it's up, and is listed once it has.
+                    let mut found = None;
+                    for _ in 0..40 {
+                        self.list_there().await;
+                        found = self
+                            .there
+                            .peek()
+                            .iter()
+                            .flatten()
+                            .find(|session| session.sid == sid)
+                            .cloned();
+                        if found.as_ref().is_some_and(|session| session.online) {
+                            break;
+                        }
+                        host::sleep(500).await;
+                    }
+                    found.filter(|session| session.online).ok_or_else(|| {
+                        format!(
+                            "It started on {host}, but hasn't reached your hub yet. It'll be \
+                             in the list once it has."
+                        )
+                    })
+                }
+                Err(why) => Err(why),
+            };
+            self.starting.write().remove(&host);
+            match found {
+                Ok(session) => {
+                    if *self.asking.peek() == Some(Ask::New) {
+                        self.asking.set(None);
+                    }
+                    self.open(Listed::There(session));
+                }
+                Err(why) => say(why),
+            }
+        });
+    }
+
+    /// Goes to another machine's factory, having it started if it isn't running.
+    fn open_factory_on(mut self, host: String) {
+        self.menu.set(None);
+        let running = self
+            .there
+            .peek()
+            .iter()
+            .flatten()
+            .find(|session| session.host == host && session.factory && session.online)
+            .cloned();
+        match running {
+            Some(factory) => self.open(Listed::There(factory)),
+            None => self.start_there(host, "factory", String::new()),
+        }
+    }
+
+    // ------------------------------------------------------------ a machine's card
+
+    /// Folds a machine's sessions away, or brings them back.
+    fn fold(mut self, key: &str) {
+        {
+            let mut folded = self.folded.write();
+            match folded.iter().position(|kept| kept == key) {
+                Some(at) => {
+                    folded.remove(at);
+                }
+                None => folded.push(key.to_string()),
+            }
+        }
+        host::store_set("machinesFolded", &json!(*self.folded.peek()));
+    }
+
+    /// Starts naming the machine kept by `key`, which is called `now`.
+    fn name(mut self, key: &str, now: &str) {
+        self.menu.set(None);
+        self.naming.set(Some((key.to_string(), now.to_string())));
+        self.run(async move {
+            host::next_frame().await;
+            if self.naming.peek().is_some() {
+                host::focus("machine-name");
+                host::set_caret("machine-name", None);
+            }
+        });
+    }
+
+    /// Calls the machine being named what was typed: nothing typed is its own name again.
+    /// `screen` is the Mac that is its screen, which goes by the same name from then on.
+    fn named(mut self, screen: Option<String>) {
+        let Some((key, typed)) = self.naming.take() else {
+            return;
+        };
+        let typed = typed.trim().to_string();
+        // A Mac that runs no session has only the name its screen is saved under.
+        if !key.starts_with("mac:") {
+            {
+                let mut names = self.names.write();
+                if typed.is_empty() {
+                    names.remove(&key);
+                } else {
+                    names.insert(key.clone(), typed.clone());
+                }
+            }
+            host::store_set("machineNames", &json!(*self.names.peek()));
+        }
+        #[cfg(target_os = "macos")]
+        if let (Some(id), Some(macs)) = (screen, try_consume_context::<crate::macs::Macs>()) {
+            let machine = if key.starts_with("mac:") { "" } else { &key };
+            macs.rename(&id, &typed, machine);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = screen;
+    }
+
+    /// Asks whether to isolate this machine, or to stop: its card's lock.
+    fn ask_isolate(mut self) {
+        self.menu.set(None);
+        let on = !*self.isolated.peek();
+        self.asking.set(Some(Ask::Isolate(on)));
+        self.run(async move {
+            host::next_frame().await;
+            host::focus("end-listed-go");
+        });
+    }
+
+    /// Isolates this machine, or lets it see the others again.
+    fn isolate(mut self, on: bool) {
+        self.asking.set(None);
+        if let Err(why) = host::set_isolated(on) {
+            return self.problem.set(Some(why));
+        }
+        self.problem.set(None);
+        self.isolated.set(on);
+        if on {
+            // What it was looking at of the others goes: their sessions, and their screens.
+            if matches!(self.on_screen(), Some(Which::There(_))) {
+                self.leave();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if *self.stage.peek() == Stage::Macs {
+                    self.leave();
+                }
+                if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
+                    macs.isolate();
+                }
+            }
+        }
+        self.run(async move {
+            self.list_there().await;
+        });
+    }
+
+    /// The Macs whose screens the app can show, for their machines' cards: none on an
+    /// isolated machine, which doesn't look at the others.
+    fn screens(self) -> Vec<Screen> {
+        #[cfg(target_os = "macos")]
+        if !*self.isolated.read()
+            && let Some(macs) = try_consume_context::<crate::macs::Macs>()
+        {
+            return macs.screens();
+        }
+        Vec::new()
+    }
+
+    /// Opens a Mac's screen up where the session is, to work on it: a click on its
+    /// picture on its machine's card.
+    #[cfg(target_os = "macos")]
+    fn open_screen(mut self, id: &str) {
+        self.menu.set(None);
+        self.open_macs();
+        if *self.stage.peek() == Stage::Macs
+            && let Some(macs) = try_consume_context::<crate::macs::Macs>()
+        {
+            macs.open_up(id);
+        }
+    }
+
     // ------------------------------------------------------------ the factory
 
     /// This machine's factory, if the list has it.
@@ -859,6 +1436,7 @@ impl Rail {
     /// Goes to this machine's factory, starting it if it isn't running: the menu's, and
     /// the button under the list.
     pub fn open_factory(mut self) {
+        self.menu.set(None);
         if *self.starting_factory.peek() {
             return;
         }
@@ -968,7 +1546,45 @@ fn listed(here: &[Session], there: &[HubSession], this: &str) -> Vec<Listed> {
             row.cwd(),
         )
     });
-    rows
+    after_their_own(rows)
+}
+
+/// `rows` with each session that another started right after that one: a dev's workers
+/// under the dev, in the order they were in. One whose starter isn't listed stays where it
+/// was.
+fn after_their_own(rows: Vec<Listed>) -> Vec<Listed> {
+    let nested = under(&rows);
+    if !nested.contains(&true) {
+        return rows;
+    }
+    let (started, own): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .zip(nested)
+        .partition(|(_, nested)| *nested);
+    let mut started: Vec<Option<Listed>> = started.into_iter().map(|(row, _)| Some(row)).collect();
+    fn place(row: Listed, started: &mut [Option<Listed>], out: &mut Vec<Listed>) {
+        let sid = row.sid().to_string();
+        out.push(row);
+        if sid.is_empty() {
+            return;
+        }
+        for at in 0..started.len() {
+            if started[at]
+                .as_ref()
+                .is_some_and(|child| child.parent() == sid)
+                && let Some(child) = started[at].take()
+            {
+                place(child, started, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (row, _) in own {
+        place(row, &mut started, &mut out);
+    }
+    // Two that name each other have no one to come after: they're listed all the same.
+    out.extend(started.into_iter().flatten());
+    out
 }
 
 /// A session that has come to wait for the user, as the desktop is told of it.
@@ -1128,16 +1744,6 @@ fn short_path(path: &str) -> String {
     }
 }
 
-/// What the factory's button says: whether the factory is being started, or is running
-/// already (`listed`) and only to be gone to.
-fn factory_label(listed: bool, starting: bool) -> &'static str {
-    match (starting, listed) {
-        (true, _) => "Starting…",
-        (false, true) => "Open factory",
-        (false, false) => "Start factory",
-    }
-}
-
 /// How long ago, in a letter: nothing under a minute.
 fn ago(secs: u64) -> String {
     match secs {
@@ -1151,15 +1757,21 @@ fn ago(secs: u64) -> String {
 /// The new session box's rows for what's typed: an address is somewhere to go, what starts
 /// like a path is a folder to start in, and there's always the system's dialog. With
 /// nothing typed, the folders sessions already run in are offered too.
-fn new_rows(typed: &str, folders: &[String]) -> Vec<NewRow> {
+///
+/// On another machine (`there`) a folder is typed, or one of those its sessions run in:
+/// this machine's dialog can't look through that one's folders, and an address is this
+/// machine's to open.
+fn new_rows(typed: &str, folders: &[String], there: bool) -> Vec<NewRow> {
     let typed = typed.trim();
     let mut rows = Vec::new();
-    if typed.starts_with("http://") || typed.starts_with("https://") {
+    if !there && (typed.starts_with("http://") || typed.starts_with("https://")) {
         rows.push(NewRow::Address(typed.to_string()));
     } else if typed.starts_with(['~', '/']) {
         rows.push(NewRow::Start(typed.to_string()));
     }
-    rows.push(NewRow::Choose);
+    if !there {
+        rows.push(NewRow::Choose);
+    }
     if typed.is_empty() {
         rows.extend(folders.iter().cloned().map(NewRow::Start));
     }
@@ -1209,7 +1821,7 @@ pub fn Shell() -> Element {
                 id: "rail-seam",
                 role: "separator",
                 "aria-orientation": "vertical",
-                "aria-label": "Resize the session list",
+                "aria-label": "Resize the list of machines",
                 tabindex: "0",
                 title: if off { "Show the sessions" } else { "Drag to resize · drag left to hide · double-click to reset" },
                 onpointerdown: move |ev| {
@@ -1250,6 +1862,7 @@ pub fn Shell() -> Element {
             }
             NewDialog {}
             EndDialog {}
+            {macs_asked()}
             // Over everything while the seam is dragged, so the pointer stays the drag's.
             if let Some(drag) = drag {
                 div {
@@ -1274,7 +1887,7 @@ pub fn Shell() -> Element {
     }
 }
 
-/// The list of sessions, and the way to a new one under it.
+/// The pane: a chef if there is one, then a card for each machine.
 #[component]
 fn List() -> Element {
     let mut rail = use_context::<Rail>();
@@ -1286,11 +1899,14 @@ fn List() -> Element {
     let ending = rail.ending.read().clone();
     let now = *rail.now.read();
     // Read here so the row that's marked follows the session on screen.
-    let _ = rail.stage.read();
+    let stage = *rail.stage.read();
     let on_screen = rail.on_screen();
-    let factory = factory_label(rail.factory().is_some(), *rail.starting_factory.read());
+    let isolated = *rail.isolated.read();
     let rows = rail.rows();
-    let groups = groups(&rows, &host::host_name());
+    let this = host::host_name();
+    let screens = rail.screens();
+    let cards = machines(&rows, &this, &screens);
+    let chefs: Vec<Listed> = rows.iter().filter(|row| row.chef()).cloned().collect();
     let none = answered && rows.is_empty();
     let offline: Vec<String> = rows
         .iter()
@@ -1299,10 +1915,19 @@ fn List() -> Element {
             _ => None,
         })
         .collect();
+    let menu_open = rail.menu.read().is_some();
     rsx! {
         div { class: "brand",
             span { class: "mark", "🫔" }
             span { class: "name", "tamale" }
+            if isolated {
+                span { class: "brand-isolated", id: "isolated", title: "This machine is isolated: it leaves your other machines alone",
+                    {icon(I::Lock)}
+                    "isolated"
+                }
+            }
+            span { class: "grow" }
+            {macs_button(rail, stage)}
             button {
                 r#type: "button",
                 class: "rail-refresh",
@@ -1313,33 +1938,40 @@ fn List() -> Element {
                 {icon(I::Reload)}
             }
         }
-        nav { class: "rail-list", "aria-label": "Sessions",
+        // A Mac's picture on its card is the app's to draw, over the page: only while all of
+        // its box is in here, which is what scrolls.
+        nav { class: "rail-list", "aria-label": "Machines", "data-mac-within": "",
             if let Some(problem) = problem {
                 p { class: "empty problem", id: "rail-problem", "{problem}" }
             }
             div { id: "sessions",
-                for (session, group) in rows.into_iter().zip(groups) {
+                for session in chefs {
                     Row {
                         key: "{session.which():?}",
                         active: on_screen == Some(session.which()),
                         closing: ending.contains(&session.which()),
                         now,
-                        group,
+                        nested: false,
                         session,
                     }
                 }
-            }
-            if none {
-                p { class: "empty", id: "empty",
-                    "No sessions are running on this machine. "
-                    b { "New session" }
-                    " starts one in a folder you pick, "
-                    b { "Start factory" }
-                    " the tamale factory."
+                for card in cards {
+                    MachineCard {
+                        key: "{card.key}",
+                        none: none && card.group.this,
+                        card,
+                        on_screen: on_screen.clone(),
+                        ending: ending.clone(),
+                        now,
+                    }
                 }
             }
             if let Some(problem) = hub_problem {
                 p { class: "empty problem", id: "hub-problem", "{problem}" }
+            }
+            // Under a machine's menu, over everything else: a press outside it puts it away.
+            if menu_open {
+                div { class: "menu-shade", id: "menu-shade", onclick: move |_| rail.menu.set(None) }
             }
         }
         if !offline.is_empty() {
@@ -1357,53 +1989,540 @@ fn List() -> Element {
                 "Clear {offline.len()} offline"
             }
         }
-        {macs_button(rail)}
-        button {
-            r#type: "button",
-            class: "rail-keys",
-            id: "start-factory",
-            title: "Open the tamale factory: a board of tickets and the devs that work them  ⇧⌘F",
-            "aria-busy": if *rail.starting_factory.read() { "true" } else { "false" },
-            onclick: move |_| rail.open_factory(),
-            "{factory}"
-        }
-        button {
-            r#type: "button",
-            class: "rail-keys",
-            id: "new-session",
-            title: "Start a session in a folder  ⌘N",
-            onclick: move |_| rail.ask_new(),
-            "New session…"
-        }
     }
 }
 
-/// The way to your other Macs' screens, under the list: on a Mac, which is what shows them.
+/// The way to all your other Macs' screens side by side, at the head of the pane: on a
+/// Mac, which is what shows them. Each one's own way in is on its machine's card.
 #[cfg(target_os = "macos")]
-fn macs_button(rail: Rail) -> Element {
-    let on = *rail.stage.read() == Stage::Macs;
+fn macs_button(rail: Rail, stage: Stage) -> Element {
+    let on = stage == Stage::Macs;
+    if *rail.isolated.read() {
+        return rsx! {};
+    }
     rsx! {
         button {
             r#type: "button",
-            class: if on { "rail-keys on" } else { "rail-keys" },
+            class: if on { "rail-refresh on" } else { "rail-refresh" },
             id: "remote-macs",
-            title: "See your other Macs' screens side by side, and work on one  ⇧⌘M",
+            title: "All your other Macs' screens side by side, and the way to add one  ⇧⌘M",
+            "aria-label": "Remote Macs",
             "aria-pressed": if on { "true" } else { "false" },
             onclick: move |_| rail.open_macs(),
-            "Remote Macs"
+            {icon(I::Screens)}
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn macs_button(_rail: Rail) -> Element {
+fn macs_button(_rail: Rail, _stage: Stage) -> Element {
+    rsx! {}
+}
+
+/// What the Macs ask (a Mac to save, an access key, this Mac's own sharing): over the
+/// window, wherever it was asked from.
+#[cfg(target_os = "macos")]
+fn macs_asked() -> Element {
+    rsx! { crate::macs::Asked {} }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macs_asked() -> Element {
+    rsx! {}
+}
+
+/// What one of a machine's menu rows does.
+#[derive(Clone, PartialEq, Debug)]
+enum Chosen {
+    Name,
+    Isolate,
+    ClearOffline,
+    #[cfg(target_os = "macos")]
+    Screen(crate::macs::ScreenAsk),
+    #[cfg(target_os = "macos")]
+    AddScreen,
+    #[cfg(target_os = "macos")]
+    Share,
+}
+
+/// One machine: what it's called and whether it's connected, what can be started there,
+/// its screen if it's a Mac the app can show, and its sessions.
+#[component]
+fn MachineCard(
+    card: Machine,
+    none: bool,
+    on_screen: Option<Which>,
+    ending: HashSet<Which>,
+    now: u64,
+) -> Element {
+    let mut rail = use_context::<Rail>();
+    let names = rail.names.read().clone();
+    let name = card.name(&names);
+    let group = card.group.clone();
+    let this = group.this;
+    let key = card.key.clone();
+    let folded = rail.folded.read().contains(&key);
+    let menu = rail.menu.read().as_deref() == Some(key.as_str());
+    let naming = rail
+        .naming
+        .read()
+        .clone()
+        .filter(|(named, _)| *named == key)
+        .map(|(_, typed)| typed);
+    let isolated = *rail.isolated.read();
+    let stage = *rail.stage.read();
+    let starting = !card.host.is_empty() && rail.starting.read().contains(&card.host);
+    let starting_factory = this && *rail.starting_factory.read();
+    // Read here so what can be asked of it follows the hub's list.
+    let _ = rail.there.read();
+    // Something there is connected to ask for a session: always so here.
+    let reach = this || (!card.host.is_empty() && rail.asked_on(&card.host).is_some());
+    let has_factory = group.factory;
+    let summary = group.summary();
+    // Under its name: what its sessions call it, where that isn't what it's called here,
+    // and what runs there.
+    let own = match card.host.as_str() {
+        "" => String::new(),
+        host if host != name => host.to_string(),
+        _ => String::new(),
+    };
+    let sub = [own.as_str(), summary.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let state = if group.online { "online" } else { "offline" };
+    let title = format!(
+        "{}{}: {}{}",
+        if card.host.is_empty() {
+            &name
+        } else {
+            &card.host
+        },
+        if this { " (this machine)" } else { "" },
+        if group.online {
+            "connected"
+        } else {
+            "not connected"
+        },
+        if summary.is_empty() {
+            String::new()
+        } else {
+            format!(" · {summary}")
+        },
+    );
+    let screen = card.screen.clone();
+    let peeked = screen.as_ref().is_some_and(|screen| screen.peeked);
+    let offline = card.offline();
+    let class = format!(
+        "machine-card {state}{}{}{}",
+        if this { " this" } else { "" },
+        if folded { " folded" } else { "" },
+        if menu { " menu-open" } else { "" },
+    );
+    let unreachable = format!(
+        "Nothing of tamale's is connected on {name} to ask: a session there that's on your hub can start the rest"
+    );
+    let (fold_key, name_key, menu_key) = (key.clone(), key.clone(), key.clone());
+    let (new_host, factory_host) = (card.host.clone(), card.host.clone());
+    let (new_name, shown_name) = (name.clone(), name.clone());
+    let screen_id = screen.as_ref().map(|screen| screen.id.clone());
+    let named_screen = screen_id.clone();
+    let named_on_blur = screen_id.clone();
+    let chosen_screen = screen_id.clone();
+    let chosen_key = key.clone();
+    let chosen_name = name.clone();
+    let chosen_offline = offline.clone();
+    let choose = move |chosen: Chosen| {
+        rail.menu.set(None);
+        match chosen {
+            Chosen::Name => rail.name(&chosen_key, &chosen_name),
+            Chosen::Isolate => rail.ask_isolate(),
+            Chosen::ClearOffline => {
+                rail.asking.set(Some(Ask::Clear(chosen_offline.clone())));
+                rail.run(async move {
+                    host::next_frame().await;
+                    host::focus("end-listed-go");
+                });
+            }
+            #[cfg(target_os = "macos")]
+            Chosen::Screen(ask) => {
+                if let (Some(id), Some(macs)) = (
+                    chosen_screen.clone(),
+                    try_consume_context::<crate::macs::Macs>(),
+                ) {
+                    if ask == crate::macs::ScreenAsk::Open {
+                        rail.open_screen(&id);
+                    } else {
+                        macs.screen_ask(&id, ask);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Chosen::AddScreen => {
+                if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
+                    macs.ask_add_for(&chosen_key, &chosen_name);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Chosen::Share => {
+                if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
+                    macs.ask_share();
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = &chosen_screen;
+    };
+    let rows = card.rows.clone();
+    rsx! {
+        section { class: "{class}", "data-machine": "{name}", "data-host": "{card.host}", "data-key": "{key}",
+            header { class: "group machine {state}", title: "{title}",
+                button {
+                    r#type: "button",
+                    class: "machine-fold",
+                    title: if folded { "Show what runs there" } else { "Fold it away" },
+                    "aria-label": if folded { "Show {name}'s sessions" } else { "Fold {name}'s sessions away" },
+                    "aria-expanded": if folded { "false" } else { "true" },
+                    onclick: move |_| rail.fold(&fold_key),
+                    {icon(I::Chev)}
+                }
+                span { class: "machine-dot" }
+                div { class: "machine-id",
+                    if let Some(typed) = naming {
+                        input {
+                            class: "machine-naming",
+                            id: "machine-name",
+                            "aria-label": "What to call this machine",
+                            placeholder: "{group.name}",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            value: "{typed}",
+                            oninput: move |ev| {
+                                if let Some((_, typed)) = rail.naming.write().as_mut() {
+                                    *typed = ev.value();
+                                }
+                            },
+                            onkeydown: move |ev| {
+                                if ev.key() == Key::Enter {
+                                    ev.prevent_default();
+                                    rail.named(named_screen.clone());
+                                }
+                            },
+                            onblur: move |_| rail.named(named_on_blur.clone()),
+                        }
+                    } else {
+                        span {
+                            class: "machine-name",
+                            title: "Double-click to call it something else",
+                            ondoubleclick: move |_| rail.name(&name_key, &shown_name),
+                            "{name}"
+                        }
+                    }
+                    if this || !sub.is_empty() || !group.online {
+                        span { class: "machine-what",
+                            if this {
+                                span { class: "here", "this machine" }
+                            } else if !group.online && !card.host.is_empty() {
+                                span { class: "here", "offline" }
+                            }
+                            "{sub}"
+                        }
+                    }
+                }
+                if group.waiting > 0 {
+                    span { class: "machine-waiting", title: "{group.waiting} waiting for you", "{group.waiting}" }
+                }
+                div { class: "machine-tools",
+                    if let Some(screen) = &screen {
+                        {screen_tool(rail, screen, &name)}
+                    }
+                    if this || !card.host.is_empty() {
+                        button {
+                            r#type: "button",
+                            class: "machine-tool",
+                            id: if this { "new-session" },
+                            "data-new": "{card.host}",
+                            disabled: !reach || starting,
+                            title: if !reach { "{unreachable}" } else if this { "Start a session in a folder  ⌘N" } else { "Start a session on {name}" },
+                            "aria-label": "New session on {name}",
+                            onclick: move |_| {
+                                if this {
+                                    rail.ask_new();
+                                } else {
+                                    rail.ask_new_on(Some((new_host.clone(), new_name.clone())));
+                                }
+                            },
+                            {icon(I::Plus)}
+                        }
+                        button {
+                            r#type: "button",
+                            class: if has_factory { "machine-tool factory on" } else { "machine-tool factory" },
+                            id: if this { "start-factory" },
+                            "data-factory": "{card.host}",
+                            disabled: !reach || starting || starting_factory,
+                            "aria-busy": if starting || starting_factory { "true" } else { "false" },
+                            title: if !reach {
+                                "{unreachable}"
+                            } else if starting || starting_factory {
+                                "Starting…"
+                            } else if has_factory {
+                                "Open its factory: the board of tickets and the devs that work them"
+                            } else {
+                                "Start its factory: a board of tickets and the devs that work them"
+                            },
+                            "aria-label": if has_factory { "Open the factory on {name}" } else { "Start the factory on {name}" },
+                            onclick: move |_| {
+                                if this {
+                                    rail.open_factory();
+                                } else {
+                                    rail.open_factory_on(factory_host.clone());
+                                }
+                            },
+                            {icon(I::Board)}
+                        }
+                    }
+                    if this {
+                        button {
+                            r#type: "button",
+                            class: if isolated { "machine-tool lock on" } else { "machine-tool lock" },
+                            id: "isolate",
+                            title: if isolated { "Isolated: this machine leaves your other machines alone. Click to let it see them again" } else { "Isolate this machine: have it leave your other machines alone" },
+                            "aria-label": if isolated { "Stop isolating this machine" } else { "Isolate this machine" },
+                            "aria-pressed": if isolated { "true" } else { "false" },
+                            onclick: move |_| rail.ask_isolate(),
+                            {icon(if isolated { I::Lock } else { I::Unlock })}
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: if menu { "machine-tool more on" } else { "machine-tool more" },
+                        "data-menu": "{key}",
+                        title: "Rename, and the rest",
+                        "aria-label": "More for {name}",
+                        "aria-haspopup": "menu",
+                        "aria-expanded": if menu { "true" } else { "false" },
+                        onclick: move |_| {
+                            let open = rail.menu.peek().as_deref() == Some(menu_key.as_str());
+                            rail.menu.set((!open).then(|| menu_key.clone()));
+                        },
+                        {icon(I::More)}
+                    }
+                }
+                if menu {
+                    div { class: "machine-menu", role: "menu", "aria-label": "{name}",
+                        MenuRow { label: "Rename…", onchoose: { let mut choose = choose.clone(); move |_| choose(Chosen::Name) } }
+                        {screen_rows(&card, isolated, choose.clone())}
+                        if this {
+                            MenuRow {
+                                label: if isolated { "Stop isolating this machine…" } else { "Isolate this machine…" },
+                                onchoose: { let mut choose = choose.clone(); move |_| choose(Chosen::Isolate) },
+                            }
+                        }
+                        if !offline.is_empty() {
+                            MenuRow {
+                                label: "Clear {offline.len()} offline",
+                                danger: true,
+                                onchoose: { let mut choose = choose.clone(); move |_| choose(Chosen::ClearOffline) },
+                            }
+                        }
+                    }
+                }
+            }
+            if peeked && let Some(screen) = &screen {
+                {screen_shot(rail, screen, stage, menu)}
+            }
+            if !folded {
+                div { class: "machine-rows",
+                    for (session, nested) in rows {
+                        Row {
+                            key: "{session.which():?}",
+                            active: on_screen == Some(session.which()),
+                            closing: ending.contains(&session.which()),
+                            now,
+                            nested,
+                            session,
+                        }
+                    }
+                    if card.rows.is_empty() {
+                        p { class: "machine-none", id: if none { "empty" },
+                            if this {
+                                "Nothing is running here. "
+                                b { "+" }
+                                " starts a session in a folder you pick, the board beside it the tamale factory."
+                            } else if card.host.is_empty() {
+                                "No tamale session of this Mac's is on your hub. Its screen is a click away."
+                            } else {
+                                "Nothing is running there."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One of a machine's menu rows.
+#[component]
+fn MenuRow(label: String, #[props(default)] danger: bool, onchoose: EventHandler<()>) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: if danger { "machine-menu-row danger" } else { "machine-menu-row" },
+            role: "menuitem",
+            onclick: move |_| onchoose.call(()),
+            "{label}"
+        }
+    }
+}
+
+/// The small picture of a screen on its machine's card: whether its Mac is connected, and
+/// a click for its picture, there on the card.
+#[cfg(target_os = "macos")]
+fn screen_tool(rail: Rail, screen: &Screen, name: &str) -> Element {
+    let _ = rail;
+    let (id, peeked) = (screen.id.clone(), screen.peeked);
+    let title = match (peeked, screen.state) {
+        (true, _) => format!("Put {name}'s screen away"),
+        (false, "live") => format!("Show {name}'s screen here"),
+        (false, _) => format!("Connect to {name}'s screen and show it here"),
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: if peeked { "machine-tool screen on" } else { "machine-tool screen" },
+            "data-screen": "{screen.id}",
+            "data-state": "{screen.state}",
+            title: "{title}",
+            "aria-label": "{title}",
+            "aria-pressed": if peeked { "true" } else { "false" },
+            onclick: move |_| {
+                if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
+                    macs.peek(&id, !peeked);
+                }
+            },
+            {icon(I::Machine)}
+            span { class: "screen-dot {screen.state}" }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_tool(_rail: Rail, _screen: &Screen, _name: &str) -> Element {
+    rsx! {}
+}
+
+/// A Mac's screen on its machine's card: its picture, which the app draws over this box
+/// as it does over a tile's (`macs.rs`), or what's in the way of one. A click opens it up
+/// where the session is, to work on it.
+#[cfg(target_os = "macos")]
+fn screen_shot(rail: Rail, screen: &Screen, stage: Stage, under_menu: bool) -> Element {
+    let live = screen.state == "live";
+    // While the Macs are where the session is, its picture is there.
+    let staged = stage == Stage::Macs;
+    let shape = match screen
+        .picture
+        .filter(|(width, height)| live && *width > 0 && *height > 0)
+    {
+        Some((width, height)) => format!("aspect-ratio: {width} / {height}"),
+        None => String::new(),
+    };
+    let (open_id, key_id, again_id) = (screen.id.clone(), screen.id.clone(), screen.id.clone());
+    let act = move |id: &str, ask: crate::macs::ScreenAsk| {
+        if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
+            macs.screen_ask(id, ask);
+        }
+    };
+    rsx! {
+        div { class: "machine-screen", "data-screen-of": "{screen.id}", "data-state": "{screen.state}",
+            div {
+                class: if live && staged { "machine-shot aside" } else if live { "machine-shot live" } else { "machine-shot" },
+                style: if !staged { "{shape}" },
+                role: if live { "button" },
+                tabindex: if live { "0" },
+                title: if live { "Open it up, to work on it" },
+                "aria-label": if live { "Open {screen.name}'s screen" },
+                // Only a live one has a picture to be put here, and not while its card's
+                // menu is open: nothing of the page can be drawn over a picture.
+                "data-mac": if live && !staged && !under_menu { "{screen.id}" },
+                onclick: move |_| {
+                    if live {
+                        rail.open_screen(&open_id);
+                    }
+                },
+                if live && staged {
+                    p { "Its screen is open beside this." }
+                } else if !live {
+                    p { "{screen.says}" }
+                    if screen.wants_key {
+                        button { r#type: "button", class: "btn sm", onclick: move |ev| { ev.stop_propagation(); act(&key_id, crate::macs::ScreenAsk::Key) }, "Enter its access key…" }
+                    } else if !screen.connected {
+                        button { r#type: "button", class: "btn sm", onclick: move |ev| { ev.stop_propagation(); act(&again_id, crate::macs::ScreenAsk::Connect) }, "Connect" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_shot(_rail: Rail, _screen: &Screen, _stage: Stage, _under_menu: bool) -> Element {
+    rsx! {}
+}
+
+/// A machine's menu rows about its screen: what can be done with the Mac that is one, or
+/// the way to say which Mac is; and on this Mac, the way to share its own.
+#[cfg(target_os = "macos")]
+fn screen_rows(
+    card: &Machine,
+    isolated: bool,
+    choose: impl FnMut(Chosen) + Clone + 'static,
+) -> Element {
+    use crate::macs::ScreenAsk;
+    let row = |label: &str, chosen: Chosen, danger: bool| {
+        let mut choose = choose.clone();
+        rsx! {
+            MenuRow { label: "{label}", danger, onchoose: move |_| choose(chosen.clone()) }
+        }
+    };
+    if card.group.this {
+        return row("Share this Mac's screen…", Chosen::Share, false);
+    }
+    if isolated {
+        return rsx! {};
+    }
+    match &card.screen {
+        Some(screen) => rsx! {
+            if screen.state == "live" {
+                {row("Open its screen", Chosen::Screen(ScreenAsk::Open), false)}
+            }
+            if screen.wants_key {
+                {row("Enter its screen's access key…", Chosen::Screen(ScreenAsk::Key), false)}
+            } else if screen.connected {
+                {row("Disconnect its screen", Chosen::Screen(ScreenAsk::Disconnect), false)}
+            } else {
+                {row("Connect its screen", Chosen::Screen(ScreenAsk::Connect), false)}
+            }
+            {row("Forget its screen…", Chosen::Screen(ScreenAsk::Forget), true)}
+        },
+        None => row("Add its screen…", Chosen::AddScreen, false),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_rows(
+    _card: &Machine,
+    _isolated: bool,
+    _choose: impl FnMut(Chosen) + Clone + 'static,
+) -> Element {
     rsx! {}
 }
 
 /// One session in the list: what it's called and what it's up to, and its close button.
-/// `group` is what to put above it, where a machine's sessions start.
+/// A `nested` one is under the session before it that started it.
 #[component]
-fn Row(session: Listed, group: Option<Group>, active: bool, closing: bool, now: u64) -> Element {
+fn Row(session: Listed, nested: bool, active: bool, closing: bool, now: u64) -> Element {
     let mut rail = use_context::<Rail>();
     let chef = session.chef();
     let kind = session.kind();
@@ -1484,10 +2603,7 @@ fn Row(session: Listed, group: Option<Group>, active: bool, closing: bool, now: 
     let labelled = chef && !gone;
     let (clicked, entered, asked) = (session.clone(), session.clone(), session.clone());
     rsx! {
-        if let Some(group) = group {
-            MachineHeader { group }
-        }
-        div { class: if chef { "session-row chef" } else { "session-row" },
+        div { class: if chef { "session-row chef" } else if nested { "session-row nested" } else { "session-row" },
             div {
                 class: "{class}",
                 role: "link",
@@ -1550,44 +2666,6 @@ fn Row(session: Listed, group: Option<Group>, active: bool, closing: bool, now: 
     }
 }
 
-/// A machine's name over its sessions: whether it's connected, which one this is, and what
-/// runs there.
-#[component]
-fn MachineHeader(group: Group) -> Element {
-    let summary = group.summary();
-    let state = if group.online { "online" } else { "offline" };
-    let title = format!(
-        "{}{}: {}{}",
-        group.name,
-        if group.this { " (this machine)" } else { "" },
-        if group.online {
-            "connected"
-        } else {
-            "not connected"
-        },
-        if summary.is_empty() {
-            String::new()
-        } else {
-            format!(" · {summary}")
-        },
-    );
-    rsx! {
-        div { class: "group machine {state}", "data-machine": "{group.name}", title: "{title}",
-            span { class: "machine-dot" }
-            span { class: "machine-name", "{group.name}" }
-            if group.this {
-                span { class: "here", "this machine" }
-            } else if !group.online {
-                span { class: "here", "offline" }
-            }
-            if group.waiting > 0 {
-                span { class: "machine-waiting", title: "{group.waiting} waiting for you", "{group.waiting}" }
-            }
-            span { class: "machine-what", "{summary}" }
-        }
-    }
-}
-
 /// What the session's side shows when there's no session.
 #[component]
 fn Placeholder() -> Element {
@@ -1601,7 +2679,7 @@ fn Placeholder() -> Element {
             span { class: "placeholder-mark", "🫔" }
             if none {
                 p { "No sessions are running." }
-                p { class: "keys-hint", "New session, under the list, starts one in a folder you pick, Start factory the tamale factory." }
+                p { class: "keys-hint", "On this machine's card, + starts a session in a folder you pick, and the board beside it the tamale factory." }
             } else {
                 p { "Pick a session." }
                 p { class: "keys-hint",
@@ -1625,13 +2703,26 @@ fn NewDialog() -> Element {
         return rsx! {};
     }
     let new = rail.new.read().clone();
-    // Read here so the folders offered follow the list.
+    // Read here so the folders offered follow the lists.
     let _ = rail.sessions.read();
-    let rows = new_rows(&new.typed, &rail.folders());
-    let at = new.at.min(rows.len() - 1);
+    let _ = rail.there.read();
+    let there = new.there.clone();
+    let rows = new_rows(&new.typed, &rail.folders(), there.is_some());
+    let at = new.at.min(rows.len().saturating_sub(1));
     let typed = new.typed.trim();
-    let unread = !typed.is_empty() && rows.len() == 1;
+    let unread = !typed.is_empty() && !typed.starts_with(['~', '/', 'h']);
     let busy = new.busy.is_some();
+    let heading = match &there {
+        Some((_, name)) => format!("Start a session on {name}"),
+        None => "Start a session".to_string(),
+    };
+    let placeholder = match &there {
+        Some((_, name)) => format!("A folder on {name} to work in (~/… or /…)"),
+        None => "A folder to work in (~/… or /…), or an address /web printed".to_string(),
+    };
+    // Only with a hub is there anywhere for it to be reached from.
+    let hub = host::has_hub();
+    let remote = new.remote;
     rsx! {
         div {
             class: "pickmask",
@@ -1643,7 +2734,7 @@ fn NewDialog() -> Element {
                     input {
                         class: "pickinput",
                         id: "new-find",
-                        placeholder: "A folder to work in (~/… or /…), or an address /web printed",
+                        placeholder: "{placeholder}",
                         spellcheck: "false",
                         autocomplete: "off",
                         autocapitalize: "off",
@@ -1677,10 +2768,33 @@ fn NewDialog() -> Element {
                 } else if let Some(note) = &new.note {
                     div { class: "model-note", id: "new-note", "{note}" }
                 } else if unread {
-                    div { class: "model-note", id: "new-note", "A folder starts with ~ or /, an address with http." }
+                    div { class: "model-note", id: "new-note",
+                        if there.is_some() { "A folder starts with ~ or /." } else { "A folder starts with ~ or /, an address with http." }
+                    }
+                } else if rows.is_empty() {
+                    div { class: "model-note", id: "new-note", "Type the folder to start in: nothing there is in one to offer." }
+                }
+                // Whether your other machines can open it: always so for one started on
+                // another machine, which is how it's reached from here.
+                if hub {
+                    label { class: if there.is_some() { "new-remote fixed" } else { "new-remote" }, id: "new-remote-row",
+                        title: if there.is_some() { "A session started on another machine is on your hub, which is how it's reached from here" } else { "Put it on your hub from the start, so your other machines and your phone can open it" },
+                        input {
+                            r#type: "checkbox",
+                            id: "new-remote",
+                            checked: remote,
+                            disabled: there.is_some() || busy,
+                            onchange: move |ev| rail.set_new_remote(ev.checked()),
+                        }
+                        {icon(I::Plug)}
+                        span { class: "new-remote-what", "Remote" }
+                        span { class: "new-remote-why",
+                            if there.is_some() { "on your hub, to be reached from here" } else if remote { "on your hub from the start: your other machines can open it" } else { "only this machine, until it's connected with /web hub" }
+                        }
+                    }
                 }
                 div { class: "model-list", id: "new-list", role: "listbox", "aria-label": "New session",
-                    div { class: "model-count", id: "new-count", "{new.busy.unwrap_or(\"Start a session\")}" }
+                    div { class: "model-count", id: "new-count", "{new.busy.unwrap_or(&heading)}" }
                     for (i, row) in rows.into_iter().enumerate() {
                         button {
                             key: "{i}",
@@ -1763,6 +2877,21 @@ fn EndDialog() -> Element {
             rsx! { "Any that reconnect show up again." },
             "Remove",
         ),
+        Some(Ask::Isolate(true)) => (
+            "Isolate this machine?".to_string(),
+            "",
+            rsx! {
+                "tamale here then leaves your other machines alone: this app and the sessions on this machine don't list them, open their sessions, start anything on them or look at their screens, and this machine's factory hands tickets only to devs here. Your other machines still see this one's sessions, and its screen if it's shared. "
+                "It's this machine's own promise, kept in a file here, not a wall: it still holds your hub key, which is what reaches the rest."
+            },
+            "Isolate",
+        ),
+        Some(Ask::Isolate(false)) => (
+            "Let this machine see your others again?".to_string(),
+            "",
+            rsx! { "It lists your other machines' sessions and screens again, and can open them and start things there." },
+            "Stop isolating",
+        ),
         _ => return rsx! {},
     };
     rsx! {
@@ -1785,6 +2914,7 @@ fn EndDialog() -> Element {
                         onclick: move |_| match asking.clone() {
                             Some(Ask::End(session)) => rail.end(session),
                             Some(Ask::Clear(sids)) => rail.forget(sids),
+                            Some(Ask::Isolate(on)) => rail.isolate(on),
                             _ => {}
                         },
                         "{go}"
@@ -2200,38 +3330,228 @@ mod tests {
     }
 
     #[test]
-    fn the_factory_button_starts_the_factory_or_goes_to_it() {
-        assert_eq!(factory_label(false, false), "Start factory");
-        assert_eq!(factory_label(true, false), "Open factory");
-        assert_eq!(factory_label(false, true), "Starting…");
-        assert_eq!(factory_label(true, true), "Starting…");
-    }
-
-    #[test]
     fn a_new_session_starts_in_a_folder_typed_or_chosen_or_one_already_in_use() {
         let folders = ["~/dev/tamale".to_string()];
         // Nothing typed: the system's dialog, then where sessions already run.
         assert_eq!(
-            new_rows("", &folders),
+            new_rows("", &folders, false),
             [NewRow::Choose, NewRow::Start("~/dev/tamale".into())]
         );
         // What starts like a path is a folder; what starts like an address is one.
         assert_eq!(
-            new_rows(" ~/dev/new ", &folders),
+            new_rows(" ~/dev/new ", &folders, false),
             [NewRow::Start("~/dev/new".into()), NewRow::Choose]
         );
         assert_eq!(
-            new_rows("/srv/app", &[]),
+            new_rows("/srv/app", &[], false),
             [NewRow::Start("/srv/app".into()), NewRow::Choose]
         );
         assert_eq!(
-            new_rows("http://127.0.0.1:53124/?t=abc", &folders),
+            new_rows("http://127.0.0.1:53124/?t=abc", &folders, false),
             [
                 NewRow::Address("http://127.0.0.1:53124/?t=abc".into()),
                 NewRow::Choose
             ]
         );
         // Anything else is neither: only the dialog is left.
-        assert_eq!(new_rows("dev/new", &folders), [NewRow::Choose]);
+        assert_eq!(new_rows("dev/new", &folders, false), [NewRow::Choose]);
+    }
+
+    #[test]
+    fn a_session_on_another_machine_starts_in_a_folder_typed_or_one_in_use_there() {
+        let folders = ["~/dev/api".to_string()];
+        // This machine's dialog can't look through that one's folders, and an address is
+        // this machine's to open: what's left is a folder typed, or one its sessions run in.
+        assert_eq!(
+            new_rows("", &folders, true),
+            [NewRow::Start("~/dev/api".into())]
+        );
+        assert_eq!(
+            new_rows("~/dev/new", &folders, true),
+            [NewRow::Start("~/dev/new".into())]
+        );
+        assert!(new_rows("http://127.0.0.1:53124/?t=abc", &folders, true).is_empty());
+        assert!(new_rows("", &[], true).is_empty());
+    }
+
+    #[test]
+    fn the_names_a_machine_goes_by_come_to_the_same() {
+        for name in [
+            "Tony's Mac mini",
+            "Tonys-Mac-mini.local",
+            "tonys-mac-mini.lan:5900",
+            " TONYS-MAC-MINI ",
+        ] {
+            assert_eq!(plain(name), "tonysmacmini", "{name}");
+        }
+        // An address in numbers is only itself, with or without a port.
+        assert_eq!(plain("192.168.1.20"), "192.168.1.20");
+        assert_eq!(plain("192.168.1.20:5900"), "192.168.1.20");
+        assert_ne!(plain("192.168.1.20"), plain("192.168.1.2"));
+        assert!(same_machine(
+            "Tony's Mac mini",
+            &plain("Tonys-Mac-mini.local")
+        ));
+        assert!(!same_machine("", ""));
+    }
+
+    fn worker(sid: &str, host: &str, parent: &str) -> HubSession {
+        HubSession {
+            worker: true,
+            parent: parent.into(),
+            title: format!("work for {parent}"),
+            ..elsewhere(sid, host, "~/api/.tamale/worktrees/w", true)
+        }
+    }
+
+    #[test]
+    fn a_devs_workers_are_under_the_dev() {
+        let dev = HubSession {
+            dev: true,
+            title: "T-3 limits".into(),
+            ..elsewhere("d1", "mini", "~/api", true)
+        };
+        let other = HubSession {
+            dev: true,
+            title: "T-4 docs".into(),
+            ..elsewhere("d2", "mini", "~/docs", true)
+        };
+        let there = [
+            elsewhere("s1", "mini", "~/notes", true),
+            worker("w2", "mini", "d1"),
+            other,
+            worker("w1", "mini", "d1"),
+            dev,
+            // Its starter isn't on the hub: it's listed among its machine's own.
+            worker("w9", "mini", "gone"),
+        ];
+        let rows = listed(&[], &there, "laptop");
+        let sids: Vec<&str> = rows.iter().map(Listed::sid).collect();
+        assert_eq!(sids, ["d1", "w1", "w2", "d2", "w9", "s1"]);
+        assert_eq!(under(&rows), [false, true, true, false, false, false]);
+        // This machine's too, which tamale lists: a worker says who started it there as well.
+        let mut dev = running(4, "/home/me/api", "T-3 limits", false);
+        dev.dev = true;
+        dev.sid = "aa".into();
+        let mut work = running(5, "/home/me/api/.tamale/worktrees/w", "the limits", false);
+        work.worker = true;
+        work.sid = "bb".into();
+        work.parent = "aa".into();
+        let plain = running(2, "/home/me/a", "", false);
+        let rows = listed(&[plain, work, dev], &[], "laptop");
+        let ids: Vec<Which> = rows.iter().map(Listed::which).collect();
+        assert_eq!(ids, [Which::Here(4), Which::Here(5), Which::Here(2)]);
+        assert_eq!(under(&rows), [false, true, false]);
+
+        // A worker that was being watched ends: its starter is where to go, if it's there
+        // to go to.
+        assert_eq!(
+            starter("aa", &rows).map(|row| row.which()),
+            Some(Which::Here(4))
+        );
+        assert_eq!(starter("gone", &rows), None);
+        assert_eq!(starter("", &rows), None);
+        let away = HubSession {
+            dev: true,
+            ..elsewhere("d1", "mini", "~/api", false)
+        };
+        let rows = listed(&[], &[away], "laptop");
+        assert_eq!(starter("d1", &rows), None);
+    }
+
+    fn screen(id: &str, name: &str, known: &[&str], machine: &str) -> Screen {
+        Screen {
+            id: id.into(),
+            name: name.into(),
+            known: known.iter().map(|name| name.to_string()).collect(),
+            machine: machine.into(),
+            state: "off",
+            ..Screen::default()
+        }
+    }
+
+    #[test]
+    fn each_machine_is_one_card_with_its_sessions_and_its_screen() {
+        let dev = HubSession {
+            dev: true,
+            title: "T-3 limits".into(),
+            ..elsewhere("d1", "Tonys-Mac-mini.local", "~/api", true)
+        };
+        let there = [
+            dev,
+            worker("w1", "Tonys-Mac-mini.local", "d1"),
+            elsewhere("s2", "studio", "~/site", false),
+        ];
+        let chef = running(1, "/home/me", "", true);
+        let rows = listed(&[chef], &there, "laptop");
+        let screens = [
+            // Known by what the Mac calls itself, which is what its sessions' host comes to.
+            screen("m1", "Mini", &["Mini", "Tony's Mac mini"], ""),
+            // One that runs no session: a card of its own.
+            screen("m2", "Old iMac", &["Old iMac", "10.0.0.9"], ""),
+        ];
+        let cards = machines(&rows, "laptop", &screens);
+        let said: Vec<(&str, &str, usize, Option<&str>)> = cards
+            .iter()
+            .map(|card| {
+                (
+                    card.key.as_str(),
+                    card.host.as_str(),
+                    card.rows.len(),
+                    card.screen.as_ref().map(|screen| screen.id.as_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                // This machine has a card with nothing running on it: it's where to start.
+                ("laptop", "laptop", 0, None),
+                ("tonysmacmini", "Tonys-Mac-mini.local", 2, Some("m1")),
+                ("studio", "studio", 1, None),
+                ("mac:m2", "", 0, Some("m2")),
+            ]
+        );
+        // A chef stands above them all, on no card.
+        assert!(
+            cards
+                .iter()
+                .all(|card| card.rows.iter().all(|(row, _)| !row.chef()))
+        );
+        assert!(cards[0].group.this && cards[0].group.online);
+        assert_eq!(
+            cards[1]
+                .rows
+                .iter()
+                .map(|(_, nested)| *nested)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert!(!cards[2].group.online && cards[2].offline() == ["s2"]);
+
+        // What it's called: the name it was given here, or its screen's where it runs no
+        // session, or what its sessions call it.
+        let mut names = HashMap::new();
+        assert_eq!(cards[1].name(&names), "Tonys-Mac-mini.local");
+        assert_eq!(cards[3].name(&names), "Old iMac");
+        names.insert("tonysmacmini".to_string(), "Build box".to_string());
+        assert_eq!(cards[1].name(&names), "Build box");
+
+        // Said to be a machine, a screen is that machine's whatever it's called, and no
+        // other's by its name.
+        let pinned = [
+            screen("m1", "Build box", &["Build box"], "studio"),
+            screen("m3", "studio", &["studio"], ""),
+        ];
+        let cards = machines(&rows, "laptop", &pinned);
+        let of = |key: &str| {
+            cards
+                .iter()
+                .find(|card| card.key == key)
+                .and_then(|card| card.screen.as_ref().map(|screen| screen.id.clone()))
+        };
+        assert_eq!(of("studio").as_deref(), Some("m1"));
+        assert_eq!(of("tonysmacmini"), None);
+        assert_eq!(of("mac:m3").as_deref(), Some("m3"));
     }
 }

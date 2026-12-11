@@ -224,14 +224,20 @@ pub async fn go_to(id: u32) -> Result<(), String> {
     open_session(session).await
 }
 
-/// Starts a session in the folder typed and puts it on screen.
-pub async fn start_session(typed: &str) -> Result<(), String> {
+/// Starts a session in the folder typed and puts it on screen. A `remote` one is on your
+/// hub from the start, for your other machines to open (`tamale web new --remote`).
+pub async fn start_session(typed: &str, remote: bool) -> Result<(), String> {
     let dir = folder(typed.trim())?;
     let ids = |listed: Result<Vec<Session>, String>| -> Vec<u32> {
         listed.unwrap_or_default().iter().map(|s| s.id).collect()
     };
     let before = ids(sessions().await);
-    let url = tamale(&["web", "new"], Some(dir.clone())).await?;
+    let args: &[&str] = if remote {
+        &["web", "new", "--remote"]
+    } else {
+        &["web", "new"]
+    };
+    let url = tamale(args, Some(dir.clone())).await?;
     let mut place = place_at(&url, &dir).ok_or_else(|| unread(&url))?;
     // Which of them it is: the one that wasn't there before.
     place.session = ids(sessions().await)

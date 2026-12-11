@@ -133,7 +133,55 @@ pub async fn hub_sessions() -> Result<Option<Vec<HubSession>>, String> {
         .get(format!("{}/api/sessions", hub.site))
         .bearer_auth(&hub.auth);
     let (status, body) = answered(request).await?;
-    hub::read(status, &body, &hub.keys).map(Some)
+    let listed = hub::read(status, &body, &hub.keys)?;
+    // An isolated machine keeps to what it runs itself (see `isolated`).
+    Ok(Some(if isolated() {
+        hub::only_on(listed, &host_name())
+    } else {
+        listed
+    }))
+}
+
+/// Whether there's a hub to reach other machines through: a key is set.
+pub fn has_hub() -> bool {
+    known().is_some()
+}
+
+/// Where it's written that this machine is isolated: beside the app's settings, where
+/// tamale's sessions read it too (`src/isolation.rs`).
+fn isolated_file() -> Option<PathBuf> {
+    super::data_file(hub::ISOLATED)
+}
+
+/// Whether this machine keeps to itself: the app and tamale's sessions here leave your
+/// other machines alone. They don't list them, open their sessions, start anything there
+/// or look at their screens. It's this machine's own choice, kept in a file here, and not
+/// a wall: the hub key it holds is still the one that reaches the rest.
+pub fn isolated() -> bool {
+    let said = std::env::var("TAMALE_ISOLATED").unwrap_or_default();
+    matches!(said.as_str(), "1" | "true" | "on")
+        || isolated_file().is_some_and(|file| file.exists())
+}
+
+/// Isolates this machine, or lets it see the others again.
+pub fn set_isolated(on: bool) -> Result<(), String> {
+    let file = isolated_file().ok_or("There's nowhere to keep that setting.")?;
+    if on {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't keep that: {e}"))?;
+        }
+        std::fs::write(
+            &file,
+            "This machine is isolated: tamale here leaves your other machines alone.\n",
+        )
+        .map_err(|e| format!("Couldn't keep that: {e}"))
+    } else {
+        match std::fs::remove_file(&file) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Couldn't change that: {e}")),
+        }
+    }
 }
 
 impl Hub {
@@ -189,6 +237,55 @@ pub fn open_hub_session(session: &HubSession) -> Result<bool, String> {
 /// its own encrypted channel, as its page's ⏻ button asks. It stays saved. Waits until it
 /// has gone.
 pub async fn end_hub_session(sid: &str) -> Result<(), String> {
+    said_over(sid, json!({ "t": "close" }), None, TIMEOUT)
+        .await
+        .map(drop)
+}
+
+/// How long a machine is given to start a session it was asked for: a factory, which has
+/// its devs to find, takes a while.
+const START_TIMEOUT: Duration = Duration::from_secs(45);
+/// The number the one question asked over a connection of its own goes by.
+const ASKED: u64 = 1;
+
+/// Asks the machine session `sid` runs on for a session of its own: a new one in folder
+/// `dir` there (`what` is `session`), or its factory (`factory`), as `tamale web new` and
+/// `tamale web factory` would start one there. Asked of a session that's connected, over
+/// its own encrypted channel, since that's what there is of the machine to ask; what it
+/// starts is on the hub from the start. The answer is the new session's id on the hub.
+pub async fn start_through(sid: &str, what: &str, dir: &str) -> Result<String, String> {
+    let ask = json!({ "t": "start", "seq": ASKED, "what": what, "dir": dir });
+    let answer = match said_over(sid, ask, Some("start"), START_TIMEOUT).await {
+        Ok(answer) => answer.unwrap_or(Value::Null),
+        // A tamale from before it could be asked says nothing, as to anything it doesn't know.
+        Err(why) if why == UNANSWERED => {
+            return Err(
+                "The tamale there didn't answer. If it's older than this app, update it: \
+                 starting a session from another machine is new."
+                    .into(),
+            );
+        }
+        Err(why) => return Err(why),
+    };
+    if let Some(why) = answer["error"].as_str() {
+        return Err(why.to_string());
+    }
+    match answer["body"]["sid"].as_str() {
+        Some(sid) if !sid.is_empty() => Ok(sid.to_string()),
+        _ => Err("It started, but didn't say which session it is. Check the list.".into()),
+    }
+}
+
+const UNANSWERED: &str = "It didn't answer in time.";
+
+/// Says `say` to session `sid` over a connection of its own through the hub, and waits:
+/// for its answer of kind `awaited`, or with nothing awaited, for the connection to end.
+async fn said_over(
+    sid: &str,
+    say: Value,
+    awaited: Option<&'static str>,
+    within: Duration,
+) -> Result<Option<Value>, String> {
     let hub = known().ok_or("The hub isn't set up here: set TAMALE_HUB_KEY.")?;
     let mut request = hub::socket_url(&hub.socket, sid)
         .into_client_request()
@@ -199,20 +296,26 @@ pub async fn end_hub_session(sid: &str) -> Result<(), String> {
         .map_err(|_| "The key can't be sent.".to_string())?;
     request.headers_mut().insert("Authorization", auth);
     let (keys, sid) = (hub.keys.clone(), sid.to_string());
-    let ending =
-        tokio::spawn(
-            async move { tokio::time::timeout(TIMEOUT, end_over(request, keys, sid)).await },
-        );
-    match ending.await {
-        Ok(Ok(ended)) => ended,
-        Ok(Err(_)) => Err("It didn't answer in time.".into()),
+    let saying = tokio::spawn(async move {
+        tokio::time::timeout(within, say_over(request, keys, sid, say, awaited)).await
+    });
+    match saying.await {
+        Ok(Ok(said)) => said,
+        Ok(Err(_)) => Err(UNANSWERED.into()),
         Err(e) => Err(format!("Couldn't reach it: {e}")),
     }
 }
 
-/// Opens the session's socket, does the handshake, asks it to close, and waits for the
-/// connection to end: once it has had the message, that's the session ending.
-async fn end_over(request: Request<()>, keys: Keys, sid: String) -> Result<(), String> {
+/// Opens the session's socket, does the handshake and says `say`. With nothing `awaited`
+/// it then waits for the connection to end (asked to close, that's the session ending);
+/// otherwise for the session's answer of that kind to the question's `seq`.
+async fn say_over(
+    request: Request<()>,
+    keys: Keys,
+    sid: String,
+    say: Value,
+    awaited: Option<&'static str>,
+) -> Result<Option<Value>, String> {
     const BROKEN: &str = "The encrypted connection broke.";
     const DROPPED: &str = "The connection to it dropped.";
     let mut socket = match tokio_tungstenite::connect_async(request).await {
@@ -257,7 +360,7 @@ async fn end_over(request: Request<()>, keys: Keys, sid: String) -> Result<(), S
             "hs2" if handshake.is_some() => {
                 let hs = handshake.take().ok_or(BROKEN)?;
                 let mut opened = hs.finish(field("m")).map_err(|_| BROKEN)?;
-                for sealed in opened.seal(r#"{"t":"close"}"#).map_err(|_| BROKEN)? {
+                for sealed in opened.seal(&say.to_string()).map_err(|_| BROKEN)? {
                     let frame = json!({ "t": "box", "m": sealed }).to_string();
                     socket
                         .send(Message::text(frame))
@@ -266,18 +369,28 @@ async fn end_over(request: Request<()>, keys: Keys, sid: String) -> Result<(), S
                 }
                 channel = Some(opened);
             }
-            // What it says meanwhile isn't for anyone, but is read in order: the channel's
-            // counters depend on it.
+            // What it says meanwhile (the whole session, as to any tab) isn't for anyone,
+            // but is read in order: the channel's counters depend on it.
             "box" => {
                 let channel = channel.as_mut().ok_or(BROKEN)?;
-                channel.open(field("m"), MAX_MESSAGE).map_err(|_| BROKEN)?;
+                let said = channel.open(field("m"), MAX_MESSAGE).map_err(|_| BROKEN)?;
+                let answer = said
+                    .zip(awaited)
+                    .and_then(|(said, kind)| {
+                        Some((serde_json::from_str::<Value>(&said).ok()?, kind))
+                    })
+                    .filter(|(said, kind)| said["t"] == *kind && said["seq"] == say["seq"]);
+                if let Some((answer, _)) = answer {
+                    let _ = socket.close(None).await;
+                    return Ok(Some(answer));
+                }
             }
             // Plaintext, or a step out of order: nothing a session of ours sends.
             _ => return Err(BROKEN.into()),
         }
     }
-    if channel.is_some() {
-        Ok(())
+    if channel.is_some() && awaited.is_none() {
+        Ok(None)
     } else {
         Err(DROPPED.into())
     }
@@ -314,6 +427,18 @@ pub async fn forget_hub_sessions(sids: &[String]) -> Result<(), String> {
 pub fn host_name() -> String {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
+        // What its sessions go by when they're told to go by something else (see
+        // `hostname` in tamale's `src/web/relay.rs`).
+        let said = std::env::var("TAMALE_HOST_NAME").unwrap_or_default();
+        let named: String = said
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        if !named.is_empty() {
+            return named;
+        }
         #[cfg(unix)]
         {
             let mut buf = [0u8; 256];
@@ -452,8 +577,69 @@ mod tests {
             asked
         });
         let request = url.into_client_request().unwrap();
-        assert_eq!(end_over(request, keys, "ab".into()).await, Ok(()));
+        let said = say_over(request, keys, "ab".into(), json!({ "t": "close" }), None).await;
+        assert_eq!(said, Ok(None));
         assert_eq!(session.await.unwrap(), r#"{"t":"close"}"#);
+    }
+
+    /// The same stand-in, asked for a session of its machine's own: it answers what any
+    /// tab is told first, then the question, by its number.
+    #[tokio::test]
+    async fn a_machine_is_asked_for_a_session_over_one_of_its_sessions_sealed_channel() {
+        use base64::Engine;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let keys = Keys::from_psk([7; 32]);
+        let theirs = keys.clone();
+        let session = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let nonce = [3u8; 16];
+            let n = base64::engine::general_purpose::STANDARD.encode(nonce);
+            ws.send(Message::text(json!({ "t": "hs0", "n": n }).to_string()))
+                .await
+                .unwrap();
+            let Some(Ok(Message::Text(hs1))) = ws.next().await else {
+                panic!()
+            };
+            let hs1: Value = serde_json::from_str(&hs1).unwrap();
+            let (mut channel, hs2) = theirs
+                .respond("ab", &nonce, hs1["m"].as_str().unwrap())
+                .unwrap();
+            ws.send(Message::text(json!({ "t": "hs2", "m": hs2 }).to_string()))
+                .await
+                .unwrap();
+            let Some(Ok(Message::Text(frame))) = ws.next().await else {
+                panic!()
+            };
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            let asked = channel
+                .open(frame["m"].as_str().unwrap(), 1 << 20)
+                .unwrap()
+                .unwrap();
+            let asked: Value = serde_json::from_str(&asked).unwrap();
+            // Its state, as to any tab; an answer to someone else's question; then this one's.
+            let says = [
+                json!({ "t": "status", "seq": asked["seq"] }),
+                json!({ "t": "start", "seq": 99, "body": { "sid": "other" } }),
+                json!({ "t": "start", "seq": asked["seq"], "body": { "id": 7, "sid": "cd" } }),
+            ];
+            for say in says {
+                for m in channel.seal(&say.to_string()).unwrap() {
+                    ws.send(Message::text(json!({ "t": "box", "m": m }).to_string()))
+                        .await
+                        .unwrap();
+                }
+            }
+            // It stays connected: the asker has what it came for, and hangs up.
+            while let Some(Ok(_)) = ws.next().await {}
+            asked
+        });
+        let request = url.into_client_request().unwrap();
+        let ask = json!({ "t": "start", "seq": ASKED, "what": "session", "dir": "~/api" });
+        let said = say_over(request, keys, "ab".into(), ask.clone(), Some("start")).await;
+        assert_eq!(said.unwrap().unwrap()["body"]["sid"], "cd");
+        assert_eq!(session.await.unwrap(), ask);
     }
 
     #[tokio::test]
@@ -472,7 +658,8 @@ mod tests {
             .unwrap();
         });
         let request = url.into_client_request().unwrap();
-        let ended = end_over(request, Keys::from_psk([7; 32]), "ab".into()).await;
+        let keys = Keys::from_psk([7; 32]);
+        let ended = say_over(request, keys, "ab".into(), json!({ "t": "close" }), None).await;
         assert_eq!(ended, Err("This key doesn't fit that session.".into()));
     }
 }

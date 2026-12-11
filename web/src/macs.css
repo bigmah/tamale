@@ -2,8 +2,6 @@
    pictures themselves the app draws over the page, each in its `.mac-screen` box, so a box
    with a picture has nothing of its own to show and nothing of the page goes over one. */
 
-.rail-keys.on { color: var(--fg-bright); background: var(--bg-3); }
-
 .macs {
   flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg);
   container-type: inline-size;

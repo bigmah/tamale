@@ -420,8 +420,8 @@
   // the page that has them is shown: as they come and go, move, and change size. A picture
   // can't be cut to fit and nothing of the page is drawn over one, so a box that is partly
   // out of the room the boxes have (`data-mac-within`), or under something (a dialog), is
-  // said to be nowhere. The room's own size is told too: the app lays the boxes out to fit
-  // it.
+  // said to be nowhere. The size of the room the tiles have (`data-mac-room`) is told too:
+  // the app lays them out to fit it.
   let macs = null;
   window.tamale.macs = (on) => {
     if (macs) {
@@ -451,7 +451,9 @@
         if (top !== e && !e.contains(top)) continue;
         boxes[e.dataset.mac] = [r.left, r.top, r.width, r.height];
       }
-      const within = document.querySelector("[data-mac-within]");
+      // The room the tiles are laid out to fit is the one marked as it: a picture on a
+      // machine's card in the pane has only the bounds it's kept within.
+      const within = document.querySelector("[data-mac-room]");
       const room = within ? [within.clientWidth, within.clientHeight] : null;
       const now = JSON.stringify([boxes, room]);
       if (now === said) return;
@@ -466,7 +468,7 @@
     const sizes = new ResizeObserver(soon);
     const watched = new Set();
     const look = () => {
-      for (const e of document.querySelectorAll("[data-mac], [data-mac-within]")) {
+      for (const e of document.querySelectorAll("[data-mac], [data-mac-within], [data-mac-room]")) {
         if (!watched.has(e)) {
           watched.add(e);
           sizes.observe(e);

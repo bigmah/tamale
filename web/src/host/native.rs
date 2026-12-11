@@ -190,7 +190,8 @@ pub fn show(place: Place) {
 }
 
 pub use super::hub::{
-    HubSession, end_hub_session, forget_hub_sessions, host_name, hub_sessions, open_hub_session,
+    HubSession, end_hub_session, forget_hub_sessions, has_hub, host_name, hub_sessions, isolated,
+    open_hub_session, set_isolated, start_through,
 };
 pub use super::local::{
     choose_folder, end_session, go_to, latest, open_address, open_session, place_at, sessions,

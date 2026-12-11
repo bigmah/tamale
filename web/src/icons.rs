@@ -51,10 +51,30 @@ pub enum I {
     Copy,
     Exit,
     Commands,
+    Lock,
+    Unlock,
+    More,
+    Screens,
 }
 
 fn paths(i: I) -> &'static [&'static str] {
     match i {
+        I::Lock => &[
+            "M4 7.25h8c.41 0 .75.34.75.75v4.75c0 .41-.34.75-.75.75H4a.75.75 0 0 1-.75-.75V8c0-.41.34-.75.75-.75Z",
+            "M5.5 7.25V5a2.5 2.5 0 0 1 5 0v2.25",
+        ],
+        // The same with its shackle swung open.
+        I::Unlock => &[
+            "M4 7.25h8c.41 0 .75.34.75.75v4.75c0 .41-.34.75-.75.75H4a.75.75 0 0 1-.75-.75V8c0-.41.34-.75.75-.75Z",
+            "M5.5 7.25V5a2.5 2.5 0 0 1 4.85-.85",
+        ],
+        // Three dots, each a line too short to be anything else.
+        I::More => &["M3.5 8h.01M8 8h.01M12.5 8h.01"],
+        // Two screens side by side.
+        I::Screens => &[
+            "M2 3.5h5c.28 0 .5.22.5.5v4c0 .28-.22.5-.5.5H2a.5.5 0 0 1-.5-.5V4c0-.28.22-.5.5-.5Z",
+            "M9 7.5h5c.28 0 .5.22.5.5v4c0 .28-.22.5-.5.5H9a.5.5 0 0 1-.5-.5V8c0-.28.22-.5.5-.5Z",
+        ],
         I::Check => &["m3.5 8.5 3 3 6-7"],
         I::Cross => &["m4.5 4.5 7 7M11.5 4.5l-7 7"],
         I::Chev => &["m6 3.5 4.5 4.5L6 12.5"],

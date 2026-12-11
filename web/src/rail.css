@@ -1,7 +1,9 @@
 /* Around the session in the desktop app (rail.rs): the list of sessions beside the one
-   showing, as a tamale-hub's page has it. These are that page's rules (hub/static/hub.css,
-   "the session rail" and what's beside it), under .shell so that none of them reaches the
-   session's own page, whose rules share this document. Keep the two in step. */
+   showing, as a tamale-hub's page has it. A session's row is that page's (hub/static/hub.css,
+   "the session rail" and what's beside it): keep those rules in step. A machine is the
+   app's own here: a card, with what can be started there and its screen. All of it is
+   under .shell so that none reaches the session's own page, whose rules share this
+   document. */
 
 .shell { display: flex; height: 100vh; height: 100dvh; }
 /* The session's page keeps to its side, its dialogs and full-screen artifacts with it, as
@@ -17,7 +19,7 @@
 
 /* ---------- the session rail ---------- */
 .rail {
-  width: var(--rail, 248px); flex: none; display: flex; flex-direction: column; min-height: 0;
+  width: var(--rail, 320px); flex: none; display: flex; flex-direction: column; min-height: 0;
   background: var(--bg-1);
   font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-user-select: none; user-select: none; cursor: default;
@@ -41,37 +43,107 @@
 .rail-show svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .rail-show:hover, .rail-show:focus-visible { color: var(--fg-bright); background: var(--bg-2); outline: none; }
 .rail-off .rail-show { display: flex; }
-.rail .brand { display: inline-flex; align-items: center; gap: 8px; color: inherit; padding: 9px 14px 7px; flex: none; font-weight: 400; font-size: 15px; letter-spacing: normal; }
+.rail .brand { display: flex; align-items: center; gap: 8px; color: inherit; padding: 9px 10px 7px 14px; flex: none; font-weight: 400; font-size: 15px; letter-spacing: normal; }
+.rail .brand .grow { flex: 1; }
+/* Said at the head of the pane while this machine keeps to itself. */
+.rail .brand-isolated { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px 0 5px; border-radius: 999px;
+  background: rgba(226, 179, 76, 0.14); color: var(--modified); font-size: 11px; font-weight: 600; line-height: 18px; }
+.rail .brand-isolated svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .rail .mark { font-size: 18px; line-height: 1; }
 .rail .name { font-weight: 600; font-size: 14px; color: var(--fg-bright); letter-spacing: -0.01em; }
 /* Asks for the list again now, rather than when it's next due. */
-.rail .rail-refresh { margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
+.rail .rail-refresh { flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; padding: 0; border: none; border-radius: 6px; background: none; color: var(--fg-faint); cursor: pointer; }
 .rail .rail-refresh svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .rail .rail-refresh:hover, .rail .rail-refresh:focus-visible { color: var(--fg-bright); background: var(--bg-2); outline: none; }
-.rail-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 6px; }
+.rail .rail-refresh.on { color: var(--accent); background: var(--accent-soft); }
+.rail-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 10px; }
 /* What a run of sessions is listed under: each machine, by name (a chef stands above them). */
 .rail .group { margin: 12px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
   color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Only the app knows which machine it's on, so only its list says. */
 .rail .group .here { font-weight: 500; letter-spacing: 0; text-transform: none; }
-/* A machine, over its sessions: a band that says whether it's connected, which one this is,
-   and what runs there (its factory, devs, sessions). Each machine is the work of one place. */
-.rail .group.machine { display: flex; align-items: center; gap: 6px; margin: 14px 0 4px; padding: 5px 8px;
-  border-radius: 7px; background: var(--bg-2); border: 1px solid var(--border);
-  font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--fg-dim); }
-.rail .group.machine.offline { background: none; border-style: dashed; }
+/* A machine: one card for everything of one place. Its head says what it's called,
+   whether it's connected and what runs there, and has what can be done there: its screen,
+   a session, its factory. Under it, its sessions. */
+.rail .machine-card { position: relative; margin: 10px 0 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.rail .machine-card.offline { border-style: dashed; background: none; }
+.rail .machine-card.menu-open { z-index: 42; }
+.rail .group.machine { position: relative; display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px 6px 6px 4px;
+  border: 0; border-radius: 9px 9px 0 0; background: var(--bg-2);
+  font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--fg-dim); overflow: visible; white-space: normal; }
+.rail .machine-card.folded .group.machine { border-radius: 9px; }
+.rail .machine-card.offline .group.machine { background: none; }
+.rail .machine-card.this .group.machine { background: linear-gradient(90deg, rgba(92, 156, 245, 0.13), var(--bg-2) 70%); }
+.rail .machine-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 22px; padding: 0;
+  border: 0; border-radius: 5px; background: none; color: var(--fg-faint); cursor: pointer; }
+.rail .machine-fold svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  transform: rotate(90deg); transition: transform 110ms; }
+.rail .machine-card.folded .machine-fold svg { transform: none; }
+.rail .machine-fold:hover, .rail .machine-fold:focus-visible { color: var(--fg-bright); background: var(--bg-3); outline: none; }
 .rail .machine-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--added); box-shadow: 0 0 0 3px rgba(79, 191, 122, 0.16); }
 .rail .group.machine.offline .machine-dot { background: none; box-shadow: none; border: 1.5px solid var(--fg-faint); }
-.rail .machine-name { min-width: 0; font-size: 11.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+.rail .machine-id { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; padding-left: 2px; }
+.rail .machine-name { min-width: 0; font-size: 13px; font-weight: 650; line-height: 1.3; letter-spacing: -0.005em;
   color: var(--fg-bright); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rail .group.machine.offline .machine-name { color: var(--fg-faint); }
-.rail .group.machine .here { flex: none; padding: 0 5px; border-radius: 4px; background: var(--bg-3); color: var(--fg-dim);
-  font-size: 10.5px; font-weight: 500; line-height: 16px; }
+.rail .group.machine.offline .machine-name { color: var(--fg-dim); }
+.rail .machine-naming { width: 100%; min-width: 0; height: 22px; margin: -2px 0 -1px -5px; padding: 0 4px; border: 1px solid var(--accent-line); border-radius: 5px;
+  background: var(--bg); color: var(--fg-bright); font: inherit; font-size: 13px; font-weight: 600; outline: none;
+  -webkit-user-select: text; user-select: text; cursor: text; }
+.rail .machine-what { min-width: 0; font-size: 11px; line-height: 1.35; color: var(--fg-faint);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .group.machine .here { display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 4px; background: var(--bg-3); color: var(--fg-dim);
+  font-size: 10px; font-weight: 600; line-height: 14px; letter-spacing: 0.02em; }
+.rail .machine-card.this .here { background: var(--accent-soft); color: var(--accent); }
 .rail .machine-waiting { flex: none; min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--modified);
   color: var(--bg); font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center; }
-.rail .machine-what { margin-left: auto; padding-left: 6px; min-width: 0; font-size: 11px; color: var(--fg-faint);
+/* What can be done there, at the end of the head. */
+.rail .machine-tools { flex: none; display: flex; align-items: center; gap: 1px; }
+.rail .machine-tool { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--fg-dim); cursor: pointer; }
+.rail .machine-tool svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.rail .machine-tool.more svg { stroke-width: 2.4; }
+.rail .machine-tool:hover:not(:disabled), .rail .machine-tool:focus-visible { color: var(--fg-bright); background: var(--bg-4); outline: none; }
+.rail .machine-tool:disabled { opacity: 0.32; cursor: default; }
+.rail .machine-tool[aria-busy="true"] { animation: rail-pulse 1.2s ease-in-out infinite; }
+.rail .machine-tool.on { color: var(--accent); }
+.rail .machine-tool.factory.on { color: #3cc4ae; }
+.rail .machine-tool.screen.on { background: var(--accent-soft); }
+.rail .machine-tool.lock.on { color: var(--modified); background: rgba(226, 179, 76, 0.14); }
+/* On the small screen: whether its Mac is connected. */
+.rail .screen-dot { position: absolute; right: 3px; bottom: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--fg-faint);
+  box-shadow: 0 0 0 1.5px var(--bg-2); }
+.rail .screen-dot.live { background: var(--added); }
+.rail .screen-dot.busy { background: var(--modified); }
+.rail .screen-dot.off { background: var(--bg-2); border: 1.5px solid var(--fg-faint); box-shadow: none; }
+/* A machine's menu, and what's under it while it's open: a press anywhere else puts it away. */
+.rail .menu-shade { position: fixed; inset: 0; z-index: 40; }
+.rail .machine-menu { position: absolute; z-index: 43; top: calc(100% - 2px); right: 6px; min-width: 190px; max-width: calc(100% - 12px); padding: 4px;
+  display: flex; flex-direction: column; gap: 1px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); }
+.rail .machine-menu-row { padding: 6px 9px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-size: 13px; font-weight: 400; text-align: left; cursor: pointer;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail .machine-menu-row:hover, .rail .machine-menu-row:focus-visible { background: var(--bg-4); color: var(--fg-bright); outline: none; }
+.rail .machine-menu-row.danger:hover, .rail .machine-menu-row.danger:focus-visible { color: var(--deleted); background: rgba(224, 108, 117, 0.12); }
+/* Its screen, on the card: the app draws the picture over this box, so the box has nothing
+   of its own while there's one, and nothing of the page goes over it. */
+.rail .machine-screen { padding: 6px 6px 2px; }
+.rail .machine-shot { aspect-ratio: 16 / 10; width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  padding: 10px; border-radius: 2px; box-shadow: 0 0 0 1px var(--border); background: #0c0d10; color: var(--fg-faint);
+  font-size: 12px; line-height: 1.45; text-align: center; overflow: hidden; outline: none; }
+.rail .machine-shot.live { cursor: pointer; padding: 0; }
+/* While its picture is where the session is, the card only says so. */
+.rail .machine-shot.aside { aspect-ratio: auto; padding: 6px 10px; cursor: pointer; background: none; box-shadow: none; font-size: 11.5px; }
+.rail .machine-shot.live:hover, .rail .machine-shot.live:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+.rail .machine-shot p { max-width: 30ch; margin: 0; overflow-wrap: anywhere; }
+.rail .machine-rows { padding: 4px; }
+.rail .machine-none { margin: 4px 6px 6px; font-size: 12px; line-height: 1.45; color: var(--fg-faint); }
+.rail .machine-none b { color: var(--fg-dim); font-weight: 700; }
+/* One another session started, under it: a dev's worker. */
+.rail .session-row.nested { position: relative; margin-left: 20px; }
+.rail .session-row.nested::before { content: ""; position: absolute; left: -9px; top: -3px; bottom: 50%; width: 8px;
+  border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); border-bottom-left-radius: 5px; pointer-events: none; }
+.rail .session-row.nested .title { font-size: 13px; }
 
 .rail .session {
   display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; column-gap: 6px; align-items: center;
@@ -143,14 +215,18 @@
 @media (prefers-reduced-motion: reduce) { .rail .dot.busy { animation: none; } }
 .rail .empty { margin: 8px; font-size: 13px; color: var(--fg-faint); }
 .rail .empty.problem { color: #f0b8bd; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
-.rail-keys {
-  flex: none; margin: 0; padding: 8px 14px; border: 0; border-top: 1px solid var(--border-soft); border-radius: 0;
-  background: none; color: var(--fg-dim); font-size: 13px; font-weight: 500; text-align: left;
-}
 /* Takes the offline sessions off the hub's list. */
 .rail-clear {
   flex: none; align-self: flex-start; margin: 0 8px 6px; padding: 4px 8px; border: 0; border-radius: 6px;
   background: none; color: var(--fg-faint); font-size: 12px; font-weight: 500;
 }
 .rail-clear:hover, .rail-clear:focus-visible { color: var(--deleted); background: rgba(224, 108, 117, 0.12); }
-.rail-keys:hover { color: var(--fg-bright); background: var(--bg-2); }
+/* In the box a session is started from: whether it's on your hub from the start. */
+.shell .new-remote { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--border-soft);
+  font: 13px/1.4 var(--sans); color: var(--fg-dim); cursor: pointer; }
+.shell .new-remote.fixed { cursor: default; }
+.shell .new-remote input { accent-color: var(--accent); margin: 0; }
+.shell .new-remote svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.shell .new-remote-what { color: var(--fg); font-weight: 600; }
+.shell .new-remote-why { min-width: 0; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell .new-remote:has(input:checked) svg, .shell .new-remote:has(input:checked) .new-remote-what { color: var(--accent); }
