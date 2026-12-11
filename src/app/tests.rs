@@ -3570,10 +3570,17 @@ fn ctrl_h_is_backspace_in_the_prompt_too() {
 
 /// A provider whose `/v1/models` lists `models`, on localhost.
 async fn models_server(models: serde_json::Value) -> String {
+    changing_models_server(std::sync::Arc::new(std::sync::Mutex::new(models))).await
+}
+
+/// A provider whose `/v1/models` lists whatever `models` holds when it's asked.
+async fn changing_models_server(
+    models: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+) -> String {
     let router = axum::Router::new().route(
         "/v1/models",
         axum::routing::get(move || {
-            let models = models.clone();
+            let models = models.lock().unwrap().clone();
             async move {
                 let list = serde_json::json!({ "object": "list", "data": models });
                 (
@@ -3639,6 +3646,117 @@ async fn the_web_model_picker_gets_the_list_the_terminal_shows() {
         (&again["models"], &again["seq"]),
         (&reply["models"], &8.into())
     );
+}
+
+/// Takes the model list a fetch sent the app, as its event loop would.
+async fn keep_models(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+    loop {
+        match rx.recv().await {
+            Some(AppEvent::Models(result)) => break app.on_app_event(AppEvent::Models(result)),
+            Some(_) => continue,
+            None => panic!("no list came"),
+        }
+    }
+}
+
+/// Makes the kept model list old enough to be asked for again.
+fn age_models(app: &mut App) {
+    app.models_at = std::time::Instant::now().checked_sub(super::MODELS_KEPT);
+    assert!(app.models_at.is_some() && app.models_are_old());
+}
+
+#[tokio::test]
+async fn a_model_picker_asks_again_for_a_list_thats_old() {
+    let model = |id: &str| serde_json::json!({ "id": id, "object": "model", "created": 0, "owned_by": "x", "name": id });
+    let served = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!([
+        model("b-one"),
+        model("c-two"),
+        model("d-three"),
+    ])));
+    let base_url = changing_models_server(served.clone()).await;
+    let (mut app, mut rx) = App::new_with_channel(
+        compat_backend(&base_url),
+        test_settings("b-one"),
+        Workspace::current().unwrap(),
+    );
+    let ids = |reply: &serde_json::Value| -> Vec<String> {
+        let models = reply["models"].as_array().unwrap();
+        models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let reply = app.web_models(1).await;
+    assert_eq!(ids(&reply), ["b-one", "c-two", "d-three"]);
+    keep_models(&mut app, &mut rx).await;
+
+    // The provider lists one more. A list that was just fetched is the one shown…
+    *served.lock().unwrap() = serde_json::json!([
+        model("a-new"),
+        model("b-one"),
+        model("c-two"),
+        model("d-three"),
+    ]);
+    assert_eq!(ids(&app.web_models(2).await).len(), 3);
+    // …and one that's old is asked for again: in the page,
+    age_models(&mut app);
+    let reply = app.web_models(3).await;
+    assert_eq!(ids(&reply), ["a-new", "b-one", "c-two", "d-three"]);
+    assert_eq!(reply["error"], serde_json::Value::Null);
+    keep_models(&mut app, &mut rx).await;
+    assert_eq!(app.models.as_ref().map(Vec::len), Some(4));
+    assert!(!app.models_are_old());
+
+    // and in the terminal, where the list from before is up meanwhile, and the row that's
+    // picked stays on its model when the new list moves it.
+    *served.lock().unwrap() = serde_json::json!([model("b-one"), model("c-two")]);
+    age_models(&mut app);
+    app.open_picker();
+    assert_eq!(app.filtered_models().len(), 4);
+    assert_eq!(app.picker.as_ref().unwrap().selected, 1);
+    app.on_event(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)));
+    assert_eq!(app.filtered_models()[2].id, "c-two");
+    assert_eq!(app.picker.as_ref().unwrap().selected, 2);
+    keep_models(&mut app, &mut rx).await;
+    let listed: Vec<&str> = app
+        .filtered_models()
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(listed, ["b-one", "c-two"]);
+    assert_eq!(app.picker.as_ref().unwrap().selected, 1);
+
+    // Opened again straight away, it asks for nothing.
+    app.picker = None;
+    app.open_picker();
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_list_that_cant_be_asked_for_again_stays_as_it_was() {
+    // Nothing listens on the discard port.
+    let (mut app, mut rx) = App::new_with_channel(
+        compat_backend("http://127.0.0.1:9/v1/"),
+        test_settings("kept-model"),
+        Workspace::current().unwrap(),
+    );
+    app.models = Some(vec![ModelInfo {
+        id: "kept-model".into(),
+        name: "Kept".into(),
+    }]);
+    age_models(&mut app);
+    let said = app.entries.len();
+    let reply = app.web_models(1).await;
+    assert_eq!(
+        reply["models"],
+        serde_json::json!([{ "id": "kept-model", "name": "Kept" }])
+    );
+    assert_eq!(reply["error"], serde_json::Value::Null);
+    keep_models(&mut app, &mut rx).await;
+    assert_eq!(app.models.as_ref().map(Vec::len), Some(1));
+    // Nothing is said of it, and the provider is left alone for a while.
+    assert_eq!(app.entries.len(), said);
+    assert!(!app.models_are_old());
 }
 
 #[tokio::test]

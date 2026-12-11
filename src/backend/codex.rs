@@ -208,20 +208,15 @@ backend.codex_path if it isn't on PATH",
         }
     }
 
-    /// Models from Codex's catalog as (id, display name).
+    /// Models from Codex's catalog as (id, display name). They're the ones Codex's service
+    /// offers the installed `codex`: a model that needs a newer one isn't among them.
     pub async fn list_models(&self) -> Result<Vec<(String, String)>> {
         let catalog = self.catalog().await?;
-        Ok(catalog["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| m["visibility"] == "list")
-            .filter_map(|m| {
-                let id = m["slug"].as_str()?.to_string();
-                let name = m["display_name"].as_str().unwrap_or(&id).to_string();
-                Some((id, name))
-            })
-            .collect())
+        let models = listed(&catalog);
+        // What a turn is run with is the catalog these were read from, so a model that's
+        // only now listed is one Codex is told about when it's picked.
+        self.keep_catalog(catalog);
+        Ok(models)
     }
 
     /// Codex's model catalog (`codex debug models`).
@@ -244,26 +239,56 @@ backend.codex_path if it isn't on PATH",
 
     /// A copy of the catalog without Codex's own subagents (its models turn them on),
     /// so the model uses tamale's `agent` tool, whose steps tamale sees and shows.
-    /// Written once per login per process; `None` if the catalog can't be read.
+    /// Read once per login per process, and again whenever the models are listed;
+    /// `None` if the catalog can't be read.
     async fn catalog_without_subagents(&self) -> Option<PathBuf> {
-        static FILES: OnceLock<std::sync::Mutex<HashMap<Option<PathBuf>, PathBuf>>> =
-            OnceLock::new();
-        let files = FILES.get_or_init(Default::default);
-        if let Some(file) = files.lock().unwrap().get(&self.home) {
+        if let Some(file) = catalog_files().lock().unwrap().get(&self.home) {
             return Some(file.clone());
         }
-        let mut catalog = self.catalog().await.ok()?;
+        self.keep_catalog(self.catalog().await.ok()?)
+    }
+
+    /// Writes this login's copy of `catalog`, in place of the one from before if there
+    /// is one.
+    fn keep_catalog(&self, mut catalog: Value) -> Option<PathBuf> {
         without_subagents(&mut catalog);
-        let mut files = files.lock().unwrap();
-        let file = std::env::temp_dir().join(format!(
-            "tamale-codex-models-{}-{}.json",
-            std::process::id(),
-            files.len()
-        ));
-        std::fs::write(&file, catalog.to_string()).ok()?;
+        let mut files = catalog_files().lock().unwrap();
+        let file = files.get(&self.home).cloned().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "tamale-codex-models-{}-{}.json",
+                std::process::id(),
+                files.len()
+            ))
+        });
+        // Whole or not at all: a turn that's starting may be reading the one in place.
+        let new = file.with_extension("json.new");
+        std::fs::write(&new, catalog.to_string()).ok()?;
+        std::fs::rename(&new, &file).ok()?;
         files.insert(self.home.clone(), file.clone());
         Some(file)
     }
+}
+
+/// Each login's copy of Codex's catalog (see [`Codex::catalog_without_subagents`]), by its
+/// Codex home.
+fn catalog_files() -> &'static std::sync::Mutex<HashMap<Option<PathBuf>, PathBuf>> {
+    static FILES: OnceLock<std::sync::Mutex<HashMap<Option<PathBuf>, PathBuf>>> = OnceLock::new();
+    FILES.get_or_init(Default::default)
+}
+
+/// The models of a catalog that Codex's own picker lists, as (id, display name).
+fn listed(catalog: &Value) -> Vec<(String, String)> {
+    catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            let id = m["slug"].as_str()?.to_string();
+            let name = m["display_name"].as_str().unwrap_or(&id).to_string();
+            Some((id, name))
+        })
+        .collect()
 }
 
 impl Cli for Codex {

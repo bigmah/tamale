@@ -59,6 +59,8 @@
 - `/help` opens a scrollable popup listing all commands, keys and tools
 - `/model` opens a model picker (the backend's live list: the Anthropic API's, Codex's, Antigravity's or a
   provider's; type to filter, Enter to switch), in the terminal and in the web UI alike.
+  A session keeps the list for a minute; a picker opened after that asks the backend
+  again, so a model that has come out since the session started is there.
   `/model <id>` switches directly. The conversation is kept when switching.
 - `/effort` opens an effort picker (↑/↓ or j/k to move, 1–6 to jump, Enter to apply, Esc to
   cancel; the current level is marked with ●). `/effort <level>` sets it directly (`low`,

@@ -130,6 +130,15 @@ impl App {
         self.entries.push(Entry::Info(text));
     }
 
+    /// Whether the backend should be asked for its models again: there's no list yet, or
+    /// the one kept is old enough that the backend may list something else by now.
+    pub(super) fn models_are_old(&self) -> bool {
+        self.models.is_none()
+            || self
+                .models_at
+                .is_none_or(|at| at.elapsed() >= super::MODELS_KEPT)
+    }
+
     pub(super) fn open_picker(&mut self) {
         let mut picker = ModelPicker::default();
         if let Some(models) = &self.models {
@@ -137,7 +146,9 @@ impl App {
                 .iter()
                 .position(|m| m.id == self.settings.model.name)
                 .unwrap_or(0);
-        } else {
+        }
+        // A list that's kept is shown at once, and replaced when the backend has answered.
+        if self.models_are_old() {
             let backend = self.backend.clone();
             let tx = self.tx.clone();
             tokio::spawn(async move {
@@ -153,8 +164,11 @@ impl App {
     }
 
     pub(super) fn on_models(&mut self, result: Result<Vec<ModelInfo>, String>) {
+        self.models_at = Some(std::time::Instant::now());
         let models = match result {
             Ok(models) if !models.is_empty() => models,
+            // Asked again and not answered: the list from before is still the best there is.
+            Err(_) if self.models.is_some() => return,
             other => {
                 if let Err(e) = other {
                     self.entries.push(Entry::Error(format!(
@@ -164,13 +178,30 @@ impl App {
                 fallback_models(&self.backend)
             }
         };
-        if let Some(picker) = &mut self.picker {
-            picker.selected = models
-                .iter()
-                .position(|m| m.id == self.settings.model.name)
-                .unwrap_or(0);
-        }
+        // A list that takes the place of one on screen leaves the row that's picked where
+        // it is, by its model; the first list opens on the model in use.
+        let picked = match (&self.picker, &self.models) {
+            (Some(picker), Some(_)) => self
+                .filtered_models()
+                .get(picker.selected)
+                .map(|m| m.id.clone()),
+            _ => None,
+        };
         self.models = Some(models);
+        let row = picked.and_then(|id| self.filtered_models().iter().position(|m| m.id == id));
+        let count = self.filtered_models().len();
+        if let Some(picker) = &mut self.picker {
+            picker.selected = match row {
+                Some(row) => row,
+                None if picker.filter.is_empty() => self
+                    .models
+                    .iter()
+                    .flatten()
+                    .position(|m| m.id == self.settings.model.name)
+                    .unwrap_or(0),
+                None => picker.selected.min(count.saturating_sub(1)),
+            };
+        }
     }
 
     /// Models matching the picker's filter.

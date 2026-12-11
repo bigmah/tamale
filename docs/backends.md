@@ -134,6 +134,13 @@ The `codex` backend runs `codex exec --json` headlessly for each turn, so it nee
   `model.name` is a Claude model (the default), Codex uses its own default model and the
   footer says `codex default`. `--effort`/`/effort` sets `model_reasoning_effort`;
   `/thinking` and `agent.max_tokens` don't apply.
+
+  The catalog is the one Codex's service gives the `codex` that's installed, and each
+  model in it names the oldest Codex that may use it, so **a model that's missing from
+  the list usually means Codex needs bringing up to date** on that machine
+  (`npm install -g @openai/codex@latest`, or `brew upgrade --cask codex`, whichever
+  installed it; `codex --version` says what's there). A session that's already running
+  lists the new models the next time its picker is opened.
 - **Context and usage**: Codex reports usage per turn; tamale reads the last request's
   size from Codex's session file for the context meter. Codex compacts its own thread,
   so tamale doesn't auto-compact before Codex turns (`/compact` still works). Costs

@@ -307,6 +307,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
         self.backend = backend;
         self.thread = None;
         self.models = None;
+        self.models_at = None;
         self.tell_factory_backend();
     }
 

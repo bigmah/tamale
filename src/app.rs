@@ -174,6 +174,11 @@ pub struct Listing {
     pub needs: bool,
 }
 
+/// How long a model list is offered before its backend is asked again. A session can run
+/// for days, and what its backend lists changes under it: a model comes out, a CLI is
+/// brought up to date.
+const MODELS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Used when the live model list can't be fetched.
 const FALLBACK_MODELS: &[(&str, &str)] = &[
     ("claude-opus-5-5", "Claude Opus 5.5"),
@@ -264,6 +269,9 @@ pub struct App {
     tx: mpsc::UnboundedSender<AppEvent>,
     /// `None` until the list has been fetched.
     models: Option<Vec<ModelInfo>>,
+    /// When the backend was last asked for `models`: after [`MODELS_KEPT`], a picker that
+    /// opens asks again.
+    models_at: Option<std::time::Instant>,
     picker: Option<ModelPicker>,
     /// Selected row of the effort picker; `Some` while it is open.
     effort_picker: Option<usize>,
@@ -440,6 +448,7 @@ impl App {
             settings,
             tx,
             models: None,
+            models_at: None,
             picker: None,
             effort_picker: None,
             backend_picker: None,

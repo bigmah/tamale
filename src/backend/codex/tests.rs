@@ -148,6 +148,72 @@ fn catalog_override_turns_off_codex_subagents() {
     assert_eq!(catalog["models"][0]["tool_mode"], "code_mode_only");
 }
 
+/// A stand-in `codex` whose `debug models` prints the catalog in `<dir>/catalog.json`.
+#[cfg(unix)]
+fn codex_listing(dir: &Path) -> Codex {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::create_dir_all(dir).unwrap();
+    let program = dir.join("codex");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\ncat '{}'\n", dir.join("catalog.json").display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Codex::signed_out(program, Some(dir.join("home")))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn listing_the_models_brings_the_catalog_turns_run_with_up_to_date() {
+    let dir = std::env::temp_dir().join(format!("tamale-codex-catalog-{}", std::process::id()));
+    let codex = codex_listing(&dir);
+    let says = |catalog: Value| std::fs::write(dir.join("catalog.json"), catalog.to_string());
+    let model = |slug: &str, name: &str, visibility: &str| json!({"slug": slug, "display_name": name, "visibility": visibility, "multi_agent_version": "v2"});
+    let slugs = |file: &Path| -> Vec<String> {
+        let catalog: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let models = catalog["models"].as_array().unwrap();
+        assert!(models.iter().all(|m| m["multi_agent_version"].is_null()));
+        models
+            .iter()
+            .map(|m| m["slug"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    says(json!({"models": [model("gpt-6-astra", "GPT-6-Astra", "list")]})).unwrap();
+    let file = codex.catalog_without_subagents().await.unwrap();
+    assert_eq!(slugs(&file), ["gpt-6-astra"]);
+
+    // Codex is brought up to date, and its service offers it more. A turn goes on with the
+    // catalog it has: reading it takes a run of `codex`.
+    says(json!({"models": [
+        model("gpt-6.3-astra", "GPT-6.3-Astra", "list"),
+        model("gpt-6-astra", "GPT-6-Astra", "list"),
+        model("codex-auto-review", "Codex Auto Review", "hide"),
+    ]}))
+    .unwrap();
+    assert_eq!(codex.catalog_without_subagents().await.unwrap(), file);
+    assert_eq!(slugs(&file), ["gpt-6-astra"]);
+
+    // The picker lists what there is now, without what Codex's own picker hides, and the
+    // model that's new there is one a turn's catalog has.
+    assert_eq!(
+        codex.list_models().await.unwrap(),
+        [
+            ("gpt-6.3-astra".to_string(), "GPT-6.3-Astra".to_string()),
+            ("gpt-6-astra".to_string(), "GPT-6-Astra".to_string()),
+        ]
+    );
+    assert_eq!(codex.catalog_without_subagents().await.unwrap(), file);
+    assert_eq!(
+        slugs(&file),
+        ["gpt-6.3-astra", "gpt-6-astra", "codex-auto-review"]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_file(&file).unwrap();
+}
+
 #[test]
 fn config_strings_are_quoted_for_toml() {
     let quoted = toml_string("say \"hi\"\n\\ok");
