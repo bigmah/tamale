@@ -899,7 +899,7 @@ impl App {
             task.abort();
             self.entries.push(Entry::Info("Interrupted.".into()));
             self.pause_goal("interrupted");
-            self.dev_turn_ended();
+            self.dev_turn_ended(false);
             self.save_session();
             self.worker_interrupted();
         }
@@ -1193,7 +1193,7 @@ impl App {
                 self.approval = None;
                 self.question = None;
                 self.compacting = false;
-                self.dev_turn_ended();
+                self.dev_turn_ended(!self.turn_failed);
                 self.save_session();
                 self.reload_diff();
                 self.send_queued();

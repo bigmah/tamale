@@ -118,6 +118,7 @@ impl Bench {
                 base: "a".repeat(40),
                 headline: format!("{phase} headline"),
                 review: review.into(),
+                ..wire::Dev::default()
             })),
         );
     }
@@ -269,6 +270,155 @@ fn starting_a_ticket_sends_it_to_its_dev_which_then_moves_it() {
     assert!(!review.code, "its worktree isn't a directory here");
     assert_eq!(view.tickets[0].note, "review headline");
     assert_eq!(view.devs[0].ticket, "T-1");
+}
+
+#[test]
+fn a_ticket_that_skips_review_is_handed_over_as_one_and_keeps_the_review_it_shipped_with() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Bump the year");
+    // Written as any field is, and shown wherever the ticket is: the page, and the tools.
+    assert!(!bench.shop.view().tickets[0].skip_review);
+    let said = bench
+        .shop
+        .write_ticket(&json!({ "ticket": ticket, "skip_review": true }))
+        .unwrap();
+    assert!(said.contains("ships without review"), "{said}");
+    assert!(bench.shop.view().tickets[0].skip_review);
+    let listed = bench.shop.list_tickets("").unwrap();
+    assert!(listed.contains("· ships without review"), "{listed}");
+    let read = bench.shop.read_ticket(&ticket).unwrap();
+    assert!(read.contains("Review: skipped, by the user's choice"));
+    assert!(read.contains("- Review: not needed."), "{read}");
+    // An edit that says nothing of it leaves it as it is.
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": ticket, "effort": "S" }))
+        .unwrap();
+    assert!(bench.shop.view().tickets[0].skip_review);
+
+    // The dev is told with the ticket, and in the ticket's own text.
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    let (_, message) = bench.last_sent();
+    assert_eq!(message["skip_review"], true);
+    assert!(
+        message["text"]
+            .as_str()
+            .unwrap()
+            .contains("- Review: not needed.")
+    );
+    // It can't be changed under the dev that has it: the ticket is taken back first.
+    let refused = bench
+        .shop
+        .write_ticket(&json!({ "ticket": ticket, "skip_review": false }))
+        .unwrap_err();
+    assert!(refused.contains("Take it back first"), "{refused}");
+    assert!(bench.shop.view().tickets[0].skip_review);
+    // Giving it as it is changes nothing, and isn't refused.
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": ticket, "skip_review": true, "effort": "M" }))
+        .unwrap();
+
+    // The dev works, writes its review and goes straight on to shipping: the ticket is
+    // never up for a verdict, and nothing waits for the user.
+    bench.running(&dev, true);
+    bench.says(&dev, &ticket, "working", 1, "");
+    assert_eq!(bench.shop.standing(), ("1 working".into(), false));
+    bench.says(
+        &dev,
+        &ticket,
+        "shipping",
+        1,
+        "## Review\n\nThe year, bumped.",
+    );
+    assert_eq!(bench.status(&ticket), Status::Shipping);
+    assert_eq!(bench.shop.standing(), ("1 working".into(), false));
+    let view = bench.shop.view();
+    assert_eq!(
+        view.tickets[0].note,
+        "Shipping without review, as the ticket says."
+    );
+    // The review is kept, to read what was shipped.
+    let review = view.tickets[0].review.as_ref().unwrap();
+    assert_eq!(review.md, "## Review\n\nThe year, bumped.");
+    assert_eq!(review.headline, "shipping headline");
+    // A verdict has nothing to land on.
+    assert!(bench.shop.verdict(&ticket, true, "").is_err());
+    // It can still be taken back while it's with the dev.
+    assert!(bench.shop.take_back(&ticket).is_ok());
+    assert_eq!(bench.status(&ticket), Status::Ready);
+    assert_eq!(bench.last_sent().1["t"], "interrupt");
+
+    // Started again and shipped: done, with the review still there.
+    bench.running(&dev, false);
+    bench.says(&dev, &ticket, "idle", 0, "");
+    bench.shop.start_ticket(&ticket, None).unwrap();
+    assert!(bench.shop.view().tickets[0].review.is_none());
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "shipping", 1, "## Review\n\nAgain.");
+    bench.says(&dev, &ticket, "shipped", 1, "## Review\n\nAgain.");
+    assert_eq!(bench.status(&ticket), Status::Done);
+    let view = bench.shop.view();
+    assert_eq!(view.tickets[0].note, "shipped headline");
+    assert_eq!(
+        view.tickets[0].review.as_ref().unwrap().md,
+        "## Review\n\nAgain."
+    );
+    assert!(
+        bench
+            .shop
+            .read_ticket(&ticket)
+            .unwrap()
+            .contains("shipped without waiting for a verdict")
+    );
+}
+
+#[test]
+fn a_skipped_review_first_heard_of_once_shipped_is_kept_and_an_older_dev_waits_for_a_go() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Bump the year");
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": ticket, "skip_review": true }))
+        .unwrap();
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    bench.says(&dev, &ticket, "working", 1, "");
+    // The factory wasn't there while the dev wrote its review and shipped: what it says
+    // when it's heard from again has the review, which is kept; and a ticket that failed
+    // in shipping keeps it too.
+    bench.says(&dev, &ticket, "failed", 1, "## Review\n\nThe year.");
+    assert_eq!(bench.status(&ticket), Status::Failed);
+    let view = bench.shop.view();
+    assert_eq!(view.tickets[0].note, "failed headline");
+    let review = view.tickets[0].review.as_ref().unwrap();
+    assert_eq!(
+        (review.md.as_str(), review.headline.as_str()),
+        ("## Review\n\nThe year.", "")
+    );
+
+    // A dev that doesn't know the option puts the work up and waits, as it always did:
+    // the ticket is in review, for the user's go.
+    bench.says(&dev, &ticket, "idle", 0, "");
+    bench.shop.start_ticket(&ticket, None).unwrap();
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "review", 1, "## Review\n\nThe year.");
+    assert_eq!(bench.status(&ticket), Status::Review);
+    assert_eq!(bench.shop.standing(), ("1 for your verdict".into(), true));
+    bench.shop.verdict(&ticket, true, "").unwrap();
+    assert_eq!(bench.status(&ticket), Status::Shipping);
+
+    // An ordinary ticket's dev says nothing of a review while it ships, and none is made up.
+    let other = bench.ticket("Rate limits");
+    let dev2 = bench.dev("~/dev/web");
+    bench.shop.start_ticket(&other, Some(&dev2)).unwrap();
+    assert_eq!(bench.last_sent().1["skip_review"], false);
+    bench.says(&dev2, &other, "working", 1, "");
+    bench.says(&dev2, &other, "shipping", 1, "## Review");
+    let view = bench.shop.view();
+    assert!(view.tickets[1].review.is_none());
+    assert_eq!(view.tickets[1].note, "Go: shipping.");
 }
 
 #[test]
@@ -641,6 +791,19 @@ fn the_factory_is_told_the_verdict_is_the_users() {
     };
     let prompt = system_prompt(&workspace, false);
     assert!(prompt.contains("Never give a go the user hasn't given"));
+    // Nor does it decide that a ticket ships without one.
+    assert!(prompt.contains("never set it because a change looks small or safe"));
+    let write = definitions()
+        .into_iter()
+        .find(|def| def.name == WRITE_TICKET)
+        .unwrap();
+    assert!(write.description.contains("the user's choice alone"));
+    assert!(
+        write.parameters["properties"]["skip_review"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("never on your own judgement")
+    );
     for def in definitions() {
         assert!(
             prompt.contains(&def.name),

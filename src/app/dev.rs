@@ -39,6 +39,9 @@ pub(super) struct DevState {
     review_due: bool,
     /// Whether the ticket came from a factory, which shows its review in a page.
     from_factory: bool,
+    /// Whether the ticket ships without the user's review, as its factory said handing it
+    /// over: the dev goes from its review straight to shipping, and is never in `Review`.
+    skip_review: bool,
     /// The ticket is done with, and its conversation goes once the dev has said its last
     /// about it: the next ticket starts from a clear one.
     clear_due: bool,
@@ -51,6 +54,7 @@ struct Held {
     id: String,
     title: String,
     text: String,
+    skip_review: bool,
 }
 
 impl App {
@@ -78,8 +82,10 @@ impl App {
             .is_some_and(|dev| dev.from_factory && dev.phase.busy())
     }
 
-    /// A factory sent a ticket: the dev starts on it, unless it has another.
-    pub fn take_ticket(&mut self, id: String, title: String, text: String) {
+    /// A factory sent a ticket: the dev starts on it, unless it has another. With
+    /// `skip_review` the ticket ships without the user's review (see
+    /// [`Self::dev_turn_ended`]).
+    pub fn take_ticket(&mut self, id: String, title: String, text: String, skip_review: bool) {
         let Some(state) = &mut self.dev else {
             self.entries.push(Entry::Error(format!(
                 "A factory sent ticket {id}, but this session isn't a dev. `tamale dev` starts one."
@@ -109,7 +115,12 @@ impl App {
         if stale && self.task.is_some() {
             // It's still saying how the last one ended: this one waits for that.
             state.clear_due = true;
-            state.held = Some(Held { id, title, text });
+            state.held = Some(Held {
+                id,
+                title,
+                text,
+                skip_review,
+            });
             return;
         }
         if stale && self.has_conversation() {
@@ -121,6 +132,7 @@ impl App {
             title,
             phase: Phase::Working,
             from_factory: true,
+            skip_review,
             ..DevState::default()
         };
         self.plain_prompts = false;
@@ -161,12 +173,21 @@ impl App {
             return;
         };
         match note {
+            // Told to ship with no review to wait for, it's shipping: putting the work up
+            // again changes nothing, and doesn't have it told to ship a second time.
+            Note::Review { .. } if state.skip_review && state.phase == Phase::Shipping => {}
             Note::Review { headline } => {
                 if !state.phase.busy() {
                     state.typed(asked);
                 }
                 state.round = state.round.max(1);
-                state.phase = Phase::Review;
+                // One that ships without review isn't up for one: it stays at work while
+                // the review is written, and ships when the turn ends.
+                state.phase = if state.skip_review {
+                    Phase::Working
+                } else {
+                    Phase::Review
+                };
                 state.headline = headline;
                 state.review.clear();
                 state.review_due = true;
@@ -225,18 +246,40 @@ impl App {
     }
 
     /// The dev's turn is over. If it put work up for review, what it said last is the review.
-    pub(super) fn dev_turn_ended(&mut self) {
+    ///
+    /// A ticket that ships without review goes on to shipping from here, with no verdict to
+    /// wait for: the go is put where the next thing said to the dev is taken from. Only when
+    /// the turn `finished`, though: one that was interrupted (the ticket taken back, Esc) or
+    /// that broke off leaves the ticket at work with nothing shipped, for the dev to be told
+    /// to carry on, which has it put the work up again.
+    pub(super) fn dev_turn_ended(&mut self, finished: bool) {
         if !self.dev.as_ref().is_some_and(|state| state.review_due) {
             return;
         }
         let review = self.last_reply();
+        let mut ship = false;
         if let Some(state) = &mut self.dev {
             state.review_due = false;
-            state.review = if review.trim().is_empty() {
-                state.headline.clone()
+            if state.skip_review && !finished {
+                state.headline.clear();
             } else {
-                review
-            };
+                state.review = if review.trim().is_empty() {
+                    state.headline.clone()
+                } else {
+                    review
+                };
+                ship = state.skip_review;
+            }
+            if ship {
+                state.phase = Phase::Shipping;
+            }
+        }
+        if ship {
+            // Before anything typed meanwhile: it's what the turn was for.
+            self.queued
+                .lock()
+                .unwrap()
+                .insert(0, dev::SHIP_UNREVIEWED_PROMPT.to_string());
         }
         self.save_session();
     }
@@ -251,8 +294,14 @@ impl App {
         }
         let held = self.dev.as_mut().and_then(|state| state.held.take());
         self.clear_after_ticket();
-        if let Some(Held { id, title, text }) = held {
-            self.take_ticket(id, title, text);
+        if let Some(Held {
+            id,
+            title,
+            text,
+            skip_review,
+        }) = held
+        {
+            self.take_ticket(id, title, text, skip_review);
         }
     }
 
@@ -350,6 +399,7 @@ impl App {
             base: saved.base,
             headline: saved.headline,
             review: saved.review,
+            skip_review: saved.skip_review,
             review_due: false,
             clear_due: false,
             held: None,
@@ -360,6 +410,9 @@ impl App {
                 state.name(),
                 match state.phase {
                     Phase::Review => "up for review: /go ships it, /nogo <feedback> sends it back",
+                    Phase::Shipping if state.skip_review => {
+                        "it ships without review, and was being shipped; say to carry on"
+                    }
                     Phase::Shipping => "it was a go; say so again to carry on shipping",
                     _ => "the work was under way; say to carry on",
                 }
@@ -502,6 +555,7 @@ impl DevState {
             base: self.base.clone(),
             headline: self.headline.clone(),
             review: self.review.clone(),
+            skip_review: self.skip_review,
         }
     }
 }

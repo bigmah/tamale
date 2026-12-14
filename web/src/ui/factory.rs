@@ -10,7 +10,8 @@ use super::panels::{Seam, Which};
 use super::thread::{ForDev, Prose};
 use crate::app::{App, ago, spawn_session};
 use crate::board::{
-    COLUMNS, Draft, SAY, Show, by_machine, column, devs_dir, first_repo, visible_dirs,
+    COLUMNS, Draft, SAY, Show, Step, by_machine, column, dev_ticket, devs_dir, life, neighbors,
+    standing, start_of, up_next, visible_dirs, watch,
 };
 use crate::host;
 use crate::icons::{I, icon};
@@ -224,6 +225,20 @@ fn Column(name: &'static str, title: &'static str, tickets: Vec<Ticket>) -> Elem
 /// What a card's dev picker says for a new dev, which no dev's id can be.
 const NEW_DEV: &str = "+new";
 
+/// What says, wherever a ticket is shown, that it ships without the user's review.
+const SKIPS_HINT: &str = "Ships as soon as its dev is done, without waiting for your go. The dev still writes its review, to read afterwards.";
+
+/// The mark of a ticket that ships without review: on its card, and in its view.
+#[component]
+fn SkipBadge(shipped: bool) -> Element {
+    rsx! {
+        span { class: "tk-skip", title: "{SKIPS_HINT}",
+            {icon(I::Skip)}
+            if shipped { "shipped unreviewed" } else { "no review" }
+        }
+    }
+}
+
 /// One ticket's card, with what can be done with it where it is.
 #[component]
 fn Card(ticket: Ticket, changed: bool) -> Element {
@@ -236,47 +251,14 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
     let status = ticket.status.clone();
     // A dev moves the ones it has.
     let by_hand = matches!(status.as_str(), "backlog" | "ready" | "done" | "failed");
-    let step = dev
-        .as_ref()
-        .filter(|d| (status == "working" || status == "shipping") && d.ticket == ticket.id)
-        .map(|d| d.step.clone())
-        .unwrap_or_default();
-    let needs = dev
-        .as_ref()
-        .is_some_and(|d| d.state == "approval" && d.ticket == ticket.id && status != "review");
-    let signed_out = dev.as_ref().is_some_and(|d| {
-        d.state == "signin"
-            && d.ticket == ticket.id
-            && matches!(status.as_str(), "working" | "shipping")
-    });
-    let unreachable = dev.as_ref().is_some_and(|d| {
-        d.state == "offline"
-            && matches!(status.as_str(), "ready" | "working" | "shipping" | "review")
-    });
+    let seen = watch(&ticket, dev.as_ref());
     let note = if matches!(status.as_str(), "backlog" | "ready") {
         String::new()
     } else {
         ticket.note.clone()
     };
     let starting = app.board_busy(&format!("start {id}"));
-    // With no dev, Start finds it one: the dev in the repository it's for, or a new one
-    // started there.
-    let repo = first_repo(&ticket);
-    let no_one = ticket.dev.is_empty() && repo.is_none();
-    let (nobody, start_hint) = match (&repo, ticket.dev.is_empty()) {
-        (_, false) => (
-            "No dev yet".to_string(),
-            "Send it to its dev, which starts on it".to_string(),
-        ),
-        (Some(repo), true) => (
-            format!("A dev in {repo}"),
-            format!("Give it to the dev in {repo}, starting one there if there's none"),
-        ),
-        (None, true) => (
-            "No dev yet".to_string(),
-            "Give it to a dev first, or say which repository it's for".to_string(),
-        ),
-    };
+    let start = start_of(&ticket);
     let op = {
         let id = id.clone();
         move |op: &'static str| {
@@ -313,6 +295,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                 span { class: "tk-id", "{ticket.id}" }
                 if !ticket.effort.is_empty() { span { class: "tk-chip", title: "Effort", "{ticket.effort}" } }
                 if !ticket.project.is_empty() { span { class: "tk-chip tk-project", "{ticket.project}" } }
+                if ticket.skip_review { SkipBadge { shipped: status == "done" } }
                 span { class: "spacer" }
                 if ticket.round > 1 { span { class: "tk-round", "round {ticket.round}" } }
                 if !matches!(status.as_str(), "backlog" | "ready" | "done") {
@@ -321,10 +304,10 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
             }
             div { class: "tk-title", "{ticket.title}" }
             if !note.is_empty() { div { class: "tk-note", "{note}" } }
-            if !step.is_empty() { div { class: "tk-step", span { class: "tk-spin" } span { "{step}" } } }
-            if needs { div { class: "tk-warn", "Its dev is waiting on you: an approval or a question, in the dev's session." } }
-            if signed_out { div { class: "tk-warn", "Its dev's sign-in ran out. Sign in again on its machine (its session offers to), and it goes on from where it stopped." } }
-            if unreachable { div { class: "tk-warn", "Its dev can't be reached right now." } }
+            if !seen.step.is_empty() { div { class: "tk-step", span { class: "tk-spin" } span { "{seen.step}" } } }
+            for warning in seen.warnings() {
+                div { class: "tk-warn", "{warning}" }
+            }
             div { class: "tk-foot",
                 match status.as_str() {
                     "ready" => rsx! {
@@ -347,7 +330,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                                                 app.board_op(json!({ "op": "assign", "ticket": assign_id.clone(), "dev": ev.value() }), false);
                                             }
                                         },
-                                        option { value: "", selected: ticket.dev.is_empty(), "{nobody}" }
+                                        option { value: "", selected: ticket.dev.is_empty(), "{start.nobody}" }
                                         for d in factory.devs.iter() {
                                             option { value: "{d.id}", selected: d.id == ticket.dev, "{d.name} ({d.id})" }
                                         }
@@ -359,8 +342,8 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                         span { class: "spacer" }
                         button {
                             class: "btn primary sm",
-                            disabled: no_one || starting,
-                            title: "{start_hint}",
+                            disabled: start.blocked || starting,
+                            title: "{start.hint}",
                             onclick: op("start"),
                             {icon(I::Play)}
                             span { if starting { "Starting…" } else { "Start" } }
@@ -380,7 +363,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                         if let Some(d) = &dev { span { class: "tk-dev st-{d.state}", span { class: "tk-dot" } "{d.name}" } }
                         span { class: "spacer" }
                         button { class: "btn sm", onclick: mv("backlog"), span { "To backlog" } }
-                        button { class: "btn primary sm", disabled: no_one || starting, title: "{start_hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                        button { class: "btn primary sm", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
                     },
                     "working" | "shipping" => rsx! {
                         if let Some(d) = &dev { span { class: "tk-dev st-{d.state}", span { class: "tk-dot" } "{d.name}" } }
@@ -529,37 +512,221 @@ pub fn TrashDialog() -> Element {
     }
 }
 
-/// The devs, along the bottom of the board.
+/// The devs, under the columns: a card for each, with where it stands, what it's on and
+/// what it takes next. Folded, they're a line of names, as much as fits.
 #[component]
 fn DevStrip(factory: Factory) -> Element {
     let app = use_context::<App>();
     let waiting = factory.available.len();
+    let folded = app.board.read().devs_folded;
+    let needing = factory
+        .devs
+        .iter()
+        .filter(|dev| standing(dev).needs.is_some())
+        .count();
+    let working = factory
+        .devs
+        .iter()
+        .filter(|dev| matches!(standing(dev).words, "working" | "shipping"))
+        .count();
+    let n = factory.devs.len();
     rsx! {
-        div { class: "b-devs", id: "b-devs",
-            span { class: "b-devs-label", "Devs" }
-            for dev in factory.devs.iter() {
+        section {
+            class: if folded { "b-devs folded" } else { "b-devs" },
+            id: "b-devs",
+            "aria-label": "Devs",
+            div { class: "b-devs-hdr",
                 button {
-                    class: "b-dev st-{dev.state}",
-                    title: "{place(dev)}\n{dev.problem.clone().unwrap_or_default()}",
-                    onclick: move |_| app.open_devs(None),
-                    span { class: "tk-dot" }
-                    span { class: "b-dev-name", "{dev.name}" }
-                    // One on another machine says which: the board is this machine's.
-                    if !dev.here && !dev.host.is_empty() && dev.host != factory.host {
-                        span { class: "b-dev-host", title: "It runs on {dev.host}", {icon(I::Machine)} "{dev.host}" }
+                    class: "b-devs-fold",
+                    id: "b-devs-fold",
+                    title: if folded { "Show each dev: what it's on, and what it takes next" } else { "Fold the devs down to a line" },
+                    "aria-expanded": "{!folded}",
+                    "aria-controls": "b-devs-list",
+                    onclick: move |_| app.fold_devs(!folded),
+                    {icon(I::Chev)}
+                    span { class: "b-devs-label", "Devs" }
+                    if n > 0 { span { class: "b-col-n", "{n}" } }
+                }
+                if !folded {
+                    if needing > 0 { span { class: "k-stat st-review", b { "{needing}" } " need you" } }
+                    if working > 0 { span { class: "k-stat st-working", b { "{working}" } " working" } }
+                }
+                // Folded: each dev in a few words, as much of them as the line holds.
+                if folded {
+                    div { class: "b-devs-line",
+                        for dev in factory.devs.iter() {
+                            DevPill { key: "{dev.id}", dev: dev.clone(), elsewhere: !dev.here && !dev.host.is_empty() && dev.host != factory.host }
+                        }
                     }
-                    span { class: "b-dev-doing", "{dev_doing(dev)}" }
+                }
+                if factory.devs.is_empty() {
+                    span { class: "b-devs-none", "None yet: a dev is what works a ticket." }
+                }
+                span { class: "spacer" }
+                button {
+                    class: if waiting > 0 { "b-dev add alert" } else { "b-dev add" },
+                    id: "b-add-dev",
+                    title: "The devs: take one on, start one, or remove one",
+                    onclick: move |_| app.open_devs(None),
+                    {icon(I::Plus)}
+                    span { if waiting > 0 { "{waiting} could join" } else { "Dev" } }
                 }
             }
-            if factory.devs.is_empty() {
-                span { class: "b-devs-none", "None yet: a dev is what works a ticket." }
+            if !folded && !factory.devs.is_empty() {
+                div { class: "b-devs-list", id: "b-devs-list",
+                    for dev in factory.devs.iter() {
+                        DevCard {
+                            key: "{dev.id}",
+                            dev: dev.clone(),
+                            on: dev_ticket(&factory, dev).cloned(),
+                            next: up_next(&factory, &dev.id).into_iter().cloned().collect::<Vec<_>>(),
+                            elsewhere: !dev.here && !dev.host.is_empty() && dev.host != factory.host,
+                        }
+                    }
+                }
             }
-            button {
-                class: if waiting > 0 { "b-dev add alert" } else { "b-dev add" },
-                id: "b-add-dev",
-                onclick: move |_| app.open_devs(None),
-                {icon(I::Plus)}
-                span { if waiting > 0 { "{waiting} could join" } else { "Dev" } }
+        }
+    }
+}
+
+/// A dev in the folded line: its name, and what it's up to in a few words.
+#[component]
+fn DevPill(dev: FactoryDev, elsewhere: bool) -> Element {
+    let app = use_context::<App>();
+    let stands = standing(&dev);
+    rsx! {
+        button {
+            class: if stands.needs.is_some() { "b-dev st-{stands.dot} needs" } else { "b-dev st-{stands.dot}" },
+            title: "{place(&dev)}\n{dev.problem.clone().unwrap_or_default()}",
+            onclick: move |_| app.open_devs(None),
+            span { class: "tk-dot" }
+            span { class: "b-dev-name", "{dev.name}" }
+            // One on another machine says which: the board is this machine's.
+            if elsewhere {
+                span { class: "b-dev-host", title: "It runs on {dev.host}", {icon(I::Machine)} "{dev.host}" }
+            }
+            span { class: "b-dev-doing", "{dev_doing(&dev)}" }
+        }
+    }
+}
+
+/// One dev's card: who it is and where it works, where it stands, the ticket it's on (which
+/// opens from here) with what it's doing now, and the tickets it takes next. `on` is the
+/// board's ticket it has; `next`, the ready ones that are its.
+#[component]
+fn DevCard(dev: FactoryDev, on: Option<Ticket>, next: Vec<Ticket>, elsewhere: bool) -> Element {
+    let app = use_context::<App>();
+    let stands = standing(&dev);
+    let class = format!(
+        "dc st-{}{}",
+        stands.dot,
+        if stands.needs.is_some() { " needs" } else { "" }
+    );
+    // What it did last, once it's free of it.
+    let last = (on.is_none() && !dev.ticket.is_empty()).then(|| match dev.phase.as_str() {
+        "shipped" => format!("Shipped {}", dev.ticket),
+        "failed" => format!("{} failed", dev.ticket),
+        _ => format!("Last on {}", dev.ticket),
+    });
+    let own_work = on.is_none()
+        && dev.ticket.is_empty()
+        && matches!(dev.phase.as_str(), "working" | "review" | "shipping");
+    let again = dev.id.clone();
+    let starting = app.board_busy(&format!("start_dev {}", dev.id));
+    rsx! {
+        article { class, "data-dev": "{dev.id}", "aria-label": "{dev.name}",
+            header { class: "dc-top",
+                span { class: "tk-dot" }
+                span { class: "dc-name", "{dev.name}" }
+                span { class: "dc-state", "{stands.words}" }
+                span { class: "spacer" }
+                if dev.restart {
+                    button {
+                        class: "btn primary sm",
+                        disabled: starting,
+                        title: "Start its session again in {dev.cwd}",
+                        onclick: move |_| app.board_op(json!({ "op": "start_dev", "dev": again.clone() }), true),
+                        {icon(I::Play)}
+                        span { if starting { "Starting…" } else { "Start" } }
+                    }
+                }
+                button {
+                    class: "iconbtn sm dc-manage",
+                    title: "Manage the devs: take one on, start one, or remove this one",
+                    "aria-label": "Manage the devs",
+                    onclick: move |_| app.open_devs(None),
+                    {icon(I::More)}
+                }
+            }
+            div { class: "dc-facts",
+                if elsewhere {
+                    span { class: "b-dev-host", title: "It runs on {dev.host}", {icon(I::Machine)} "{dev.host}" }
+                }
+                if !dev.cwd.is_empty() {
+                    span { class: "dc-place", title: "{place(&dev)}", {icon(I::Folder)} "{dev.cwd}" }
+                }
+                if !dev.model.is_empty() { span { class: "dc-model", title: "Its model", "{dev.model}" } }
+            }
+            if let Some(why) = stands.needs {
+                div { class: "dc-needs", "{why}" }
+            } else if let Some(problem) = dev.problem.as_ref().filter(|_| dev.state == "offline") {
+                div { class: "dc-problem", "{problem}" }
+            }
+            match &on {
+                Some(ticket) => {
+                    let id = ticket.id.clone();
+                    rsx! {
+                        button {
+                            class: "dc-on st-{ticket.status}",
+                            title: "Open {ticket.id}",
+                            onclick: move |_| app.open_ticket(&id),
+                            span { class: "dc-on-top",
+                                span { class: "tk-id", "{ticket.id}" }
+                                span { class: "dc-phase", "{status_label(&ticket.status)}" }
+                                if ticket.round > 1 { span { class: "tk-round", "round {ticket.round}" } }
+                                if ticket.skip_review { SkipBadge { shipped: false } }
+                            }
+                            span { class: "dc-on-title", "{ticket.title}" }
+                            if !dev.step.is_empty() {
+                                span { class: "tk-step", span { class: "tk-spin" } span { "{dev.step}" } }
+                            }
+                        }
+                    }
+                }
+                None => rsx! {
+                    div { class: "dc-free",
+                        if own_work {
+                            "On work of its own ({dev.phase})"
+                            if !dev.step.is_empty() { span { class: "tk-step", span { class: "tk-spin" } span { "{dev.step}" } } }
+                        } else if let Some(last) = &last {
+                            "{last}"
+                        } else if dev.state == "offline" {
+                            "Nothing in hand"
+                        } else {
+                            "Nothing in hand: give it a ticket and Start"
+                        }
+                    }
+                },
+            }
+            if !next.is_empty() {
+                div { class: "dc-next",
+                    span { class: "dc-next-label", "Up next" }
+                    for ticket in next.iter() {
+                        {
+                            let id = ticket.id.clone();
+                            rsx! {
+                                button {
+                                    key: "{ticket.id}",
+                                    class: "dc-chip",
+                                    title: "{ticket.id} · {ticket.title}",
+                                    onclick: move |_| app.open_ticket(&id),
+                                    span { class: "tk-id", "{ticket.id}" }
+                                    span { class: "dc-chip-title", "{ticket.title}" }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -567,10 +734,12 @@ fn DevStrip(factory: Factory) -> Element {
 
 // ---------------------------------------------------------------- a ticket, open
 
-/// A ticket that a dev has, or has had, over the whole page: what it asked for, the dev's
-/// review with its artifact, what was said to the dev about it, the change itself where it
-/// can be read (in place of the review or beside it, as a session's code is with its
-/// chat), and, while it's up for one, the verdict.
+/// A ticket, open to read: what it asks for, where it is in its life, who has it and the
+/// latest on it, with what can be done with it where it is. One with a review takes the
+/// whole page: the dev's review with its artifact, what was said to the dev about it, the
+/// change itself where it can be read (in place of the review or beside it, as a session's
+/// code is with its chat), and, while it's up for one, the verdict. One without is a sheet
+/// over the board.
 #[component]
 pub fn TicketDialog() -> Element {
     let mut app = use_context::<App>();
@@ -626,10 +795,9 @@ pub fn TicketDialog() -> Element {
     // Made the first time a change can be read.
     let link = code.then(|| app.review_link());
     let status = ticket.status.clone();
-    let dev_line = dev
-        .as_ref()
-        .map(|d| format!("{} · {}", d.name, place(d)))
-        .unwrap_or_default();
+    // Without a review there's the ticket to read and nothing beside it: a sheet.
+    let sheet = review.is_none();
+    let (before, after) = neighbors(&factory, &id);
     let elsewhere = dev.as_ref().filter(|d| !d.here).map(|d| {
         if d.host.is_empty() {
             "another machine".to_string()
@@ -652,20 +820,21 @@ pub fn TicketDialog() -> Element {
     let mut send_back_key = send_back;
     rsx! {
         div {
-            class: "pickmask rv-mask",
+            class: if sheet { "pickmask rv-mask tv-mask" } else { "pickmask rv-mask" },
             id: "ticket",
             onmousedown: move |_| app.close_ticket(),
             div {
-                class: format!("rv-box show-{}{}", show.name(), if code { " has-code" } else { "" }),
+                class: format!("rv-box show-{}{}{}", show.name(), if code { " has-code" } else { "" }, if sheet { " tv-sheet" } else { "" }),
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-labelledby": "rv-title",
                 onmousedown: move |ev| ev.stop_propagation(),
                 header { class: "rv-hdr",
                     span { class: "tk-id", "{ticket.id}" }
-                    h2 { id: "rv-title", "{ticket.title}" }
+                    if !sheet { h2 { id: "rv-title", "{ticket.title}" } }
                     span { class: "rv-status st-{status}", "{status_label(&status)}" }
                     if ticket.round > 1 { span { class: "tk-round", "round {ticket.round}" } }
+                    if ticket.skip_review { SkipBadge { shipped: status == "done" } }
                     div { class: "spacer" }
                     // What's on screen: the review, the change or both, as a session has
                     // its chat, its code or both.
@@ -678,20 +847,50 @@ pub fn TicketDialog() -> Element {
                             button { class: if show == Show::Change { "on" }, id: "rv-show-code", title: "The change", "aria-pressed": "{show == Show::Change}", onclick: move |_| app.show_of_ticket(Show::Change), {icon(I::Code)} span { "Change" } }
                         }
                     }
+                    // The tickets beside it in its column, without going back to the board.
+                    div { class: "tv-nav", role: "group", "aria-label": "The tickets beside it",
+                        button { class: "iconbtn sm", id: "tv-prev", title: "The ticket before it in its column (←)", "aria-label": "The ticket before it", disabled: before.is_none(), onclick: move |_| app.step_ticket(true), {icon(I::Back)} }
+                        button { class: "iconbtn sm", id: "tv-next", title: "The ticket after it in its column (→)", "aria-label": "The ticket after it", disabled: after.is_none(), onclick: move |_| app.step_ticket(false), {icon(I::Chev)} }
+                    }
                     button { class: "iconbtn", id: "rv-close", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_ticket(), {icon(I::Close)} }
                 }
                 div { class: "rv-body", id: "rv-body",
-                    section { class: "rv-review", id: "rv-review", "aria-label": "Review",
+                    section { class: "rv-review", id: "rv-review", "aria-label": if sheet { "The ticket" } else { "Review" },
                         div { class: "rv-scroll", id: "rv-scroll",
-                            if !dev_line.is_empty() { div { class: "rv-dev", "{dev_line}" } }
-                            details { class: "rv-ticket", open: review.is_none(),
-                                summary { "The ticket" }
+                            if sheet { h1 { class: "tv-title", id: "rv-title", "{ticket.title}" } }
+                            Life { ticket: ticket.clone() }
+                            if sheet {
+                                Facts { ticket: ticket.clone(), dev: dev.clone() }
+                                Latest { ticket: ticket.clone(), dev: dev.clone() }
                                 TicketText { ticket: ticket.clone() }
+                            } else {
+                                // Beside a review the ticket folds away, to leave the
+                                // review the room: a line of it, and the rest a click in.
+                                Latest { ticket: ticket.clone(), dev: dev.clone() }
+                                details { class: "rv-ticket", id: "rv-ticket",
+                                    summary {
+                                        span { class: "rv-ticket-label", "The ticket" }
+                                        if !ticket.project.is_empty() { span { class: "tv-chip", "{ticket.project}" } }
+                                        if !ticket.effort.is_empty() { span { class: "tv-chip", "{ticket.effort}" } }
+                                        if let Some(d) = &dev {
+                                            span { class: "tv-dev st-{standing(d).dot}", span { class: "tk-dot" } b { "{d.name}" } }
+                                        }
+                                        if ticket.skip_review { SkipBadge { shipped: status == "done" } }
+                                    }
+                                    div { class: "rv-ticket-body",
+                                        Facts { ticket: ticket.clone(), dev: dev.clone() }
+                                        TicketText { ticket: ticket.clone() }
+                                    }
+                                }
+                            }
+                            // Read, it's given to someone: who, right above Start.
+                            if status == "ready" {
+                                DevChooser { ticket: ticket.clone(), devs: factory.devs.clone() }
                             }
                             match &review {
                                 Some(r) => rsx! {
                                     div { class: "rv-head",
-                                        span { class: "rv-head-label", if in_review { "Up for review" } else { "The dev's review" } }
+                                        span { class: "rv-head-label", if in_review { "Up for review" } else if ticket.skip_review { "The dev's review, shipped without waiting for your go" } else { "The dev's review" } }
                                         if !r.branch.is_empty() { code { class: "rv-branch", "{r.branch}" } }
                                     }
                                     Prose { class: "msg assistant prose rv-prose", html: r.html.clone() }
@@ -723,13 +922,15 @@ pub fn TicketDialog() -> Element {
                                     }
                                 },
                                 None => rsx! {
-                                    div { class: "rv-none",
-                                        match status.as_str() {
-                                            "working" => "Its dev is on it. The review shows here when it's put up.",
-                                            "failed" => "It failed before a review was put up.",
-                                            _ => "No review was put up for this one.",
+                                    if with_dev || matches!(status.as_str(), "failed" | "done") {
+                                        div { class: "rv-none",
+                                            match (status.as_str(), ticket.skip_review) {
+                                                ("working", true) => "Its dev is on it. It ships as soon as it's done, without waiting for your go; the dev's review shows here to read afterwards.",
+                                                ("working", false) => "Its dev is on it. The review shows here when it's put up.",
+                                                ("failed", _) => "It failed before a review was put up.",
+                                                _ => "No review was put up for this one.",
+                                            }
                                         }
-                                        if !ticket.note.is_empty() { div { class: "rv-note", "{ticket.note}" } }
                                     }
                                 },
                             }
@@ -806,6 +1007,9 @@ pub fn TicketDialog() -> Element {
                                 }
                             }
                         }
+                        if !in_review {
+                            TicketActions { ticket: ticket.clone() }
+                        }
                     }
                     if code {
                         Seam { which: Which::Review, hidden: show != Show::Both }
@@ -821,40 +1025,331 @@ pub fn TicketDialog() -> Element {
     }
 }
 
-/// What a ticket asks for, as it was written.
+/// Where a ticket is in its life: backlog to done, a step at a time, with the one it's at
+/// lit, the review crossed off for one that ships without it, and where it failed if it did.
 #[component]
-fn TicketText(ticket: Ticket) -> Element {
-    let facts: Vec<(&str, String)> = [
-        ("Project", ticket.project.clone()),
-        ("Repositories", ticket.repos.join(", ")),
-        ("Effort", ticket.effort.clone()),
-    ]
-    .into_iter()
-    .filter(|(_, value)| !value.is_empty())
-    .collect();
-    let parts = [
-        ("Description", ticket.description.clone()),
-        ("Acceptance", ticket.acceptance.clone()),
-        ("Ship plan", ticket.ship_plan.clone()),
-    ];
+fn Life(ticket: Ticket) -> Element {
     rsx! {
-        div { class: "tk-text",
-            if !facts.is_empty() {
-                div { class: "tk-facts",
-                    for (label, value) in facts {
-                        span { class: "tk-fact", b { "{label}" } " {value}" }
+        ol { class: "tv-life", id: "tv-top", "aria-label": "Where it is",
+            for (status, label, step) in life(&ticket) {
+                li {
+                    key: "{status}",
+                    class: format!(
+                        "tv-step {} at-{status}",
+                        match step {
+                            Step::Past => "past",
+                            Step::Now => "now",
+                            Step::Ahead => "ahead",
+                            Step::Skipped => "skipped",
+                            Step::Failed => "failed",
+                        }
+                    ),
+                    "aria-current": if matches!(step, Step::Now | Step::Failed) { "step" },
+                    title: match step {
+                        Step::Skipped => SKIPS_HINT.to_string(),
+                        Step::Failed => format!("It failed here: {}", label.to_lowercase()),
+                        _ => String::new(),
+                    },
+                    span { class: "tv-step-mark",
+                        match step {
+                            Step::Past => icon(I::Check),
+                            Step::Failed => icon(I::Cross),
+                            Step::Skipped => icon(I::Skip),
+                            _ => rsx! {},
+                        }
+                    }
+                    span { class: "tv-step-label",
+                        match step {
+                            Step::Skipped => "No review",
+                            Step::Failed => "Failed",
+                            _ => label,
+                        }
                     }
                 }
             }
-            for (label, body) in parts {
-                div { class: "tk-part",
-                    h4 { "{label}" }
-                    if body.trim().is_empty() {
-                        p { class: "tk-missing", "Not written." }
-                    } else {
-                        p { "{body}" }
+        }
+    }
+}
+
+/// How big a ticket is, in a word as well as its letter.
+fn effort_words(effort: &str) -> String {
+    match effort.trim() {
+        "S" | "s" => "S · small".into(),
+        "M" | "m" => "M · medium".into(),
+        "L" | "l" => "L · large".into(),
+        other => other.to_string(),
+    }
+}
+
+/// The facts of a ticket, a row each: its project, repositories and size, who has it and
+/// where that dev runs, whether it waits for a review, and when it was written and last
+/// moved.
+#[component]
+fn Facts(ticket: Ticket, dev: Option<FactoryDev>) -> Element {
+    let repos: Vec<String> = ticket
+        .repos
+        .iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let shipped = ticket.status == "done";
+    rsx! {
+        dl { class: "tv-facts", id: "tv-facts",
+            if !ticket.project.is_empty() {
+                div { class: "tv-fact", dt { "Project" } dd { span { class: "tv-chip", "{ticket.project}" } } }
+            }
+            if !repos.is_empty() {
+                div { class: "tv-fact",
+                    dt { if repos.len() == 1 { "Repository" } else { "Repositories" } }
+                    dd { for repo in repos.iter() { code { class: "tv-repo", key: "{repo}", {icon(I::Folder)} "{repo}" } } }
+                }
+            }
+            if !ticket.effort.is_empty() {
+                div { class: "tv-fact", dt { "Effort" } dd { span { class: "tv-chip", "{effort_words(&ticket.effort)}" } } }
+            }
+            div { class: "tv-fact",
+                dt { "Dev" }
+                dd {
+                    match &dev {
+                        Some(d) => {
+                            let stands = standing(d);
+                            rsx! {
+                                span { class: "tv-dev st-{stands.dot}", span { class: "tk-dot" } b { "{d.name}" } span { class: "tv-dev-state", "{stands.words}" } }
+                                if !place(d).is_empty() { code { class: "tv-place", title: "Where it runs", "{place(d)}" } }
+                                if !d.model.is_empty() { span { class: "tv-dim", "{d.model}" } }
+                            }
+                        }
+                        None if ticket.dev.is_empty() => rsx! { span { class: "tv-dim", "No one yet" } },
+                        None => rsx! { span { class: "tv-dim", "{ticket.dev}, which isn't on the board any more" } },
                     }
                 }
+            }
+            div { class: "tv-fact",
+                dt { "Review" }
+                dd {
+                    if ticket.skip_review {
+                        SkipBadge { shipped }
+                        span { class: "tv-dim", if shipped { "It shipped without waiting for your go." } else { "Ships as soon as its dev is done." } }
+                    } else {
+                        span { class: "tv-dim", if shipped { "Shipped on your go." } else { "Waits for your go before it ships." } }
+                    }
+                }
+            }
+            div { class: "tv-fact",
+                dt { "Written" }
+                dd {
+                    span { title: "{host::date(ticket.created as f64)}", "{ago(ticket.created as f64)}" }
+                    if ticket.updated > ticket.created {
+                        span { class: "tv-dim", title: "{host::date(ticket.updated as f64)}", "· last moved {ago(ticket.updated as f64)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The latest word on a ticket: its note, what its dev is doing this moment, and what's
+/// in the way.
+#[component]
+fn Latest(ticket: Ticket, dev: Option<FactoryDev>) -> Element {
+    let seen = watch(&ticket, dev.as_ref());
+    let warnings = seen.warnings();
+    if ticket.note.trim().is_empty() && seen.step.is_empty() && warnings.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "tv-latest st-{ticket.status}", id: "tv-latest",
+            span { class: "tv-label", "Latest" }
+            if !ticket.note.trim().is_empty() { div { class: "tv-note", "{ticket.note}" } }
+            if !seen.step.is_empty() { div { class: "tk-step", span { class: "tk-spin" } span { "{seen.step}" } } }
+            for warning in warnings {
+                div { class: "tk-warn", "{warning}" }
+            }
+        }
+    }
+}
+
+/// Who gets a ticket that's ready: one of the board's devs, each with where it stands and
+/// what it's on, whichever Start finds for it, or a new one.
+#[component]
+fn DevChooser(ticket: Ticket, devs: Vec<FactoryDev>) -> Element {
+    let app = use_context::<App>();
+    let start = start_of(&ticket);
+    let id = ticket.id.clone();
+    let assign = move |dev: String| {
+        let id = id.clone();
+        move |_| {
+            app.board_op(
+                json!({ "op": "assign", "ticket": id.clone(), "dev": dev.clone() }),
+                false,
+            )
+        }
+    };
+    let new_id = ticket.id.clone();
+    let nobody = ticket.dev.is_empty();
+    rsx! {
+        div { class: "tv-pick", id: "tv-pick", role: "radiogroup", "aria-label": "Who gets it",
+            span { class: "tv-label", "Who gets it" }
+            div { class: "tv-opts",
+            button {
+                class: if nobody { "tv-opt on" } else { "tv-opt" },
+                id: "tv-pick-auto",
+                role: "radio",
+                "aria-checked": "{nobody}",
+                onclick: assign(String::new()),
+                span { class: "tv-radio" }
+                span { class: "tv-opt-who",
+                    b { "Find one for me" }
+                    span { class: "tv-dim",
+                        match crate::board::first_repo(&ticket) {
+                            Some(repo) => format!("Start gives it to the dev in {repo}, and starts one there if there's none."),
+                            None => "It names no repository, so Start has nowhere to look: pick a dev, or say which repository it's for.".to_string(),
+                        }
+                    }
+                }
+            }
+            for d in devs.iter() {
+                {
+                    let stands = standing(d);
+                    let on = d.id == ticket.dev;
+                    rsx! {
+                        button {
+                            key: "{d.id}",
+                            class: if on { "tv-opt on" } else { "tv-opt" },
+                            "data-dev": "{d.id}",
+                            role: "radio",
+                            "aria-checked": "{on}",
+                            onclick: assign(d.id.clone()),
+                            span { class: "tv-radio" }
+                            span { class: "tv-opt-who",
+                                span { class: "tv-dev st-{stands.dot}", span { class: "tk-dot" } b { "{d.name}" } span { class: "tv-dev-state", "{stands.words}" } }
+                                span { class: "tv-dim", "{dev_doing(d)}" if !place(d).is_empty() { " · " code { "{place(d)}" } } }
+                            }
+                        }
+                    }
+                }
+            }
+            button {
+                class: "tv-opt new",
+                id: "tv-pick-new",
+                onclick: move |_| app.open_devs(Some(&new_id)),
+                span { class: "tv-radio plus", {icon(I::Plus)} }
+                span { class: "tv-opt-who", b { "Start a new dev…" } span { class: "tv-dim", if start.blocked { "In a repository you name." } else { "Beside the ones the board has." } } }
+            }
+            }
+        }
+    }
+}
+
+/// One part of a ticket's text: its markdown as tamale drew it, or, from a tamale that
+/// doesn't draw it, the text as it was written; `missing` where nothing is.
+fn part(html: &str, text: &str, missing: &str) -> Element {
+    if text.trim().is_empty() {
+        rsx! { p { class: "tv-missing", "{missing}" } }
+    } else if html.is_empty() {
+        rsx! { p { class: "tv-plain", "{text}" } }
+    } else {
+        rsx! { div { class: "prose tv-prose", dangerous_inner_html: html.to_string() } }
+    }
+}
+
+/// What a ticket asks for, to read: its description, the acceptance criteria as a
+/// checklist, and the ship plan set apart, since it's exactly what a go does.
+#[component]
+fn TicketText(ticket: Ticket) -> Element {
+    rsx! {
+        div { class: "tv-text", id: "tv-text",
+            section { class: "tv-part",
+                h3 { "Description" }
+                {part(&ticket.description_html, &ticket.description, "None written: its dev goes by the title.")}
+            }
+            section { class: "tv-part tv-accept",
+                h3 { "Acceptance criteria" }
+                {part(&ticket.acceptance_html, &ticket.acceptance, "None written: it works, and what's there still does.")}
+            }
+            section { class: if ticket.skip_review { "tv-part tv-ship unreviewed" } else { "tv-part tv-ship" },
+                h3 {
+                    {icon(I::Up)}
+                    if ticket.skip_review { "How it ships, as soon as it's done" } else { "What a go does" }
+                }
+                {part(&ticket.ship_plan_html, &ticket.ship_plan, "No ship plan, so the default: the work is merged into the branch its repository is on, and that's all. Nothing is pushed or deployed.")}
+                if ticket.skip_review {
+                    p { class: "tv-ship-note", {icon(I::Skip)} "No review: this happens without waiting for your go. If its dev can't verify the work or shipping fails, the ticket ends as failed instead." }
+                }
+            }
+        }
+    }
+}
+
+/// What can be done with a ticket where it is, along the bottom of its view: the same
+/// moves its card has, and its form while it can still be written.
+#[component]
+fn TicketActions(ticket: Ticket) -> Element {
+    let app = use_context::<App>();
+    let id = ticket.id.clone();
+    let status = ticket.status.clone();
+    let start = start_of(&ticket);
+    let starting = app.board_busy(&format!("start {id}"));
+    let op = {
+        let id = id.clone();
+        move |op: &'static str| {
+            let id = id.clone();
+            move |_| app.board_op(json!({ "op": op, "ticket": id }), op != "start")
+        }
+    };
+    let mv = {
+        let id = id.clone();
+        move |to: &'static str| {
+            let id = id.clone();
+            move |_| app.board_op(json!({ "op": "move", "ticket": id, "status": to }), false)
+        }
+    };
+    let trash_id = id.clone();
+    let trash = rsx! {
+        button {
+            class: "btn danger",
+            id: "tv-trash",
+            title: "Take it off the board. The trash keeps it for 30 days, to put back.",
+            onclick: move |_| app.trash_ticket(&trash_id),
+            {icon(I::Trash)}
+            span { "Move to trash" }
+        }
+    };
+    let edit = rsx! {
+        button { class: "btn", id: "tv-edit", title: "Change the ticket (e)", onclick: move |_| app.edit_open_ticket(), {icon(I::Edit)} span { "Edit" } kbd { class: "keys-only", "E" } }
+    };
+    rsx! {
+        div { class: "tv-actions", id: "tv-actions",
+            match status.as_str() {
+                "backlog" => rsx! {
+                    {trash}
+                    span { class: "spacer" }
+                    {edit}
+                    button { class: "btn primary", id: "tv-pickup", title: "Pick it up: move it to In progress", onclick: mv("ready"), span { "Pick up" } {icon(I::Chev)} }
+                },
+                "ready" => rsx! {
+                    {trash}
+                    button { class: "btn", id: "tv-backlog", title: "Put it back in the backlog", onclick: mv("backlog"), span { "To backlog" } }
+                    span { class: "spacer" }
+                    {edit}
+                    button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Play)} span { if starting { "Starting…" } else { "Start" } } }
+                },
+                "working" | "shipping" => rsx! {
+                    span { class: "tv-dim", "Its dev moves it from here." }
+                    span { class: "spacer" }
+                    button { class: "btn danger", id: "tv-takeback", title: "Stop its dev and make the ticket ready again", onclick: op("take_back"), span { "Take back" } }
+                },
+                "failed" => rsx! {
+                    {trash}
+                    span { class: "spacer" }
+                    button { class: "btn", id: "tv-backlog", onclick: mv("backlog"), span { "To backlog" } }
+                    button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                },
+                _ => rsx! {
+                    {trash}
+                    span { class: "spacer" }
+                    span { class: "tv-dim", "Done {ago(ticket.updated as f64)}" }
+                },
             }
         }
     }
@@ -1044,6 +1539,38 @@ pub fn EditorDialog() -> Element {
                             placeholder: "What a go does: merge into main and push; run ./deploy.sh and check the site; open a pull request… Left empty, a go merges the work into the repository's branch and stops there.",
                             value: "{draft.ship_plan}",
                             oninput: move |ev| set(|d, v| d.ship_plan = v, ev.value()),
+                        }
+                    }
+                    // Whether it waits for a go: on unless it's turned off for this ticket.
+                    div { class: if draft.skip_review { "tk-field tk-review off" } else { "tk-field tk-review" },
+                        span { "Review" }
+                        div { class: "tk-review-row",
+                            div { class: "viewsw tk-seg", id: "tk-review", role: "group", "aria-label": "Whether it waits for your review",
+                                button {
+                                    class: if !draft.skip_review { "on" },
+                                    id: "tk-review-needs",
+                                    r#type: "button",
+                                    "aria-pressed": "{!draft.skip_review}",
+                                    onclick: move |_| set(|d, _| d.skip_review = false, String::new()),
+                                    "Needs your review"
+                                }
+                                button {
+                                    class: if draft.skip_review { "on" },
+                                    id: "tk-review-skip",
+                                    r#type: "button",
+                                    "aria-pressed": "{draft.skip_review}",
+                                    onclick: move |_| set(|d, _| d.skip_review = true, String::new()),
+                                    {icon(I::Skip)}
+                                    "Ship when done"
+                                }
+                            }
+                            p { class: "tk-review-says",
+                                if draft.skip_review {
+                                    "Its dev ships it by the ship plan as soon as it has verified the work, without waiting for your go. It still writes its review, to read afterwards; what it can't verify or ship ends as failed."
+                                } else {
+                                    "Its dev puts the work up for your go or no go, and ships on a go."
+                                }
+                            }
                         }
                     }
                 }

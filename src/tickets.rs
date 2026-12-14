@@ -67,7 +67,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 tighten or add to a ticket, or when what you've learned here makes one \
                 wrong. `status` moves it between backlog, ready and done by hand. Nothing \
                 starts and no dev is told: a dev that already has the ticket was given it as \
-                it was. Say what you changed, by id."
+                it was. `skip_review` is the user's choice alone: give it only when they \
+                asked, of this ticket, that it ship without their review (or get it back). \
+                Say what you changed, by id."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -84,6 +86,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "details": { "type": "string", "description": "What to build and why, with the context a dev needs" },
                     "acceptance": { "type": "string", "description": "What has to be true for it to be done, as a checklist" },
                     "ship_plan": { "type": "string", "description": "Exactly what a go does: where it's merged, whether it's pushed, how it's deployed and checked" },
+                    "skip_review": { "type": "boolean", "description": "true: the ticket ships as soon as its dev is done, without the user's go. Only when the user asked for that for this ticket, never on your own judgement; false puts the review back. Not while a dev has the ticket" },
                     "status": { "type": "string", "enum": ["backlog", "ready", "done"] }
                 },
                 "required": ["ticket"]
@@ -104,7 +107,8 @@ fn definition() -> ToolDefinition {
             and a ship plan that says exactly what a go does. One ticket is one reviewable \
             change in one repository: split work that isn't. `repos` defaults to this \
             repository. They go in the backlog unless `status` is ready. Nothing starts: the \
-            user starts work from the board. Show the user what you wrote, by id. \
+            user starts work from the board. Every ticket is reviewed by the user before it \
+            ships; `skip_review` is only for one the user said ships without their review. Show the user what you wrote, by id. \
             edit_ticket changes one that's already there."
             .into(),
         parameters: json!({
@@ -126,7 +130,8 @@ fn definition() -> ToolDefinition {
                             "effort": { "type": "string", "description": "How big it is: S, M or L" },
                             "details": { "type": "string", "description": "What to build and why, with the context a dev needs" },
                             "acceptance": { "type": "string", "description": "What has to be true for it to be done, as a checklist" },
-                            "ship_plan": { "type": "string", "description": "Exactly what a go does: where it's merged, whether it's pushed, how it's deployed and checked" }
+                            "ship_plan": { "type": "string", "description": "Exactly what a go does: where it's merged, whether it's pushed, how it's deployed and checked" },
+                            "skip_review": { "type": "boolean", "description": "true: the ticket ships as soon as its dev is done, without the user's go. Only when the user asked for that for this ticket, never on your own judgement: left out, the user reviews it before it ships" }
                         },
                         "required": ["title"]
                     }
@@ -168,7 +173,7 @@ pub fn summarize(name: &str, args: &Value) -> String {
         EDIT => {
             let changed: Vec<&str> = FIELDS
                 .iter()
-                .chain(&["repos", "details", "status"])
+                .chain(&["repos", "details", "status", "skip_review"])
                 .copied()
                 .filter(|key| args.get(key).is_some_and(|v| !v.is_null()))
                 .collect();
@@ -263,7 +268,7 @@ pub fn requests(args: &Value, cwd: &Path) -> Result<Vec<Value>, String> {
                 "" => text("description"),
                 details => details,
             };
-            Ok(json!({
+            let mut request = json!({
                 "op": "save",
                 "title": title.trim(),
                 "project": text("project"),
@@ -273,7 +278,12 @@ pub fn requests(args: &Value, cwd: &Path) -> Result<Vec<Value>, String> {
                 "acceptance": text("acceptance"),
                 "ship_plan": text("ship_plan"),
                 "status": status,
-            }))
+            });
+            // Only a ticket that says so in as many words: anything else is reviewed.
+            if fields.get("skip_review").and_then(Value::as_bool) == Some(true) {
+                request["skip_review"] = json!(true);
+            }
+            Ok(request)
         })
         .collect()
 }
@@ -313,6 +323,11 @@ pub fn edit_request(args: &Value) -> Result<Value, String> {
     }
     if let Some(repos) = repos(args.get("repos")) {
         request["repos"] = json!(repos);
+    }
+    match args.get("skip_review") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(skip)) => request["skip_review"] = json!(skip),
+        Some(_) => return Err("`skip_review` is true or false.".into()),
     }
     match text(args, "status") {
         "" => {}
@@ -553,6 +568,16 @@ mod tests {
             assert!(refused.contains(why), "{refused}");
         }
         assert_eq!(requests[0]["op"], "save");
+        // A ticket is reviewed unless it says, as a boolean, that it isn't.
+        assert!(requests.iter().all(|r| r.get("skip_review").is_none()));
+        let skips = json!({ "tickets": [
+            { "title": "a", "skip_review": true },
+            { "title": "b", "skip_review": false },
+            { "title": "c", "skip_review": "yes" },
+        ] });
+        let skips = super::requests(&skips, &inner).unwrap();
+        assert_eq!(skips[0]["skip_review"], true);
+        assert!(skips[1].get("skip_review").is_none() && skips[2].get("skip_review").is_none());
         assert_eq!(describe(TOOL, &args), "Write 3 tickets");
         assert_eq!(summarize(TOOL, &args), "Rate limits · Dark mode · Both");
         let _ = std::fs::remove_dir_all(&dir);
@@ -586,7 +611,20 @@ mod tests {
             cleared,
             json!({ "op": "save", "ticket": "T-3", "acceptance": "" })
         );
+        // Whether it ships without review is changed either way, and only by a boolean.
+        assert_eq!(
+            edit_request(&json!({ "ticket": "T-3", "skip_review": false })).unwrap(),
+            json!({ "op": "save", "ticket": "T-3", "skip_review": false })
+        );
+        assert_eq!(
+            edit_request(&json!({ "ticket": "T-3", "skip_review": true })).unwrap()["skip_review"],
+            true
+        );
         for (args, why) in [
+            (
+                json!({ "ticket": "T-3", "skip_review": "yes" }),
+                "true or false",
+            ),
             (json!({ "title": "No id" }), "which to change"),
             (json!({ "ticket": "T-3" }), "Nothing to change"),
             (json!({ "ticket": "T-3", "title": " " }), "keeps a title"),

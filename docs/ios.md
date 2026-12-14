@@ -101,7 +101,9 @@ open it:
   ship plan?") before it ships; **No go…** takes your feedback first, which a fresh worker gets.
 
 **+ Ticket** writes a new one (title, project, effort, where it goes, repositories,
-description, acceptance and ship plan). **Devs** lists the board's, the factory's own machine
+description, acceptance and ship plan). Its form has **Needs your review**: off, the ticket
+ships as soon as its dev is done, without waiting for your go (the dev still writes its
+review, to read afterwards), and its card says it ships without review. **Devs** lists the board's, the factory's own machine
 first: take on a dev that's running on the factory's machine but not on the board, start one
 in a repository there, start a stopped one again, or remove one (its session keeps running).
 A dev on another of your machines is for the factory there. The **trash**

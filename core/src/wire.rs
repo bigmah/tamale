@@ -471,6 +471,10 @@ pub struct Dev {
     pub headline: String,
     /// The review as the dev wrote it (markdown, its artifact in it), once it has.
     pub review: String,
+    /// Whether the ticket ships without the user's review: the dev goes from its review
+    /// straight to shipping, with no verdict to wait for.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_review: bool,
 }
 
 /// A factory's board (see tamale's `docs/factory.md`): its tickets, the devs it hands them
@@ -509,6 +513,19 @@ pub struct Ticket {
     pub ship_plan: String,
     /// What has to be true for it to be done.
     pub acceptance: String,
+    /// Whether it ships as soon as its dev is done, without the user's go: off unless the
+    /// user chose it for this ticket.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_review: bool,
+    /// The description, the acceptance criteria and the ship plan as a page shows them:
+    /// their markdown drawn. Empty where nothing is written, and from a board that's only
+    /// read (a chef's, one on disk).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description_html: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub acceptance_html: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ship_plan_html: String,
     /// `backlog`, `ready`, `working`, `review`, `shipping`, `done` or `failed`.
     pub status: String,
     /// The dev it's assigned to, by its id on the board; empty if none.

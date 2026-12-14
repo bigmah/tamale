@@ -343,6 +343,7 @@ struct TicketRow: View {
                     .foregroundStyle(Theme.dim)
                 if !ticket.effort.isEmpty { Chip(text: ticket.effort) }
                 if !ticket.project.isEmpty { Chip(text: ticket.project) }
+                if ticket.skipReview { NoReviewChip() }
                 Spacer(minLength: 4)
                 if ticket.round > 1 {
                     Text("round \(ticket.round)").font(.caption2).foregroundStyle(Theme.faint)
@@ -425,6 +426,21 @@ struct Chip: View {
             .padding(.vertical, 1)
             .foregroundStyle(Theme.dim)
             .background(Theme.surface3, in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// On the card of a ticket that ships without review.
+struct NoReviewChip: View {
+    var body: some View {
+        Label("no review", systemImage: "forward.fill")
+            .labelStyle(.titleAndIcon)
+            .font(.caption2.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .foregroundStyle(Theme.warning)
+            .background(Theme.warning.opacity(0.15), in: Capsule())
+            .accessibilityLabel("Ships without review")
     }
 }
 

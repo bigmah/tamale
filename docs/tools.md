@@ -127,6 +127,12 @@ Two more tools read and change what's there:
   `backlog`, `ready` or `done`. The rest stays as it was. It doesn't start a ticket, give a
   verdict or delete one: those are yours, on the board.
 
+A ticket may also carry `skip_review: true`: it [ships without
+review](factory.md#shipping-without-review), as soon as its dev is done. That's your choice
+for a ticket, not the model's: `create_tickets` and `edit_ticket` are told to set it only
+when you asked for it of that ticket, and `read_tickets` says which tickets have it. It
+can't be changed while a dev has the ticket.
+
 How they're carried out and what they ask:
 
 - With the factory running, they're asked of it as its page asks, so the board shows the
@@ -137,10 +143,10 @@ How they're carried out and what they ask:
 
 | | |
 | --- | --- |
-| `tamale tickets add` | Writes the tickets on stdin: a JSON array of them, or `{"tickets": [...], "status": "ready"}` |
+| `tamale tickets add` | Writes the tickets on stdin: a JSON array of them, or `{"tickets": [...], "status": "ready"}`. `"skip_review": true` on one has it ship without review |
 | `tamale tickets list [status]` | Lists the board, or the tickets in a status (`trash` for the trash) |
-| `tamale tickets show <id>` | Prints one ticket in full, with its review once it's up |
-| `tamale tickets edit <id>` | Changes one: a JSON object on stdin with the fields to replace |
+| `tamale tickets show <id>` | Prints one ticket in full, with whether it waits for your review, and the dev's review once it's up |
+| `tamale tickets edit <id>` | Changes one: a JSON object on stdin with the fields to replace (`"skip_review"`: `true` or `false`) |
 | `tamale tickets rm <id>` | Moves one to the board's trash, where it stays 30 days |
 
 ```sh

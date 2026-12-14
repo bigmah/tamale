@@ -83,6 +83,11 @@ pub struct Ticket {
     pub description: String,
     pub ship_plan: String,
     pub acceptance: String,
+    /// Whether it ships without the user's review: its dev does the work, verifies it and
+    /// writes its review as for any ticket, then ships by the ship plan with no go to wait
+    /// for. Off unless the user asked for it, and absent from the file while it's off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub skip_review: bool,
     pub status: Status,
     /// The dev it's assigned to, by its id here; empty if none.
     pub dev: String,
@@ -102,6 +107,10 @@ pub struct Ticket {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_false(on: &bool) -> bool {
+    !*on
 }
 
 /// How long a ticket stays in the trash before it's gone for good.
@@ -175,6 +184,7 @@ pub struct Fields {
     pub description: Option<String>,
     pub ship_plan: Option<String>,
     pub acceptance: Option<String>,
+    pub skip_review: Option<bool>,
 }
 
 impl Fields {
@@ -196,6 +206,9 @@ impl Fields {
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty())
                 .collect();
+        }
+        if let Some(skip) = self.skip_review {
+            ticket.skip_review = skip;
         }
     }
 }
@@ -408,6 +421,16 @@ pub fn path() -> Result<PathBuf> {
         .join("board.json"))
 }
 
+/// What a ticket that ships without review says of that to its dev, in the ticket's own
+/// text: a dev that doesn't know the option (an older tamale) reads it too, and by putting
+/// the work up as it always does it waits for a go, which is the safe way to be wrong.
+pub const SKIPS_REVIEW: &str = "not needed. The user chose that this ticket ships as soon as \
+    it's done, without their go. Do the work and verify it as you would before any review, \
+    put it up with submit_review and write the review all the same (it's what the user reads \
+    afterwards), and the go to ship follows at once. If you can't verify it against every \
+    acceptance criterion, or shipping fails, don't ship it: call finish_ticket with `failed` \
+    and say why";
+
 impl Ticket {
     /// The ticket as a dev is given it.
     pub fn prompt(&self) -> String {
@@ -420,6 +443,9 @@ impl Ticket {
         line("Project", &self.project);
         line("Repositories", &self.repos.join(", "));
         line("Effort", &self.effort);
+        if self.skip_review {
+            line("Review", SKIPS_REVIEW);
+        }
         out.push('\n');
         let mut section = |heading: &str, body: &str, missing: &str| {
             let body = body.trim();
@@ -659,5 +685,49 @@ mod tests {
         assert!(!prompt.contains("Effort"), "{prompt}");
         assert!(prompt.contains("## Description\n\nLimit /search."));
         assert!(prompt.contains("## Ship plan\n\n(none written: merge"));
+        // An ordinary ticket says nothing of its review: it waits for one, as ever.
+        assert!(!prompt.contains("Review"), "{prompt}");
+    }
+
+    #[test]
+    fn a_ticket_that_skips_review_says_so_to_its_dev() {
+        let ticket = Ticket {
+            id: "T-5".into(),
+            title: "Bump the copyright year".into(),
+            skip_review: true,
+            ..Ticket::default()
+        };
+        let prompt = ticket.prompt();
+        assert!(prompt.contains("- Review: not needed."), "{prompt}");
+        // It still writes its review, which is what's read afterwards, and what it can't
+        // verify or ship ends as failed rather than shipped.
+        assert!(prompt.contains("submit_review") && prompt.contains("write the review"));
+        assert!(prompt.contains("finish_ticket with `failed`"), "{prompt}");
+    }
+
+    #[test]
+    fn a_board_written_before_tickets_could_skip_review_reads_as_it_was() {
+        // No `skip_review` in the file: every ticket needs its review, as it did.
+        let old = r#"{ "tickets": [{ "id": "T-1", "title": "Rate limits", "status": "ready" }],
+            "devs": [], "next_ticket": 1, "next_dev": 0 }"#;
+        let mut board: Board = serde_json::from_str(old).unwrap();
+        assert!(!board.tickets[0].skip_review);
+        // And one that needs its review is written as it always was.
+        let written = serde_json::to_string(&board).unwrap();
+        assert!(!written.contains("skip_review"), "{written}");
+        // It's set as any field is, kept by an edit that doesn't give it, and read back.
+        let skip = |on| Fields {
+            skip_review: Some(on),
+            ..Fields::default()
+        };
+        assert!(board.edit_ticket("1", skip(true), 20));
+        assert!(board.edit_ticket("1", fields("Rate limits on search"), 21));
+        assert!(board.ticket("1").unwrap().skip_review);
+        let written = serde_json::to_string(&board).unwrap();
+        assert!(written.contains("\"skip_review\":true"), "{written}");
+        let read: Board = serde_json::from_str(&written).unwrap();
+        assert_eq!(read, board);
+        assert!(board.edit_ticket("1", skip(false), 22));
+        assert!(!board.ticket("1").unwrap().skip_review);
     }
 }

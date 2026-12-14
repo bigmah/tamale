@@ -73,7 +73,8 @@ const SECOND_REVIEW: &str = r#"**Round 2: the limit is configurable now, as aske
 Everything from the first round still holds; `cargo test` passes (49)."#;
 
 impl Shop {
-    /// A board in `dir` with tickets in every column and two stand-in devs. The review that's
+    /// A board in `dir` with a ticket in every status (two of them shipping without
+    /// review) and three stand-in devs. The review that's
     /// up, and the ones the devs put up later, are of the change in `worktree` since `base`.
     pub(crate) fn stand_in(
         dir: &Path,
@@ -94,34 +95,55 @@ impl Shop {
             "Rate limits on search",
             json!({
                 "project": "api", "effort": "M", "repos": ["~/dev/api"],
-                "description": "Clients hammer `/api/search`. Limit each client to 10 requests a second.",
-                "acceptance": "- A client past 10 requests a second gets a 429\n- The 429 says when to retry\n- Clients don't share a limit\n- The existing search tests pass",
-                "ship_plan": "Merge into main and push.",
+                "description": "Clients hammer `/api/search`. Limit each client to **10 requests a second**.\n\nKey the limit by the client's API key, and by its address when there's none. `src/search.rs` is where the query runs.",
+                "acceptance": "- A client past 10 requests a second gets a `429`\n- The `429` says when to retry (`Retry-After`)\n- Clients don't share a limit\n- The existing search tests pass",
+                "ship_plan": "Merge into `main` and push.",
             }),
         );
         ticket(
             "Dark mode for the dashboard",
-            json!({ "project": "web", "effort": "L", "description": "Follow the system setting, with a switch in the header." }),
+            json!({
+                "project": "web", "effort": "L", "repos": ["~/dev/web"],
+                "description": "Follow the system setting, with a switch in the header.\n\n- The palette is in `src/theme.css`: add a dark set of the same variables.\n- The switch remembers the choice (`localStorage`), and *system* is the default.\n\nOut of scope: the charts, which have colours of their own.",
+                "acceptance": "- The dashboard follows `prefers-color-scheme`\n- The header's switch overrides it, and the choice survives a reload\n- No text falls under 4.5:1 contrast in either theme",
+                "ship_plan": "1. Merge into `main`.\n2. Run `./deploy.sh web` and check https://example.com/dashboard in both themes.",
+            }),
         );
         ticket(
             "Fix the flaky login test",
-            json!({ "project": "api", "effort": "S", "acceptance": "- `cargo test login` passes 50 times in a row" }),
+            json!({ "project": "api", "effort": "S", "repos": ["~/dev/api"], "description": "`login_expires` fails about one run in twenty: it reads the clock twice.", "acceptance": "- `cargo test login` passes 50 times in a row" }),
         );
         ticket(
             "Paginate the audit log",
-            json!({ "project": "api", "effort": "M" }),
+            json!({
+                "project": "api", "effort": "M", "repos": ["~/dev/api", "~/dev/web"],
+                "description": "`GET /api/audit` returns every row, which is past 40 MB for the oldest accounts.\n\nPage it by a cursor, not an offset:\n\n```http\nGET /api/audit?after=evt_9f2c&limit=100\n```\n\nThe page's last event id is the next cursor. See [the API guide](https://example.com/guide#paging) for how the other lists do it.\n\n> Open question: whether `limit` is capped at 100 or 500.",
+                "acceptance": "- [ ] A request without `limit` returns 100 rows\n- [ ] `after` continues from that event, with none skipped or repeated\n- [ ] The last page says there's no next one\n- [ ] The web client's audit view loads more as it scrolls",
+            }),
         );
         ticket(
             "Export invoices as CSV",
-            json!({ "project": "web", "effort": "S" }),
+            json!({ "project": "web", "effort": "S", "repos": ["~/dev/web"], "skip_review": true, "description": "A **Download CSV** button on the invoices page, with the columns the table shows.", "acceptance": "- The file opens in a spreadsheet with one row an invoice\n- Amounts are plain numbers, dates ISO 8601" }),
         );
         ticket(
             "Drop the legacy /v1 routes",
-            json!({ "project": "api", "effort": "S" }),
+            json!({ "project": "api", "effort": "S", "repos": ["~/dev/api"], "skip_review": true, "description": "Nothing has called `/v1` since March. Remove the routes and their handlers.", "acceptance": "- No `/v1` route is left in `src/routes.rs`\n- `cargo test` passes", "ship_plan": "Merge into `main` and push." }),
         );
         ticket(
             "Cache avatars at the edge",
-            json!({ "project": "web", "effort": "M" }),
+            json!({ "project": "web", "effort": "M", "repos": ["~/dev/web"], "description": "Serve `/avatars/*` from the CDN, purged when one changes.", "acceptance": "- An avatar is served from the edge on its second request\n- A new upload shows within a minute", "ship_plan": "Run `./deploy.sh cdn` and check a purge goes through." }),
+        );
+        ticket(
+            "Bump the copyright year in the footer",
+            json!({ "project": "docs", "effort": "S", "repos": ["~/dev/docs"], "skip_review": true, "description": "The footer of every page says last year.", "acceptance": "- Every page's footer has this year", "ship_plan": "Merge into `main`; the site builds itself from there." }),
+        );
+        ticket(
+            "Add a health check endpoint",
+            json!({ "project": "api", "effort": "S", "repos": ["~/dev/api"], "description": "`GET /healthz` answers `200` with the build's commit once the database answers a ping.", "acceptance": "- `200` and the commit when all is well\n- `503` while the database can't be reached" }),
+        );
+        ticket(
+            "Tidy the README badges",
+            json!({ "project": "web", "effort": "S" }),
         );
         let (mut lines, mut inboxes) = (Vec::new(), Vec::new());
         {
@@ -129,6 +151,7 @@ impl Shop {
             for (cwd, model) in [
                 ("~/dev/api", "Claude Opus 5.5"),
                 ("~/dev/web", "Claude Sonnet 5.5"),
+                ("~/dev/docs", "Claude Opus 5.5"),
             ] {
                 let id = state
                     .board
@@ -216,6 +239,35 @@ impl Shop {
                 "The CDN's API rejected the purge key: it needs a new one.",
                 20_000,
             );
+            set(
+                &mut state,
+                "T-8",
+                Status::Shipping,
+                "dev-3",
+                "Shipping without review, as the ticket says.",
+                60,
+            );
+            set(&mut state, "T-9", Status::Ready, "", "", 3000);
+            set(&mut state, "T-10", Status::Ready, "dev-2", "", 5000);
+            // The two that ship without review kept what their devs wrote of them.
+            for (id, text) in [
+                (
+                    "T-6",
+                    "**The `/v1` routes are gone.** Nothing referred to them outside their own tests.\n\n- `src/routes.rs` loses the four `/v1` routes; `src/v1.rs` is deleted.\n- `cargo test` passes (212), and `rg /v1 src` finds nothing.\n\nShipped by the ship plan: merged into `main` and pushed.",
+                ),
+                (
+                    "T-8",
+                    "**Every footer has this year.** It was written once, in `layouts/footer.html`, and now it's the build's year.\n\n- Checked each of the 14 pages of a local build.\n\nShipping merges into `main`; the site builds itself from there.",
+                ),
+            ] {
+                state.board.ticket_mut(id).unwrap().review = Some(Review {
+                    round: 1,
+                    headline: "Verified against its criteria".into(),
+                    text: text.into(),
+                    branch: "tamale/unreviewed".into(),
+                    ..Review::default()
+                });
+            }
             state.board.ticket_mut("T-1").unwrap().review = Some(Review {
                 round: 1,
                 headline: "Rate limits on search, with tests".into(),
@@ -238,6 +290,13 @@ impl Shop {
                     "T-2",
                     "working",
                     "Worker 4821 is working on tamale/dark-mode",
+                    true,
+                ),
+                (
+                    "dev-3",
+                    "T-8",
+                    "shipping",
+                    "Merge tamale/copyright-year into main",
                     true,
                 ),
             ] {
@@ -352,6 +411,31 @@ async fn stand_in_dev(
                     "",
                 );
                 tokio::time::sleep(STEP * 2).await;
+                // One that ships without review goes straight on, its review written.
+                if message["skip_review"].as_bool() == Some(true) {
+                    let wrote =
+                        "**Done, and verified against each criterion.** Nothing waits for a go.";
+                    says(
+                        &shop,
+                        &ticket,
+                        "shipping",
+                        round,
+                        "Merge tamale/unreviewed into main",
+                        wrote,
+                        "Verified against its criteria",
+                    );
+                    tokio::time::sleep(STEP * 2).await;
+                    says(
+                        &shop,
+                        &ticket,
+                        "shipped",
+                        round,
+                        "",
+                        wrote,
+                        "Merged into main (7c1d0e9), unreviewed as the ticket says.",
+                    );
+                    continue;
+                }
                 says(
                     &shop,
                     &ticket,

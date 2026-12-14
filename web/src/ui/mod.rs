@@ -188,6 +188,10 @@ fn on_key(app: App, key: &Key) -> bool {
     if approval_key(app, key) || question_key(app, key) {
         return true;
     }
+    // A ticket that's open takes a few keys of its own, outside its fields.
+    if !key.in_field && !mod_ && !key.alt && app.ticket_key(&key.key) {
+        return true;
+    }
     // Typing anywhere that isn't a field goes to the prompt.
     if key.in_field || mod_ || key.alt || key.key.chars().count() != 1 || overlay {
         return false;

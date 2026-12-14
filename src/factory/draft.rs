@@ -251,6 +251,10 @@ mod tests {
         assert_eq!(other["description"], "d");
         assert_eq!(other["effort"], "");
         assert_eq!(other["repos"], json!(["a", "b"]));
+        // Whether a ticket ships without review is the user's to say, in the form: a draft
+        // that says so isn't heard.
+        let keen = parse(r#"{"title": "x", "skip_review": true}"#).unwrap();
+        assert!(keen.get("skip_review").is_none(), "{keen}");
         for unreadable in ["", "I can't.", "{not json}", r#"{"title": " "}"#, "} {"] {
             assert!(parse(unreadable).is_err(), "{unreadable}");
         }

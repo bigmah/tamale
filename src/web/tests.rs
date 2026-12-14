@@ -1730,9 +1730,18 @@ async fn a_dev_takes_tickets_and_verdicts_and_a_factory_what_its_board_asks() {
     handle(&server.shared, id, ticket);
     assert!(matches!(
         server.events.recv().await,
-        Some(WebEvent::Ticket { id, title, text })
+        Some(WebEvent::Ticket { id, title, text, skip_review: false })
             if id == "T-3" && title == "Rate limits" && text == "# Ticket T-3"
     ));
+    // One that ships without review says so, as a boolean and nothing else.
+    for (said, skips) in [(json!(true), true), (json!("true"), false)] {
+        let ticket = json!({ "t": "ticket", "id": "T-4", "text": "# T-4", "skip_review": said });
+        handle(&server.shared, id, ticket);
+        assert!(matches!(
+            server.events.recv().await,
+            Some(WebEvent::Ticket { skip_review, .. }) if skip_review == skips
+        ));
+    }
     let no_go = json!({ "t": "verdict", "go": false, "feedback": "Use a bucket" });
     handle(&server.shared, id, no_go);
     assert!(matches!(
@@ -1890,7 +1899,7 @@ async fn fake_factory_page() {
                 summary: String::new(),
                 description: "Look at the board".into(),
                 output: Some((
-                    "7 tickets (1 in review, 1 working, 1 ready, 2 in the backlog)".into(),
+                    "10 tickets (1 in review, 2 working, 3 ready, 2 in the backlog)".into(),
                     false,
                 )),
             },
@@ -2037,6 +2046,7 @@ async fn fake_dev_page() {
         base: base.clone(),
         headline: "Rate limits on search, with tests".into(),
         review: review.into(),
+        ..wire::Dev::default()
     };
     fn page<'a>(
         entries: &'a [Entry],

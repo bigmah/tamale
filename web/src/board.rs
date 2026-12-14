@@ -49,6 +49,8 @@ pub struct BoardUi {
     pub repos: Option<RepoPicker>,
     /// Whether the trash is open.
     pub trash: bool,
+    /// Whether the devs under the columns are folded down to a line.
+    pub devs_folded: bool,
 }
 
 /// What of an open ticket is on screen when it has a change to read: the dev's review, the
@@ -185,6 +187,8 @@ pub struct Draft {
     pub description: String,
     pub acceptance: String,
     pub ship_plan: String,
+    /// Whether it ships as soon as its dev is done, without the user's review.
+    pub skip_review: bool,
     /// Where a new ticket goes: the backlog, or picked up.
     pub status: String,
     /// A sentence or two on what's wanted, for the factory to fill the form in from.
@@ -205,6 +209,7 @@ impl Draft {
             description: ticket.description.clone(),
             acceptance: ticket.acceptance.clone(),
             ship_plan: ticket.ship_plan.clone(),
+            skip_review: ticket.skip_review,
             status: ticket.status.clone(),
             ..Draft::default()
         }
@@ -262,6 +267,7 @@ impl Draft {
             "description": self.description,
             "acceptance": self.acceptance,
             "ship_plan": self.ship_plan,
+            "skip_review": self.skip_review,
         });
         if self.id.is_empty() {
             request["status"] = json!(self.status);
@@ -347,6 +353,229 @@ pub fn column<'a>(factory: &'a Factory, statuses: &[&str]) -> Vec<&'a Ticket> {
     tickets
 }
 
+/// The tickets beside `id` in its column, as the column lists them: the one before it and
+/// the one after, to go to without closing the one that's open.
+pub fn neighbors(factory: &Factory, id: &str) -> (Option<String>, Option<String>) {
+    for (_, _, statuses) in COLUMNS {
+        let tickets = column(factory, statuses);
+        if let Some(at) = tickets.iter().position(|t| t.id == id) {
+            let beside =
+                |at: Option<usize>| at.and_then(|at| tickets.get(at)).map(|t| t.id.clone());
+            return (beside(at.checked_sub(1)), beside(Some(at + 1)));
+        }
+    }
+    (None, None)
+}
+
+/// Whether a ticket can still be written: a dev hasn't been given it yet.
+pub fn can_edit(status: &str) -> bool {
+    matches!(status, "backlog" | "ready")
+}
+
+/// How Start stands for a ticket that could be started: whether there's anyone, or
+/// anywhere, for it to go, and what the picker and the button say of that.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Start {
+    /// Nothing to start it with: no dev, and no repository to find or start one in.
+    pub blocked: bool,
+    /// What stands in for a dev while none is picked.
+    pub nobody: String,
+    /// What Start will do.
+    pub hint: String,
+}
+
+/// With no dev, Start finds it one: the dev in the repository it's for, or a new one
+/// started there.
+pub fn start_of(ticket: &Ticket) -> Start {
+    let repo = first_repo(ticket);
+    let (nobody, hint) = match (&repo, ticket.dev.is_empty()) {
+        (_, false) => (
+            "No dev yet".to_string(),
+            "Send it to its dev, which starts on it".to_string(),
+        ),
+        (Some(repo), true) => (
+            format!("A dev in {repo}"),
+            format!("Give it to the dev in {repo}, starting one there if there's none"),
+        ),
+        (None, true) => (
+            "No dev yet".to_string(),
+            "Give it to a dev first, or say which repository it's for".to_string(),
+        ),
+    };
+    Start {
+        blocked: ticket.dev.is_empty() && repo.is_none(),
+        nobody,
+        hint,
+    }
+}
+
+/// What a ticket's dev is saying of it right now, beyond the ticket's own note.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Watch {
+    /// What the dev is doing, while it works on this ticket.
+    pub step: String,
+    /// The dev waits on the user in its own session: an approval, or a question.
+    pub needs: bool,
+    /// The dev's sign-in ran out in the middle of it.
+    pub signed_out: bool,
+    /// The dev can't be reached, and the ticket is its to move.
+    pub unreachable: bool,
+}
+
+impl Watch {
+    /// What's wrong, in a sentence each, for the user to act on.
+    pub fn warnings(&self) -> Vec<&'static str> {
+        [
+            (
+                self.needs,
+                "Its dev is waiting on you: an approval or a question, in the dev's session.",
+            ),
+            (
+                self.signed_out,
+                "Its dev's sign-in ran out. Sign in again on its machine (its session offers to), and it goes on from where it stopped.",
+            ),
+            (self.unreachable, "Its dev can't be reached right now."),
+        ]
+        .into_iter()
+        .filter_map(|(on, said)| on.then_some(said))
+        .collect()
+    }
+}
+
+pub fn watch(ticket: &Ticket, dev: Option<&FactoryDev>) -> Watch {
+    let Some(dev) = dev else {
+        return Watch::default();
+    };
+    let status = ticket.status.as_str();
+    let at_work = matches!(status, "working" | "shipping");
+    let on_it = dev.ticket == ticket.id;
+    Watch {
+        step: if at_work && on_it {
+            dev.step.clone()
+        } else {
+            String::new()
+        },
+        needs: dev.state == "approval" && on_it && status != "review",
+        signed_out: dev.state == "signin" && on_it && at_work,
+        unreachable: dev.state == "offline"
+            && matches!(status, "ready" | "working" | "shipping" | "review"),
+    }
+}
+
+/// One step of a ticket's life, as its view draws the line of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    /// Behind it.
+    Past,
+    /// Where it is.
+    Now,
+    /// Still to come.
+    Ahead,
+    /// Not on its way: the review of a ticket that ships without one.
+    Skipped,
+    /// Where it failed.
+    Failed,
+}
+
+/// A ticket's life, a step at a time: `(status, what it's called, where the ticket is with
+/// it)`. A ticket that failed did so at work, or, if a review was put up, in shipping;
+/// failed isn't a step of its own, it's where the line stops.
+pub fn life(ticket: &Ticket) -> Vec<(&'static str, &'static str, Step)> {
+    const LIFE: [(&str, &str); 6] = [
+        ("backlog", "Backlog"),
+        ("ready", "Ready"),
+        ("working", "Working"),
+        ("review", "Review"),
+        ("shipping", "Shipping"),
+        ("done", "Done"),
+    ];
+    let failed = ticket.status == "failed";
+    let at = match ticket.status.as_str() {
+        "failed" if ticket.review.is_some() => "shipping",
+        "failed" => "working",
+        status => status,
+    };
+    let now = LIFE
+        .iter()
+        .position(|(status, _)| *status == at)
+        .unwrap_or(0);
+    LIFE.iter()
+        .enumerate()
+        .map(|(i, (status, label))| {
+            let step = match i.cmp(&now) {
+                std::cmp::Ordering::Equal if failed => Step::Failed,
+                // Done is an end, not somewhere it's still at.
+                std::cmp::Ordering::Equal if *status == "done" => Step::Past,
+                std::cmp::Ordering::Equal => Step::Now,
+                _ if *status == "review" && ticket.skip_review => Step::Skipped,
+                std::cmp::Ordering::Less => Step::Past,
+                std::cmp::Ordering::Greater => Step::Ahead,
+            };
+            (*status, *label, step)
+        })
+        .collect()
+}
+
+/// Where a dev stands, as its card under the board says it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Standing {
+    /// What its dot shows: a dev's `state`, or `review` for one whose work waits.
+    pub dot: &'static str,
+    /// In a word or two: free, working, needs you, needs sign-in, can't be reached, stopped.
+    pub words: &'static str,
+    /// Whether it's the user it waits for, and for what.
+    pub needs: Option<&'static str>,
+}
+
+/// A dev's standing: its session's state, and where it is with its ticket.
+pub fn standing(dev: &FactoryDev) -> Standing {
+    let busy = matches!(dev.phase.as_str(), "working" | "review" | "shipping");
+    let (dot, words, needs) = match (dev.state.as_str(), dev.phase.as_str()) {
+        ("offline", _) if dev.restart => ("offline", "stopped", None),
+        ("offline", _) => ("offline", "can't be reached", None),
+        ("approval", _) => (
+            "approval",
+            "needs you",
+            Some("An approval or a question waits in its session."),
+        ),
+        ("signin", _) => (
+            "signin",
+            "needs sign-in",
+            Some("Its sign-in ran out: sign in again on its machine, and it goes on."),
+        ),
+        (_, "review") => (
+            "review",
+            "needs you",
+            Some("Its work is up for your go or no go."),
+        ),
+        ("working", "shipping") => ("shipping", "shipping", None),
+        ("working", _) => ("working", "working", None),
+        // Between turns, with a ticket in hand.
+        (_, _) if busy => ("idle", "paused", None),
+        _ => ("idle", "free", None),
+    };
+    Standing { dot, words, needs }
+}
+
+/// The ticket a dev is on, if it's one of the board's and the dev hasn't finished it.
+pub fn dev_ticket<'a>(factory: &'a Factory, dev: &FactoryDev) -> Option<&'a Ticket> {
+    let busy = matches!(dev.phase.as_str(), "working" | "review" | "shipping");
+    factory
+        .tickets
+        .iter()
+        .find(|t| busy && !dev.ticket.is_empty() && t.id == dev.ticket)
+}
+
+/// What a dev takes next: the tickets that are ready and assigned to it, in the order the
+/// board lists them. A dev has no queue of its own yet, so this is read off the board; a
+/// real one would be returned from here.
+pub fn up_next<'a>(factory: &'a Factory, dev: &str) -> Vec<&'a Ticket> {
+    column(factory, &["ready"])
+        .into_iter()
+        .filter(|t| !dev.is_empty() && t.dev == dev)
+        .collect()
+}
+
 impl App {
     // ------------------------------------------------------------ the factory
 
@@ -358,6 +587,11 @@ impl App {
         self.is_factory.set(true);
         host::body_class("factory", true);
         host::theme_color("#141a24");
+        // The devs under the columns, folded or open as they were left: open where there's
+        // room for them, until it's said otherwise.
+        self.board.write().devs_folded = host::store_get("devsFolded")
+            .and_then(|v| v.as_bool())
+            .unwrap_or_else(|| self.media.peek().tight);
         // The board is what a factory is for, so it's what its page opens on: the chat is
         // a switch away, beside it or in its place.
         self.set_view(View::Code, false);
@@ -445,14 +679,12 @@ impl App {
 
     // ------------------------------------------------------------ a ticket, open
 
-    /// Opens a ticket: one that hasn't started in its form, to write; any other to read,
-    /// with its review and, when it's up for one, the verdict.
+    /// Opens a ticket to read, wherever it is: what it asks for, where it stands and what
+    /// can be done with it there, with its review and, when it's up for one, the verdict.
+    /// One that hasn't started is changed from there (see [`Self::edit_open_ticket`]).
     pub fn open_ticket(mut self, id: &str) {
-        let Some(ticket) = self.ticket(id) else {
+        if self.ticket(id).is_none() {
             return;
-        };
-        if matches!(ticket.status.as_str(), "backlog" | "ready") {
-            return self.edit_ticket(Some(id));
         }
         let was = self.board.peek().open.clone();
         {
@@ -473,6 +705,61 @@ impl App {
         if was.as_deref() != Some(id) && self.mem.read().review_link.is_some() {
             self.review_link().changed();
         }
+    }
+
+    /// Opens the form on the ticket that's open, if it can still be written.
+    pub fn edit_open_ticket(self) {
+        let Some(id) = self.board.peek().open.clone() else {
+            return;
+        };
+        if self.ticket(&id).is_some_and(|t| can_edit(&t.status)) {
+            self.edit_ticket(Some(&id));
+        }
+    }
+
+    /// Goes from the open ticket to the one before it in its column (`back`), or after.
+    pub fn step_ticket(self, back: bool) {
+        let Some(id) = self.board.peek().open.clone() else {
+            return;
+        };
+        let beside = self.factory.peek().as_ref().map(|f| neighbors(f, &id));
+        let to = match beside {
+            Some((before, _)) if back => before,
+            Some((_, after)) => after,
+            None => None,
+        };
+        if let Some(to) = to {
+            self.open_ticket(&to);
+            // From its top, wherever the last one was left.
+            spawn_session(async move {
+                host::next_frame().await;
+                host::scroll_into_view("tv-top", true);
+            });
+        }
+    }
+
+    /// A key pressed while a ticket is open and nothing is over it, outside any field:
+    /// `e` changes it, and ← → (or k and j) go to the tickets beside it. Whether it was
+    /// one of those.
+    pub fn ticket_key(self, key: &str) -> bool {
+        let board = self.board.peek().clone();
+        let covered = board.draft.is_some() || board.devs || board.repos.is_some() || board.trash;
+        if board.open.is_none() || covered || self.full.peek().is_some() {
+            return false;
+        }
+        match key {
+            "e" | "E" => self.edit_open_ticket(),
+            "ArrowLeft" | "k" | "K" => self.step_ticket(true),
+            "ArrowRight" | "j" | "J" => self.step_ticket(false),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Folds the devs under the columns down to a line, or opens them, and keeps which.
+    pub fn fold_devs(mut self, folded: bool) {
+        self.board.write().devs_folded = folded;
+        host::store_set("devsFolded", &json!(folded));
     }
 
     pub fn close_ticket(mut self) {
@@ -1000,6 +1287,211 @@ mod tests {
     }
 
     #[test]
+    fn a_dev_takes_next_the_ready_tickets_that_are_its_in_board_order() {
+        let of = |id: &str, status: &str, dev: &str, updated: u64| Ticket {
+            dev: dev.into(),
+            ..ticket(id, status, 1, updated)
+        };
+        let factory = Factory {
+            tickets: vec![
+                of("T-1", "ready", "dev-1", 5),
+                of("T-2", "ready", "dev-2", 6),
+                of("T-3", "ready", "dev-1", 9),
+                of("T-4", "working", "dev-1", 7),
+                of("T-5", "backlog", "dev-1", 8),
+                of("T-6", "ready", "", 4),
+            ],
+            ..Factory::default()
+        };
+        let ids = |dev: &str| -> Vec<String> {
+            up_next(&factory, dev)
+                .iter()
+                .map(|t| t.id.clone())
+                .collect()
+        };
+        // Only what's ready and its own, as the In progress column lists them.
+        assert_eq!(ids("dev-1"), ["T-3", "T-1"]);
+        assert_eq!(ids("dev-2"), ["T-2"]);
+        assert!(ids("dev-3").is_empty());
+        // A ticket with no dev is no one's.
+        assert!(ids("").is_empty());
+        // What it's on now is the board's ticket, while it has it.
+        let dev = |ticket: &str, phase: &str| FactoryDev {
+            id: "dev-1".into(),
+            ticket: ticket.into(),
+            phase: phase.into(),
+            ..FactoryDev::default()
+        };
+        let on = |dev: &FactoryDev| dev_ticket(&factory, dev).map(|t| t.id.clone());
+        assert_eq!(on(&dev("T-4", "working")).as_deref(), Some("T-4"));
+        assert_eq!(on(&dev("T-4", "shipped")), None);
+        assert_eq!(on(&dev("", "working")), None);
+        assert_eq!(on(&dev("T-99", "working")), None);
+    }
+
+    #[test]
+    fn a_dev_stands_as_its_session_and_its_ticket_have_it() {
+        let dev = |state: &str, phase: &str, restart: bool| FactoryDev {
+            state: state.into(),
+            phase: phase.into(),
+            restart,
+            ..FactoryDev::default()
+        };
+        let words = |state: &str, phase: &str| standing(&dev(state, phase, false)).words;
+        assert_eq!(words("idle", ""), "free");
+        assert_eq!(words("idle", "shipped"), "free");
+        assert_eq!(words("working", "working"), "working");
+        assert_eq!(words("working", "shipping"), "shipping");
+        assert_eq!(words("working", ""), "working");
+        assert_eq!(words("idle", "working"), "paused");
+        assert_eq!(words("signin", "working"), "needs sign-in");
+        assert_eq!(words("offline", "working"), "can't be reached");
+        assert_eq!(standing(&dev("offline", "", true)).words, "stopped");
+        // What waits for the user says so, and for what: an approval, a sign-in, a verdict.
+        for (state, phase) in [("approval", "working"), ("signin", ""), ("idle", "review")] {
+            assert!(
+                standing(&dev(state, phase, false)).needs.is_some(),
+                "{state} {phase}"
+            );
+        }
+        assert_eq!(words("idle", "review"), "needs you");
+        assert_eq!(standing(&dev("idle", "review", false)).dot, "review");
+        for (state, phase) in [("idle", ""), ("working", "working"), ("offline", "review")] {
+            assert!(
+                standing(&dev(state, phase, false)).needs.is_none(),
+                "{state} {phase}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tickets_life_is_a_line_of_steps_with_where_it_is() {
+        let steps = |ticket: &Ticket| -> Vec<Step> {
+            life(ticket).into_iter().map(|(_, _, step)| step).collect()
+        };
+        use Step::*;
+        assert_eq!(
+            steps(&ticket("T-1", "backlog", 1, 1)),
+            [Now, Ahead, Ahead, Ahead, Ahead, Ahead]
+        );
+        assert_eq!(
+            steps(&ticket("T-1", "review", 1, 1)),
+            [Past, Past, Past, Now, Ahead, Ahead]
+        );
+        assert_eq!(steps(&ticket("T-1", "done", 1, 1)), [Past; 6]);
+        // One that ships without review has no review on its way...
+        let skips = |status: &str| Ticket {
+            skip_review: true,
+            ..ticket("T-1", status, 1, 1)
+        };
+        assert_eq!(
+            steps(&skips("working")),
+            [Past, Past, Now, Skipped, Ahead, Ahead]
+        );
+        assert_eq!(
+            steps(&skips("done")),
+            [Past, Past, Past, Skipped, Past, Past]
+        );
+        // ...unless its dev put it up for one all the same (an older dev).
+        assert_eq!(steps(&skips("review"))[3], Now);
+        // A ticket fails at work, or in shipping once its review was up.
+        assert_eq!(
+            steps(&ticket("T-1", "failed", 1, 1)),
+            [Past, Past, Failed, Ahead, Ahead, Ahead]
+        );
+        let shipped_badly = Ticket {
+            review: Some(tamale_core::wire::Review::default()),
+            ..ticket("T-1", "failed", 1, 1)
+        };
+        assert_eq!(
+            steps(&shipped_badly),
+            [Past, Past, Past, Past, Failed, Ahead]
+        );
+        assert_eq!(life(&shipped_badly)[4].1, "Shipping");
+    }
+
+    #[test]
+    fn a_ticket_is_read_with_what_can_be_done_where_it_is() {
+        // Written while no dev has it.
+        for (status, edit) in [
+            ("backlog", true),
+            ("ready", true),
+            ("working", false),
+            ("review", false),
+            ("shipping", false),
+            ("done", false),
+            ("failed", false),
+        ] {
+            assert_eq!(can_edit(status), edit, "{status}");
+        }
+        // Start needs a dev, or a repository to find or start one in.
+        let of = |dev: &str, repos: &[&str]| Ticket {
+            dev: dev.into(),
+            repos: repos.iter().map(|r| r.to_string()).collect(),
+            ..ticket("T-1", "ready", 1, 1)
+        };
+        assert!(start_of(&of("", &[])).blocked);
+        let found = start_of(&of("", &["~/dev/api"]));
+        assert!(!found.blocked);
+        assert_eq!(found.nobody, "A dev in ~/dev/api");
+        assert!(found.hint.contains("starting one there"));
+        assert!(!start_of(&of("dev-1", &[])).blocked);
+        // What its dev says of it: the step while it works on this ticket, and what's wrong.
+        let dev = |state: &str, on: &str| FactoryDev {
+            id: "dev-1".into(),
+            state: state.into(),
+            ticket: on.into(),
+            step: "Run the tests".into(),
+            ..FactoryDev::default()
+        };
+        let working = ticket("T-1", "working", 1, 1);
+        assert_eq!(
+            watch(&working, Some(&dev("working", "T-1"))).step,
+            "Run the tests"
+        );
+        assert_eq!(watch(&working, Some(&dev("working", "T-2"))).step, "");
+        assert_eq!(watch(&working, None), Watch::default());
+        assert!(watch(&working, Some(&dev("approval", "T-1"))).needs);
+        assert!(
+            !watch(
+                &ticket("T-1", "review", 1, 1),
+                Some(&dev("approval", "T-1"))
+            )
+            .needs
+        );
+        assert!(watch(&working, Some(&dev("signin", "T-1"))).signed_out);
+        let gone = watch(&working, Some(&dev("offline", "T-1")));
+        assert!(gone.unreachable);
+        assert_eq!(gone.warnings(), ["Its dev can't be reached right now."]);
+        assert!(!watch(&ticket("T-1", "done", 1, 1), Some(&dev("offline", ""))).unreachable);
+    }
+
+    #[test]
+    fn the_tickets_beside_one_are_its_columns() {
+        let factory = Factory {
+            tickets: vec![
+                ticket("T-1", "backlog", 1, 9),
+                ticket("T-2", "backlog", 2, 2),
+                ticket("T-3", "ready", 3, 3),
+                ticket("T-4", "working", 4, 4),
+                ticket("T-5", "failed", 5, 5),
+                ticket("T-7", "done", 7, 7),
+            ],
+            ..Factory::default()
+        };
+        let beside = |id: &str| {
+            let (before, after) = neighbors(&factory, id);
+            (before.unwrap_or_default(), after.unwrap_or_default())
+        };
+        assert_eq!(beside("T-1"), (String::new(), "T-2".into()));
+        assert_eq!(beside("T-2"), ("T-1".into(), String::new()));
+        // In progress lists what failed first, then what's working, then what's ready.
+        assert_eq!(beside("T-4"), ("T-5".into(), "T-3".into()));
+        assert_eq!(beside("T-7"), (String::new(), String::new()));
+        assert_eq!(beside("T-99"), (String::new(), String::new()));
+    }
+
+    #[test]
     fn a_picked_repository_goes_after_the_others_once() {
         assert_eq!(append_repo("", "~/dev/api", &[]), "~/dev/api");
         assert_eq!(append_repo("  ", "~/dev/api", &[]), "~/dev/api");
@@ -1075,6 +1567,16 @@ mod tests {
         assert_eq!(request["ticket"], "T-3");
         // Where it is on the board isn't the form's to say once it's there.
         assert!(request.get("status").is_none());
+        // A ticket is reviewed unless the form says it isn't, and a form opened on one that
+        // ships without review keeps that.
+        assert_eq!(new.request()["skip_review"], false);
+        assert_eq!(request["skip_review"], false);
+        let skips = Draft::of(&Ticket {
+            id: "T-4".into(),
+            skip_review: true,
+            ..Ticket::default()
+        });
+        assert_eq!(skips.request()["skip_review"], true);
     }
 
     #[test]
