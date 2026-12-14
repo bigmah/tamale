@@ -34,7 +34,9 @@ const MAX_MESSAGE: usize = 64 << 20;
 pub use tamale_core::hub::Session as HubSession;
 
 /// The sessions this key can reach, in the hub's order: waiting for approval first. On an
-/// isolated machine, only its own.
+/// isolated machine, only its own. Never a standby, which a machine keeps on the hub to be
+/// asked for sessions and isn't one itself: the hub leaves those out unless they're asked
+/// for, and one from before it did is told by its label.
 pub async fn sessions(hub: &HubSettings) -> Result<Vec<HubSession>, String> {
     let key = hub.key_bytes()?;
     let url = format!("{}/api/sessions", hub.site());
@@ -47,8 +49,22 @@ pub async fn sessions(hub: &HubSettings) -> Result<Vec<HubSession>, String> {
         .map_err(|e| format!("Couldn't reach the hub: {}", e.without_url()))?;
     let status = response.status().as_u16();
     let body = response.text().await.unwrap_or_default();
+    let listed = tamale_core::hub::read(status, &body, &Keys::from_key(&key))?;
     // An isolated machine keeps to its own (see `isolation`).
-    tamale_core::hub::read(status, &body, &Keys::from_key(&key)).map(crate::isolation::seen)
+    Ok(crate::isolation::seen(listed_here(listed)))
+}
+
+/// A hub's list as this machine reads it: without the standbys, and with what this machine
+/// runs under the name it went by before (see [`crate::web::this_machine`]) under the one
+/// it has now, so its own sessions are told from another machine's by the one name.
+fn listed_here(sessions: Vec<HubSession>) -> Vec<HubSession> {
+    tamale_core::hub::shown(sessions)
+        .into_iter()
+        .map(|mut session| {
+            session.host = tamale_core::machine::current(std::mem::take(&mut session.host));
+            session
+        })
+        .collect()
 }
 
 /// A `/web` message this end acts on.

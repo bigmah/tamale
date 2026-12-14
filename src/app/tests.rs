@@ -1469,6 +1469,9 @@ async fn without_a_backend_prompts_open_the_picker_and_stay_in_the_input() {
     use backend::Kind;
     use backends::Choice;
 
+    // The prompt that waits for a backend is sent once there is one, which saves a session.
+    let _sessions = own_sessions().await;
+
     let (mut app, _rx) = App::new_with_channel(
         Backend::Unset,
         test_settings("test-model"),
@@ -2755,6 +2758,7 @@ fn startup_mentions_only_sessions_there_are_to_go_back_to() {
         note: String::new(),
         needs: false,
         parent: String::new(),
+        standby: false,
     };
     let note = |sessions: &[Status]| {
         background::open_sessions_note(sessions, std::path::Path::new("/project"))
@@ -2818,6 +2822,7 @@ async fn sessions_picker_joins_stops_and_keeps_its_place() {
         note: String::new(),
         needs: false,
         parent: String::new(),
+        standby: false,
     };
     let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
@@ -2940,6 +2945,7 @@ async fn sessions_tab_lists_both_kinds_and_drives_a_remote_one() {
         note: String::new(),
         needs: false,
         parent: String::new(),
+        standby: false,
     }];
     app.on_app_event(AppEvent::HubSessions(Ok(vec![
         hub_session("aa", "this-box", "local one"),

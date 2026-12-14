@@ -190,6 +190,10 @@ pub struct Label {
     /// under.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub parent: String,
+    /// Whether it's a standby: what a machine keeps connected so that it can be asked to
+    /// start a session, and not a session to list (see tamale's `docs/remote-access.md`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub standby: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -222,6 +226,11 @@ pub enum ToHub {
         /// the sealed label's `chef`, which the hub can't forge.
         #[serde(default, skip_serializing_if = "is_false")]
         chef: bool,
+        /// Whether it's a standby, in the clear as well: the hub leaves standbys out of a
+        /// key's list unless they're asked for, so that a browser or an app from before
+        /// them shows none. One that asks goes by the sealed label's `standby` too.
+        #[serde(default, skip_serializing_if = "is_false")]
+        standby: bool,
     },
     /// One `/web` message for browser client `c`.
     Msg { c: u64, data: String },
@@ -344,10 +353,14 @@ mod tests {
             e2e: true,
             sealed: Some("c2VhbGVk".into()),
             chef: false,
+            standby: false,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.starts_with(r#"{"t":"hello","proto":2,"#), "{text}");
-        assert!(!text.contains("chef"), "{text}");
+        assert!(
+            !text.contains("chef") && !text.contains("standby"),
+            "{text}"
+        );
         assert_eq!(serde_json::from_str::<ToHub>(&text).unwrap(), hello);
         let ToHub::Hello { chef, .. } =
             serde_json::from_str(&text.replacen(r#""proto":2,"#, r#""proto":2,"chef":true,"#, 1))
@@ -356,6 +369,15 @@ mod tests {
             panic!("not a hello");
         };
         assert!(chef);
+        let ToHub::Hello { standby, chef, .. } = serde_json::from_str(&text.replacen(
+            r#""proto":2,"#,
+            r#""proto":2,"standby":true,"#,
+            1,
+        ))
+        .unwrap() else {
+            panic!("not a hello");
+        };
+        assert!(standby && !chef);
 
         // A tamale from before end-to-end encryption still parses, in plaintext.
         let old = format!(

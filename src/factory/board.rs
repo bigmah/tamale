@@ -205,9 +205,24 @@ impl Board {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(|mut board: Self| {
+                    board.on_this_machine(crate::web::this_machine, &crate::web::hostname());
+                    board
+                })
                 .with_context(|| format!("reading {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Puts the devs kept under a name this machine went by before (`was_this` says which
+    /// are) under `name`, the one it has now: they're this machine's still, and the next
+    /// save keeps them so.
+    fn on_this_machine(&mut self, was_this: impl Fn(&str) -> bool, name: &str) {
+        for dev in &mut self.devs {
+            if dev.host != name && was_this(&dev.host) {
+                dev.host = name.to_string();
+            }
         }
     }
 
@@ -518,6 +533,44 @@ mod tests {
         board.add_dev(dev("dddd", "s3", "~/work/web"));
         assert!(board.dev("/web").is_none());
         assert_eq!(board.dev("dev/web").map(|d| d.id.as_str()), Some("dev-2"));
+    }
+
+    #[test]
+    fn a_dev_kept_under_the_name_its_machine_went_by_before_is_still_that_machines() {
+        // A Mac that went by what its network called it, and goes by its own name now.
+        let (name, legacy) = ("tony-mbp-m4.local", "Mac-735.lan");
+        let was_this = |host: &str| host == name || host == legacy;
+        let mut board = Board::default();
+        let dev = |sid: &str, cwd: &str, host: &str| DevEntry {
+            sid: sid.into(),
+            cwd: cwd.into(),
+            host: host.into(),
+            ..DevEntry::default()
+        };
+        board.add_dev(dev("aaaa", "~/dev/api", legacy));
+        board.add_dev(dev("bbbb", "~/dev/web", name));
+        board.add_dev(dev("cccc", "~/dev/site", "Tonys-Mac-mini.local"));
+        // As it's kept, the first is still this machine's by the old name.
+        assert!(was_this(&board.devs[0].host));
+        board.on_this_machine(was_this, name);
+        let hosts: Vec<&str> = board.devs.iter().map(|dev| dev.host.as_str()).collect();
+        // Its own are under the name it has now; another machine's is left alone.
+        assert_eq!(hosts, [name, name, "Tonys-Mac-mini.local"]);
+
+        // Read from disk, a board's devs under this machine's old name come back under
+        // its name: whatever compares a dev's host with this machine's finds it here.
+        let Some(legacy) = tamale_core::machine::legacy_name() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("tamale-board-{}", crate::session::new_id()));
+        let path = dir.join("factory").join("board.json");
+        let mut kept = Board::default();
+        kept.add_dev(dev("dddd", "~/dev/api", &legacy));
+        assert!(crate::web::this_machine(&kept.devs[0].host));
+        kept.save(&path).unwrap();
+        let read = Board::load(&path).unwrap();
+        assert_eq!(read.devs[0].host, crate::web::hostname());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

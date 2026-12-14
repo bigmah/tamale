@@ -29,6 +29,10 @@ pub struct Session {
     /// `sid` where the worker says (one from before it did says nothing).
     pub worker: bool,
     pub parent: String,
+    /// A standby: not a session to show, but what its machine keeps on the hub so that it
+    /// can be asked to start one (`tamale standby`). A list leaves it out; what looks for
+    /// a machine to ask finds it.
+    pub standby: bool,
     /// Where it stands beyond busy or idle, in a few words ("T-3 · working"), and whether
     /// that's waiting for the user (see [`crate::local::Status`]). Only a sealed status says.
     pub note: String,
@@ -51,6 +55,19 @@ pub fn only_on(sessions: Vec<Session>, host: &str) -> Vec<Session> {
         .filter(|session| session.host == host)
         .collect()
 }
+
+/// A hub's list without the standbys: the sessions there are to show.
+pub fn shown(sessions: Vec<Session>) -> Vec<Session> {
+    sessions
+        .into_iter()
+        .filter(|session| !session.standby)
+        .collect()
+}
+
+/// Where a hub lists a key's sessions, on its site; and the same with the standbys, which
+/// it leaves out unless they're asked for, so that what doesn't know of them shows none.
+pub const LIST: &str = "/api/sessions";
+pub const LIST_WITH_STANDBYS: &str = "/api/sessions?standby=1";
 
 /// The hub's site, from its agent socket's base (`wss://tamale-hub.com` →
 /// `https://tamale-hub.com`).
@@ -119,6 +136,7 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 chef: s["chef"].as_bool().unwrap_or(false),
                 dev: s["dev"].as_bool().unwrap_or(false),
                 factory: s["factory"].as_bool().unwrap_or(false),
+                standby: s["standby"].as_bool().unwrap_or(false),
                 idle: s["idle"].as_u64().unwrap_or(0),
                 sid,
                 ..Session::default()
@@ -138,6 +156,8 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 session.factory = label["factory"].as_bool().unwrap_or(false);
                 session.worker = label["worker"].as_bool().unwrap_or(false);
                 session.parent = text(&label, "parent");
+                // Either says so: the hub, which a standby told in the clear, or its label.
+                session.standby |= label["standby"].as_bool().unwrap_or(false);
             }
             if let Some(status) = status {
                 session.title = text(&status, "title");
@@ -230,6 +250,34 @@ mod tests {
         let sids: Vec<&str> = kept.iter().map(|session| &*session.sid).collect();
         assert_eq!(sids, [dev, worker]);
         assert!(only_on(sessions, "nas").is_empty());
+    }
+
+    #[test]
+    fn a_standby_says_so_in_its_label_and_isnt_among_the_sessions_to_show() {
+        let keys = keys();
+        let (session, standby, old) = (
+            "0123456789abcdef0123456789abcdef",
+            "1123456789abcdef0123456789abcdef",
+            "2123456789abcdef0123456789abcdef",
+        );
+        let label = |sid: &str, label: Value| keys.seal(sid, "label", &label.to_string()).unwrap();
+        let list = json!({ "sessions": [
+            { "sid": session, "e2e": true, "online": true,
+              "sealed_label": label(session, json!({ "host": "mini", "cwd": "~/api", "model": "m" })) },
+            // As a hub that knows of standbys lists one that's asked for.
+            { "sid": standby, "e2e": true, "online": true, "standby": true,
+              "sealed_label": label(standby, json!({ "host": "mini", "cwd": "~", "model": "", "standby": true })) },
+            // As a hub from before them does: only its label says.
+            { "sid": old, "e2e": true, "online": true,
+              "sealed_label": label(old, json!({ "host": "nas", "cwd": "~", "model": "", "standby": true })) },
+        ]});
+        let sessions = sessions(&list, &keys);
+        let standbys: Vec<bool> = sessions.iter().map(|session| session.standby).collect();
+        assert_eq!(standbys, [false, true, true]);
+        let shown = shown(sessions);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].sid, session);
+        assert_eq!(LIST_WITH_STANDBYS, format!("{LIST}?standby=1"));
     }
 
     #[test]

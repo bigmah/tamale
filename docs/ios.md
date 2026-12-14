@@ -16,7 +16,8 @@ phone (below).
 3. Your sessions are listed, every key's together, under the machine they run on: its
    [factory](#the-factory) and devs first, then the others, waiting for approval first, then
    busy, then the rest. Pull to refresh; the list also refreshes every few seconds while it's
-   open.
+   open. (A machine's [standby](remote-access.md#the-standby), which the desktop app keeps
+   on the hub to be asked for sessions, isn't one and isn't listed.)
 4. Tap one to open it. The conversation streams in over the same end-to-end encrypted channel the
    web page uses. Send prompts (they queue while tamale is working), stop a run with the stop
    button, and answer approvals with **Yes**, **Always** or **No** (with a reason). When the agent

@@ -7,7 +7,7 @@ publish = false
 
 # Compiled into tamale (the session, its terminal UI and its servers) and into web/ (the web
 # UI and the desktop app), so it has to build for WebAssembly too: nothing here touches a
-# machine, a terminal or a browser.
+# terminal or a browser, and what asks the machine its name (`machine`) is left out there.
 [dependencies]
 # Without its `getrandom` feature (an older getrandom, which has no browser backend unless
 # asked): the nonces here come from getrandom 0.3 below.
@@ -22,3 +22,7 @@ sha2 = "0.10"
 # (chacha is only here because snow 0.10 imports `KeyInit` for AES-GCM under that feature.)
 snow = { version = "0.10", default-features = false, features = ["use-aes-gcm", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
 tamale-hub-protocol = { path = "../hub/protocol" }
+
+# The system's host name (`machine`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

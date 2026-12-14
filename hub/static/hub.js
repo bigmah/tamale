@@ -12,7 +12,7 @@
 // session's page only the handshake's secret, in the fragment of the redirect into it.
 
 import {
-  fromKey, groupOf, isKey, kindOf, machineOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf, toBase64Url,
+  fromKey, groupOf, isKey, kindOf, listable, machineOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf, toBase64Url,
   unseal, withLabels,
 } from '/seal.js';
 
@@ -355,7 +355,7 @@ async function refresh() {
   const { ok, data } = await api('/api/sessions');
   if (!ok) return;
   const rows = await Promise.all(data.sessions.map(readable));
-  const all = rows.filter(Boolean);
+  const all = listable(rows.filter(Boolean));
   const held = await Promise.all(data.keys.map((k) => keys.byId(k.id)));
   hasKeys = data.keys.length > 0;
   sessions = ordered(all);

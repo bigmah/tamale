@@ -405,6 +405,9 @@ pub struct App {
     remote_only: bool,
     /// On the hub from the start (`--remote`), where its settings alone wouldn't put it.
     remote_from_start: bool,
+    /// This machine's standby (`tamale standby`): on the hub to be asked for sessions, and
+    /// not one itself.
+    standby: bool,
     /// Why the session ended, when it ended because of a problem.
     pub exit_error: Option<String>,
 }
@@ -531,6 +534,7 @@ impl App {
             chef_stopping: false,
             remote_only: false,
             remote_from_start: false,
+            standby: false,
             exit_error: None,
         }
     }
@@ -551,6 +555,27 @@ impl App {
 
     pub fn remote_from_start(&self) -> bool {
         self.remote_from_start
+    }
+
+    /// This is the machine's standby: what your other machines ask for a session here, or
+    /// the factory (`web_start`), when nothing else of this machine's is on the hub to ask.
+    /// It runs no turn and is in no list of sessions; its label says what it is.
+    pub fn set_standby(&mut self) {
+        self.standby = true;
+    }
+
+    pub fn is_standby(&self) -> bool {
+        self.standby
+    }
+
+    /// A standby that can't be on the hub (`why`) is no use to anyone, and nobody is
+    /// looking at it to read why: it ends, so that what keeps it running sees it gone.
+    /// Any other session goes on.
+    pub fn end_if_standby(&mut self, why: &str) {
+        if self.standby {
+            self.exit_error = Some(why.to_string());
+            self.should_quit = true;
+        }
     }
 
     /// Loads earlier prompts from this directory for ↑ recall, and saves new ones.

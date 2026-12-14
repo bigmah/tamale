@@ -246,6 +246,13 @@ auth values and the secret that signs session cookies. No keys, no sessions, no 
 Upgrade the hub and tamale together: a tamale from before keys gets a 401 from a hub with them, and
 the other way round.
 
+A hub from before [standbys](remote-access.md#the-standby) still relays them, so starting a
+session on another machine works either way. What the upgrade adds is that the hub leaves
+them out of `GET /api/sessions` (a standby says what it is when it connects) unless the
+caller asks with `?standby=1`, as the desktop app does, and drops one from the list the
+moment it disconnects. Until then a browser page or a phone app that's older than standbys
+too lists each machine's as a session with nothing in it.
+
 `deploy.sh` deploys from `main` on a schedule, for root's cron on the server. It builds only new
 commits, restarts the hub only if its binary changed, and puts the old binary back if the new one
 doesn't come up:

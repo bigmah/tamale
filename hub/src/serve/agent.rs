@@ -65,6 +65,7 @@ async fn agent_socket(hub: Arc<Hub>, key: state::Key, ip: IpAddr, ws: WebSocket)
         e2e,
         sealed,
         chef,
+        standby,
     }) = hello
     else {
         let _ = sink
@@ -169,6 +170,7 @@ async fn agent_socket(hub: Arc<Hub>, key: state::Key, ip: IpAddr, ws: WebSocket)
                 sealed_label: None,
                 sealed_status: None,
                 chef: false,
+                standby: false,
                 last_activity: state::now(),
                 agent: None,
                 generation,
@@ -200,6 +202,7 @@ async fn agent_socket(hub: Arc<Hub>, key: state::Key, ip: IpAddr, ws: WebSocket)
             session.e2e = e2e;
             session.sealed_label = sealed;
             session.chef = chef;
+            session.standby = standby;
             session.auth_hash = key.auth_hash.clone();
             session.last_activity = state::now();
             None
@@ -353,6 +356,11 @@ async fn agent_socket(hub: Arc<Hub>, key: state::Key, ip: IpAddr, ws: WebSocket)
     }
     writer.abort();
     let mut sessions = hub.sessions.lock().unwrap();
+    // A standby that has gone isn't a session anyone waits for or goes back to: it leaves
+    // the list at once, and is there again when its machine is.
+    let standby = sessions
+        .get(&sid)
+        .is_some_and(|s| s.generation == generation && s.standby);
     if let Some(session) = sessions
         .get_mut(&sid)
         .filter(|s| s.generation == generation)
@@ -371,5 +379,8 @@ async fn agent_socket(hub: Arc<Hub>, key: state::Key, ip: IpAddr, ws: WebSocket)
             key.name,
             short(&sid)
         );
+    }
+    if standby {
+        sessions.remove(&sid);
     }
 }

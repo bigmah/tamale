@@ -176,6 +176,9 @@ final class AppModel {
                     all += list.sessions
                         .filter { $0.online || !closed.contains($0.sid) }
                         .map { SessionRow(account: account, session: $0) }
+                        // A machine's standby isn't a session (a hub from before it left
+                        // them out lists it; its label says what it is).
+                        .filter { !$0.label.standby }
                 case .failure(let error):
                     problems[account.id] = error.localizedDescription
                     // Keep showing what was there.

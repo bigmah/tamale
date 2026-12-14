@@ -69,42 +69,22 @@ pub fn open_url(hub: &str, sid: &str) -> String {
     format!("{}/open/{sid}", tamale_core::hub::site(hub))
 }
 
-/// This machine's name, for the session list.
+/// This machine's name, for the session list: `TAMALE_HOST_NAME` if that's set, on a Mac
+/// the name it has on its network (`tonys-mac-mini.local`), else the system's host name.
+/// Looked up once (see `tamale_core::machine`, which the desktop app asks too).
 pub fn hostname() -> String {
-    // What you'd rather it went by, to your hub and in the lists your other machines keep.
-    if let Some(named) = named_machine(std::env::var("TAMALE_HOST_NAME").ok()) {
-        return named;
-    }
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: the buffer is valid for its length; gethostname NUL-terminates or
-        // truncates within it.
-        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
-            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            let name = String::from_utf8_lossy(&buf[..end]).into_owned();
-            if !name.is_empty() {
-                return name;
-            }
-        }
-    }
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "tamale".into())
+    tamale_core::machine::name()
 }
 
-/// The name `TAMALE_HOST_NAME` gives this machine, if it gives one: a line of it, and not
-/// so long that a list couldn't show it.
-fn named_machine(said: Option<String>) -> Option<String> {
-    let said = said?;
-    let name: String = said
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(64)
-        .collect();
-    (!name.is_empty()).then_some(name)
+/// Whether `host` is this machine: by its name, or by the one it went by before a Mac was
+/// called by its name on the network (its system's host name). What was kept under the old
+/// name, a board's devs say, and what still runs under it, is this machine's all the same.
+pub fn this_machine(host: &str) -> bool {
+    tamale_core::machine::is_this(host)
 }
+
+/// How the word that a hub turned this session away for good starts.
+pub const REFUSED: &str = "The hub refused this session";
 
 /// Why tamale closed a channel, which the page acts on (see `web/src/conn.rs`).
 const WRONG_KEY: &str = "e2e: wrong key";
@@ -335,7 +315,7 @@ async fn run(
         match ended {
             Ended::Finished => return,
             Ended::Rejected(why) => {
-                report(Err(format!("The hub refused this session: {why}")));
+                report(Err(format!("{REFUSED}: {why}")));
                 return;
             }
             Ended::ChefTaken(why) => {
@@ -567,6 +547,7 @@ fn hello(target: &Target) -> anyhow::Result<ToHub> {
         mid,
         sealed,
         chef: target.label.chef,
+        standby: target.label.standby,
     })
 }
 
@@ -824,20 +805,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_machine_goes_by_the_name_its_told_to_if_its_told_one() {
-        assert_eq!(named_machine(None), None);
-        assert_eq!(named_machine(Some("  ".into())), None);
-        assert_eq!(
-            named_machine(Some(" Build box\n".into())).as_deref(),
-            Some("Build box")
-        );
-        // One line of it, and no longer than a list can show.
-        let long = named_machine(Some("m".repeat(200))).unwrap();
-        assert_eq!(long.len(), 64);
-        assert_eq!(
-            named_machine(Some("mini\u{7}\tone".into())).as_deref(),
-            Some("minione")
-        );
+    fn a_standby_says_so_to_the_hub_in_the_clear_and_in_its_sealed_label() {
+        let (_end, end) = watch::channel(false);
+        let keys = e2e::Keys::from_psk([3u8; 32]);
+        let mut target = Target {
+            url: "ws://hub.localhost/agent".into(),
+            token: "f00d".into(),
+            label: Label {
+                host: "mini.local".into(),
+                cwd: "~".into(),
+                standby: true,
+                ..Label::default()
+            },
+            open_url: String::new(),
+            site: String::new(),
+            keys: Some(keys.clone()),
+            end,
+        };
+        let Ok(ToHub::Hello {
+            standby,
+            chef,
+            label,
+            sealed,
+            ..
+        }) = hello(&target)
+        else {
+            panic!("no hello")
+        };
+        // The hub is told, so it can leave it out of the lists of what doesn't ask; where
+        // it is stays sealed, and the label says it again for those who hold the key.
+        assert!(standby && !chef && label == Label::default());
+        let opened = keys.open(sid(), "label", &sealed.unwrap()).unwrap();
+        let opened: Label = serde_json::from_str(&opened).unwrap();
+        assert!(opened.standby && opened.host == "mini.local");
+        // Any other session says nothing of it.
+        target.label.standby = false;
+        let said = serde_json::to_string(&hello(&target).unwrap()).unwrap();
+        assert!(!said.contains("standby"), "{said}");
     }
 
     #[test]

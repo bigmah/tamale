@@ -68,7 +68,7 @@ impl Kitchen {
                 host: s.host.clone(),
             })
             .collect();
-        if !places.iter().any(|p| p.host == here)
+        if !places.iter().any(|p| crate::web::this_machine(&p.host))
             && matches!(crate::factory::board_on_disk(), Ok(Some(_)) | Err(_))
         {
             places.push(Place {
@@ -92,7 +92,7 @@ impl Kitchen {
         };
         let (board, on_disk) = match asked {
             Ok(board) => (Ok(board), false),
-            Err(e) if place.host == crate::web::hostname() => {
+            Err(e) if crate::web::this_machine(&place.host) => {
                 match crate::factory::board_on_disk() {
                     Ok(Some(board)) => (Ok(board), true),
                     Ok(None) => (Err(format!("{e}, and there's no board on disk")), false),

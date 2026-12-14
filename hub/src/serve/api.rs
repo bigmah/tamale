@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use anyhow::{Context, bail};
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -74,12 +74,25 @@ pub(super) async fn api_tokens(
     with_view_cookie(&hub, guard(Json(body).into_response()), &tokens)
 }
 
-/// The sessions under the browser's keys, or a native client's one key.
+#[derive(Deserialize)]
+pub(super) struct SessionsQuery {
+    /// `?standby=1`: list the standbys too.
+    #[serde(default)]
+    standby: Option<String>,
+}
+
+/// The sessions under the browser's keys, or a native client's one key. A standby (what a
+/// machine keeps connected to be asked for sessions) isn't one to show, so it's listed only
+/// to a caller that asks for them: one from before standbys shows none.
 pub(super) async fn api_sessions(
     State(hub): State<Arc<Hub>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    Query(query): Query<SessionsQuery>,
 ) -> Response {
+    let standbys = query
+        .standby
+        .is_some_and(|asked| matches!(asked.as_str(), "1" | "true"));
     let keys = match hub.bearer(client_ip(peer, &headers), &headers) {
         Some(Ok(key)) => vec![key],
         Some(Err(refused)) => return refused,
@@ -93,8 +106,9 @@ pub(super) async fn api_sessions(
         .unwrap()
         .iter()
         .filter(|(_, s)| names.contains(s.key.as_str()))
+        .filter(|(_, s)| standbys || !(s.standby || s.label.standby))
         .map(|(sid, s)| {
-            json!({
+            let mut listed = json!({
                 "sid": sid,
                 "open": format!("/open/{sid}"),
                 "key": s.key,
@@ -112,7 +126,12 @@ pub(super) async fn api_sessions(
                 "online": s.agent.is_some(),
                 "viewers": s.clients.len(),
                 "idle": now.saturating_sub(s.last_activity),
-            })
+            });
+            // Only where it's so: a list without standbys reads as it always did.
+            if s.standby || s.label.standby {
+                listed["standby"] = true.into();
+            }
+            listed
         })
         .collect();
     // Waiting for approval first, then busy, then most recently active.

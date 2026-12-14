@@ -35,13 +35,29 @@ const LOG_LINES: usize = 20;
 /// `tamale ls`, `attach`, `kill` and `web`.
 pub async fn run_command(command: &Command) -> Result<()> {
     match command {
+        // Everything that's running, the standby among them and marked: the desktop app
+        // reads this, and keeps the standby going.
         Command::List { json: true } => {
-            println!("{}", serde_json::to_string(&list())?);
+            println!("{}", serde_json::to_string(&super::list_all())?);
             Ok(())
         }
+        Command::Web(Web::Standby) | Command::Standby { off: false } => standby().await,
+        Command::Standby { off: true } => match super::running_standby() {
+            Some(id) => {
+                stop(id).await?;
+                println!("Stopped the standby. `tamale standby` starts it again.");
+                Ok(())
+            }
+            None => {
+                println!("No standby is running.");
+                Ok(())
+            }
+        },
         Command::Web(web) => {
             let id = match web {
                 Web::Session(id) => *id,
+                // Answered above: it has no page to give the address of.
+                Web::Standby => bail!("tamale web standby runs on its own"),
                 Web::New { remote: false } => start_server(std::iter::empty::<&str>()).await?,
                 Web::New { remote: true } => {
                     // Said here, where whoever asked reads it, and not in a session
@@ -99,6 +115,37 @@ pub async fn run_command(command: &Command) -> Result<()> {
     }
 }
 
+/// `tamale standby`, and `tamale web standby` as the desktop app runs it: makes sure this
+/// machine's standby is running, starting it if it isn't. It's a background session in
+/// your home directory that's on your hub from the start and in no list of sessions: what
+/// your other machines ask for a session here, or the factory, when nothing else of this
+/// machine's is connected to ask. There's one to a machine, so asking again finds it.
+async fn standby() -> Result<()> {
+    if let Some(id) = super::running_standby() {
+        println!("The standby is already running here (session {id}).");
+        return Ok(());
+    }
+    // Said here, where whoever asked reads it: nobody looks at a standby.
+    let key = std::env::var("TAMALE_HUB_KEY").unwrap_or_default();
+    if key.trim().is_empty() {
+        bail!(
+            "A standby needs a hub key: set TAMALE_HUB_KEY (one is made on the hub's site). It's how your other machines reach this one."
+        );
+    }
+    if tamale_hub_protocol::decode_key(key.trim()).is_none() {
+        bail!("TAMALE_HUB_KEY isn't a key (thk_…): the standby can't connect with it.");
+    }
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|home| home.is_dir());
+    let id = start_only(["--standby"], home.as_deref(), &[], super::running_standby).await?;
+    println!(
+        "Started the standby (session {id}): your other machines can start sessions on {} now. `tamale standby off` stops it.",
+        crate::web::hostname()
+    );
+    Ok(())
+}
+
 /// The running session `--continue` attaches to instead of starting one: the latest from
 /// this directory.
 pub fn session_to_rejoin(cli: &Cli) -> Result<Option<u32>> {
@@ -135,7 +182,7 @@ fn print_servers(servers: &[Status]) {
     }
 }
 
-fn server_lines(servers: &[Status]) -> Vec<String> {
+pub(super) fn server_lines(servers: &[Status]) -> Vec<String> {
     servers
         .iter()
         .map(|s| {
@@ -261,7 +308,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    start_only(args, &[], super::running_chef).await
+    start_only(args, None, &[], super::running_chef).await
 }
 
 /// The same for the factory (see [`super::hold_factory_lock`]), with `envs` set: what
@@ -271,13 +318,14 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    start_only(args, envs, super::running_factory).await
+    start_only(args, None, envs, super::running_factory).await
 }
 
-/// Starts a server that's to be the machine's only one of its kind, or finds the one
-/// `running` that started alongside it and got there first.
+/// Starts a server (in `cwd`, or this directory) that's to be the machine's only one of
+/// its kind, or finds the one `running` that started alongside it and got there first.
 async fn start_only<I, S>(
     args: I,
+    cwd: Option<&std::path::Path>,
     envs: &[(&str, std::ffi::OsString)],
     running: fn() -> Option<u32>,
 ) -> Result<u32>
@@ -285,7 +333,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let failed = match start_server_in(args, None, envs).await {
+    let failed = match start_server_in(args, cwd, envs).await {
         Ok(id) => return Ok(id),
         Err(e) => e,
     };
@@ -577,6 +625,7 @@ mod tests {
             note: String::new(),
             needs: false,
             parent: String::new(),
+            standby: false,
         }]);
         assert!(
             !lines[0].contains('\u{1b}') && !lines[0].contains('\u{7}'),

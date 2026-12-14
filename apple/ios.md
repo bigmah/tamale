@@ -116,6 +116,8 @@ Today a browser authenticates with cookies and `Origin` checks:
 1. `POST /api/tokens {"add": <auth value>}` (never the `thk_` key itself, which the hub
    refuses) adds it to the `th` cookie.
 2. `GET /api/sessions` returns the list (with `sealed_label`, `sealed_status`, `mid`, `e2e`).
+   It leaves out machines' standbys unless asked with `?standby=1`; a label that says
+   `standby` (from a hub older than that) isn't a session to list either.
 3. `POST /api/ticket {sid}` returns `<sid-origin>/__hub/auth?ticket=…`.
 4. `GET` that URL to get the session host's `ts` cookie (the redirect lands on `/?e2e=1`).
 5. `wss://<sid>.<hub>/ws`, which needs `Origin: https://<sid>.<hub>` and the `ts` cookie.

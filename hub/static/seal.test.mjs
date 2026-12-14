@@ -4,7 +4,7 @@
 // Prints the QR code it drew and a key it made, for tamale to check.
 import assert from 'node:assert/strict';
 import {
-  fromKey, groupOf, isKey, kindOf, machineId, machineOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf,
+  fromKey, groupOf, isKey, kindOf, listable, machineId, machineOf, metaOf, newKey, ordered, qrRows, qrSvg, stateOf, ticketFits, titleOf,
   toBase64Url, unseal, withLabels,
 } from './seal.js';
 
@@ -52,7 +52,7 @@ const shown = withLabels(
   { host: 'h', cwd: '~/x', model: 'label-model', sid: 'forged', open: 'javascript:alert(1)' },
   { title: 't', online: false, approval: true, encrypted: false },
 );
-const plain = { chef: false, factory: false, dev: false, worker: false, note: '', needs: false, encrypted: true };
+const plain = { chef: false, factory: false, dev: false, worker: false, standby: false, note: '', needs: false, encrypted: true };
 assert.deepEqual(shown, {
   sid: 'real', open: '/open/real', online: true, approval: false,
   host: 'h', cwd: '~/x', title: 't', model: 'label-model', ...plain,
@@ -69,6 +69,14 @@ assert.deepEqual(
 // What kind of session it is comes from its label, and where it stands from its status.
 const dev = withLabels(row, { dev: true, host: 'h', cwd: '~/dev/api' }, { title: 'Rate limits', note: 'Your verdict · T-1', needs: true });
 assert.deepEqual([dev.dev, dev.factory, dev.worker, dev.note, dev.needs], [true, false, false, 'Your verdict · T-1', true]);
+
+// A standby says so in its label (or the hub says it, to whoever asked for standbys), and
+// isn't a session to list: on a hub from before it left them out, the page does.
+const standby = withLabels(row, { standby: true, host: 'mini', cwd: '~' }, {});
+assert.equal(standby.standby, true);
+assert.equal(withLabels(row, { standby: 'yes' }, {}).standby, false);
+assert.equal(withLabels({ ...row, standby: true }, {}, {}).standby, true);
+assert.deepEqual(listable([dev, standby, { sid: 'plain' }]).map((s) => s.sid), ['real', 'plain']);
 
 // The list: a chef first, then each machine under its name, with its factory, its devs and
 // then its other sessions. The desktop app's list does the same (web/src/rail.rs, which has

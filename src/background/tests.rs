@@ -354,6 +354,51 @@ async fn switching_sends_the_client_on_even_if_the_server_exits_right_after() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn the_standby_is_running_but_isnt_a_session_to_list() {
+    let dir = temp_dir();
+    let session = Host::bind_in(&dir, 4).unwrap();
+    let mut standby = Host::bind_in(&dir, 5).unwrap();
+    standby.set_kind(Kind {
+        standby: true,
+        ..Kind::default()
+    });
+    // What `tamale ls --json` prints has both, the standby marked: the desktop app reads
+    // it to see that the standby is up.
+    let all = list_in(&dir);
+    let marked: Vec<(u32, bool)> = {
+        let mut marked: Vec<_> = all.iter().map(|s| (s.id, s.standby)).collect();
+        marked.sort();
+        marked
+    };
+    assert_eq!(marked, [(4, false), (5, true)]);
+    let json = serde_json::to_string(&all).unwrap();
+    assert!(json.contains(r#""standby":true"#), "{json}");
+    // What `tamale ls`, `/sessions`, `attach` and the rest go by has only the session.
+    let listed: Vec<u32> = shown(all.clone()).iter().map(|s| s.id).collect();
+    assert_eq!(listed, [4]);
+    assert!(client::server_lines(&shown(all.clone())).len() == 1);
+    // Asked for again, the standby is found running rather than started twice; it isn't
+    // one for itself to find.
+    assert_eq!(standby_among(&all, 77), Some(5));
+    assert_eq!(standby_among(&all, 5), None);
+    assert_eq!(standby_among(&shown(all), 77), None);
+    // What it says of itself stays said when its listing is rewritten.
+    standby.publish(crate::app::Listing {
+        cwd: "/home/me".into(),
+        session_id: "s".into(),
+        title: String::new(),
+        state: State::Idle,
+        note: String::new(),
+        needs: false,
+    });
+    assert_eq!(standby_among(&list_in(&dir), 77), Some(5));
+    // And it's there for as long as it takes to be asked: see `main`, which never lets
+    // one expire.
+    drop((session, standby));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_machine_has_one_chef_lock_until_its_chef_ends() {
     let dir = temp_dir();
@@ -364,7 +409,11 @@ fn a_machine_has_one_chef_lock_until_its_chef_ends() {
     let factory = hold_lock_in(&dir, "factory").unwrap();
     let refused = hold_lock_in(&dir, "factory").unwrap_err().to_string();
     assert!(refused.contains("`tamale factory` goes to it"), "{refused}");
-    drop((held, factory));
+    // And a standby: a second one started alongside gives way.
+    let standby = hold_lock_in(&dir, "standby").unwrap();
+    let refused = hold_lock_in(&dir, "standby").unwrap_err().to_string();
+    assert!(refused.contains("standby is already running"), "{refused}");
+    drop((held, factory, standby));
     // A process another test started holds a copy of the lock until it execs, so the lock
     // may take a moment to come free.
     let again = (0..100).find_map(|_| {

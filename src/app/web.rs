@@ -101,6 +101,13 @@ have it next time."
 
     /// Reports the outcome of a `/web` or `/remote` request.
     pub fn on_web(&mut self, result: Result<String, String>) {
+        // Refused by the hub for good (a key it doesn't know): a standby has nothing left
+        // to be there for.
+        if let Err(why) = &result
+            && why.starts_with(web::REFUSED)
+        {
+            self.end_if_standby(&why.clone());
+        }
         self.entries.push(match result {
             Ok(message) => Entry::Info(message),
             Err(message) => Entry::Error(message),
@@ -296,6 +303,7 @@ have it next time."
             factory: self.is_factory(),
             worker: self.is_worker(),
             parent: self.worker_parent(),
+            standby: self.is_standby(),
         }
     }
 

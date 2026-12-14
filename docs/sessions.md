@@ -41,7 +41,13 @@ window onto it. So work carries on when the terminal goes away, even if you clos
   --json` lists them for programs, and `tamale web <id>` prints the address of one's web page,
   serving it first if need be (`web new` starts one first, `web new --remote` one that's
   connected to your [hub](remote-access.md) from the start, `web factory` finds or starts
-  the factory; [the desktop app](web.md) uses these).
+  the factory, `web standby` this machine's standby; [the desktop app](web.md) uses these).
+- `tamale standby` keeps this machine on your hub so that your other machines can start
+  sessions here when nothing is running: it starts the machine's
+  [standby](remote-access.md#the-standby) if it isn't running already, and `tamale standby
+  off` stops it. The standby isn't a session: `tamale ls`, `/sessions` and `tamale attach`
+  leave it out (`tamale ls --json` lists it, marked), and it doesn't exit for being idle.
+  The desktop app does this itself while it's open.
 - `/sessions`, or the **Sessions** tab in the footer, lists the other open sessions inside the TUI.
   `Enter` joins one, leaving the current session running (a session with nothing in it just closes),
   and `x` stops one: twice if it's mid-turn. It stays saved either way. With a hub key set, it also

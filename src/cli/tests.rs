@@ -163,6 +163,23 @@ fn parses_background_subcommands() {
         Some(Command::Web(Web::Factory(Some(7))))
     );
     assert!(parse(&["web", "factory", "7", "8"]).is_err());
+    // The machine's standby: started if it isn't running, by the app or by hand, and
+    // stopped; `--standby` is what its server is started with.
+    assert_eq!(
+        parse(&["web", "standby"]).unwrap().command,
+        Some(Command::Web(Web::Standby))
+    );
+    assert_eq!(
+        parse(&["standby"]).unwrap().command,
+        Some(Command::Standby { off: false })
+    );
+    assert_eq!(
+        parse(&["standby", "off"]).unwrap().command,
+        Some(Command::Standby { off: true })
+    );
+    assert!(parse(&["standby", "sideways"]).is_err());
+    assert!(parse(&["--standby", "--server"]).unwrap().standby);
+    assert!(!parse(&["--server"]).unwrap().standby);
     assert_eq!(
         parse(&["tickets", "add"]).unwrap().command,
         Some(Command::Tickets(Tickets::Add))

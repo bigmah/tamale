@@ -4,10 +4,15 @@
 //! session `<id>` would, on its backend), `kill <id>` ends one). They aren't the app's: closing the window leaves them running, and
 //! `tamale attach` picks them up in a terminal. (Those on other machines come through a
 //! hub: `hub.rs`.)
+//!
+//! With a hub key the app also keeps this machine's *standby* running (`web standby`,
+//! [`keep_standby`]): what your other machines ask for a session here when nothing else of
+//! this machine's is on the hub. It isn't a session, and isn't listed as one.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::{Place, Session};
 
@@ -190,13 +195,142 @@ fn unread(url: &str) -> String {
     format!("tamale answered with an address this app doesn't read: {url}")
 }
 
-/// The sessions running on this machine, the one that did something last first.
+/// The sessions running on this machine, the one that did something last first. The
+/// machine's standby is in what tamale lists, marked, and isn't one of them: whether it
+/// was there is kept for [`keep_standby`].
 pub async fn sessions() -> Result<Vec<Session>, String> {
     let listed = tamale(&["ls", "--json"], None).await?;
-    serde_json::from_str(&listed).map_err(|_| {
+    let listed: Vec<Session> = serde_json::from_str(&listed).map_err(|_| {
         "This tamale lists its sessions in a way this app doesn't read. Update one of them."
             .to_string()
+    })?;
+    let (sessions, standby) = without_standby(listed);
+    standing_by().lock().unwrap().seen(standby, Instant::now());
+    Ok(sessions)
+}
+
+/// What tamale listed, as the sessions there are to show, and whether the machine's standby
+/// was among it.
+fn without_standby(listed: Vec<Session>) -> (Vec<Session>, bool) {
+    let standby = listed.iter().any(|session| session.standby);
+    let sessions = listed
+        .into_iter()
+        .filter(|session| !session.standby)
+        .collect();
+    (sessions, standby)
+}
+
+/// What the app knows of this machine's standby, and of its own tries at starting it.
+#[derive(Default)]
+struct StandingBy {
+    /// Whether tamale's last list had it, and since when it has without a break. `None`
+    /// until tamale has listed once.
+    up: Option<bool>,
+    up_since: Option<Instant>,
+    /// The tries at starting it that haven't been followed by its staying up, and when the
+    /// last was.
+    tries: u32,
+    tried: Option<Instant>,
+    /// Whether a try is under way.
+    starting: bool,
+    /// Whether why it wouldn't start has been said (once is enough).
+    said: bool,
+}
+
+/// How long the standby has to stay up for the tries before it to be forgotten.
+const STANDBY_SETTLED: Duration = Duration::from_secs(60);
+
+/// How long to leave it after so many tries in a row: a start that fails (a tamale too old
+/// to know of standbys, a key the hub has dropped) isn't tried again with every list.
+fn standby_wait(tries: u32) -> Duration {
+    Duration::from_secs(match tries {
+        0 => 0,
+        1 => 10,
+        2 => 30,
+        3 => 120,
+        _ => 600,
     })
+}
+
+impl StandingBy {
+    /// tamale listed: the standby was there, or wasn't.
+    fn seen(&mut self, up: bool, now: Instant) {
+        self.up = Some(up);
+        if !up {
+            self.up_since = None;
+            return;
+        }
+        let since = *self.up_since.get_or_insert(now);
+        if now.duration_since(since) >= STANDBY_SETTLED {
+            self.tries = 0;
+        }
+    }
+
+    /// Whether to start it now: tamale has listed, it wasn't there, no try is under way
+    /// and the last one was long enough ago.
+    fn due(&self, now: Instant) -> bool {
+        self.up == Some(false)
+            && !self.starting
+            && self
+                .tried
+                .is_none_or(|tried| now.duration_since(tried) >= standby_wait(self.tries))
+    }
+}
+
+fn standing_by() -> &'static Mutex<StandingBy> {
+    static STANDING_BY: OnceLock<Mutex<StandingBy>> = OnceLock::new();
+    STANDING_BY.get_or_init(Default::default)
+}
+
+/// Whether the app keeps this machine's standby running: it does, unless `TAMALE_STANDBY`
+/// says `off` (or `0`, `false`, `no`). A window opened only to be checked (`--check…`)
+/// leaves the machine as it found it, unless `TAMALE_STANDBY=on` asks it to.
+fn standby_wanted(said: Option<&str>, checking: bool) -> bool {
+    match said.map(str::trim).unwrap_or_default() {
+        "off" | "0" | "false" | "no" => false,
+        "on" | "1" | "true" | "yes" => true,
+        _ => !checking,
+    }
+}
+
+/// Makes sure this machine's standby is running, while there's a hub key for it to be
+/// reached with: called along with each look at this machine's sessions, whose list says
+/// whether it's there. It's started with `tamale web standby`, which finds one that's
+/// running already, and comes up behind the window, with nothing on screen. An isolated
+/// machine keeps its standby too: it leaves the others alone, and they still reach it.
+pub async fn keep_standby() {
+    if !standing_by().lock().unwrap().due(Instant::now()) {
+        return;
+    }
+    if !super::hub::has_key().await {
+        return;
+    }
+    let checking = std::env::args().any(|arg| arg.starts_with("--check"));
+    if !standby_wanted(env_var("TAMALE_STANDBY").as_deref(), checking) {
+        return;
+    }
+    {
+        let mut standby = standing_by().lock().unwrap();
+        if !standby.due(Instant::now()) {
+            return;
+        }
+        standby.starting = true;
+        standby.tries += 1;
+        standby.tried = Some(Instant::now());
+    }
+    let home = home_dir().filter(|home| home.is_dir());
+    let started = tamale(&["web", "standby"], home).await;
+    let mut standby = standing_by().lock().unwrap();
+    standby.starting = false;
+    match started {
+        // The next list says it's there.
+        Ok(_) => standby.said = false,
+        Err(why) if !standby.said => {
+            standby.said = true;
+            eprintln!("tamale: couldn't start this machine's standby: {why}");
+        }
+        Err(_) => {}
+    }
 }
 
 /// Where `session` is, once it serves the web UI's socket.
@@ -326,7 +460,9 @@ pub async fn latest() -> Option<Place> {
     if let Some(sid) = last.as_ref().and_then(|v| v.as_str())
         && let Ok(Ok(Some(listed))) =
             tokio::time::timeout(HUB_WAIT, super::hub::hub_sessions()).await
-        && let Some(session) = listed.iter().find(|s| s.sid == sid && s.online && s.e2e)
+        && let Some(session) = listed
+            .iter()
+            .find(|s| s.sid == sid && s.online && s.e2e && !s.standby)
     {
         return super::hub::hub_place(session);
     }
@@ -373,6 +509,87 @@ mod tests {
             place_at("file:///etc/passwd?t=x", Path::new("")).map(|p| p.base),
             None
         );
+    }
+
+    #[test]
+    fn the_standby_is_in_what_tamale_lists_and_isnt_a_session() {
+        let listed: Vec<Session> = serde_json::from_str(
+            r#"[
+              {"id":7,"cwd":"/Users/me/dev/api","session_id":"a","title":"fix it","state":"Idle","attached":false,"since":5},
+              {"id":9,"cwd":"/Users/me","session_id":"b","title":"","state":"Idle","attached":false,"since":9,"standby":true}
+            ]"#,
+        )
+        .unwrap();
+        let (sessions, standby) = without_standby(listed.clone());
+        assert!(standby);
+        assert_eq!(
+            sessions.iter().map(|s| s.id).collect::<Vec<_>>(),
+            [7],
+            "the standby is never a row, the latest session, or one to go to"
+        );
+        // A tamale with no standby running, or one from before them.
+        let (sessions, standby) = without_standby(listed[..1].to_vec());
+        assert!(!standby && sessions.len() == 1);
+    }
+
+    #[test]
+    fn a_standby_that_isnt_running_is_started_and_not_with_every_list() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut standby = StandingBy::default();
+        // Until tamale has listed, there's nothing to go by.
+        assert!(!standby.due(at(0)));
+        standby.seen(true, at(0));
+        assert!(!standby.due(at(1)));
+        // Missing: started at once, the first time.
+        standby.seen(false, at(2));
+        assert!(standby.due(at(2)));
+        let mut tried = |standby: &mut StandingBy, secs: u64| {
+            standby.tries += 1;
+            standby.tried = Some(at(secs));
+        };
+        standby.starting = true;
+        assert!(!standby.due(at(2)), "one try at a time");
+        standby.starting = false;
+        tried(&mut standby, 2);
+        // Still missing at the next list, two seconds on: left a while, longer each time.
+        standby.seen(false, at(4));
+        assert!(!standby.due(at(4)));
+        assert!(standby.due(at(12)));
+        tried(&mut standby, 12);
+        assert!(!standby.due(at(30)) && standby.due(at(42)));
+        tried(&mut standby, 42);
+        tried(&mut standby, 162);
+        tried(&mut standby, 762);
+        assert!(!standby.due(at(1300)) && standby.due(at(1362)));
+        assert_eq!(standby_wait(40), Duration::from_secs(600));
+        // Up, and staying up: the tries before it are forgotten, so the day it's gone
+        // again it's started at once.
+        standby.seen(true, at(1400));
+        assert!(!standby.due(at(1400)) && standby.tries > 0);
+        standby.seen(true, at(1461));
+        assert_eq!(standby.tries, 0);
+        standby.seen(false, at(1500));
+        assert!(standby.due(at(1500)));
+        // One that comes up and goes straight down again (the hub refused it) hasn't
+        // settled, and its tries still count.
+        tried(&mut standby, 1500);
+        standby.seen(true, at(1502));
+        standby.seen(false, at(1504));
+        assert!(standby.tries == 1 && !standby.due(at(1505)));
+    }
+
+    #[test]
+    fn the_standby_is_kept_unless_its_turned_off_and_a_check_leaves_it_alone() {
+        assert!(standby_wanted(None, false));
+        assert!(standby_wanted(Some(""), false));
+        for off in ["off", "0", "false", " no "] {
+            assert!(!standby_wanted(Some(off), false), "{off}");
+        }
+        // A window that's only being checked starts nothing of its own accord.
+        assert!(!standby_wanted(None, true));
+        assert!(standby_wanted(Some("on"), true));
+        assert!(!standby_wanted(Some("off"), true));
     }
 
     #[test]

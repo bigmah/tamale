@@ -233,11 +233,10 @@ impl App {
             let boards = state.boards.clone();
             tokio::spawn(async move {
                 let result = crate::remote::sessions(&hub).await.map(|sessions| {
-                    let here = crate::web::hostname();
                     // This machine's factory is read from its board on disk, which is cheap.
                     let on_disk = sessions
                         .iter()
-                        .any(|s| s.factory && s.host == here)
+                        .any(|s| s.factory && crate::web::this_machine(&s.host))
                         .then(crate::factory::board_on_disk)
                         .and_then(Result::ok)
                         .flatten()
@@ -248,7 +247,7 @@ impl App {
                         .map(|s| KitchenSession {
                             factory: match s.factory {
                                 false => None,
-                                true if s.host == here => on_disk.clone(),
+                                true if crate::web::this_machine(&s.host) => on_disk.clone(),
                                 true => factory_board(&hub, &boards, &s),
                             },
                             id: chef::short_id(&s.sid),

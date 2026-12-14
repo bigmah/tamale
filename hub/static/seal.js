@@ -121,6 +121,9 @@ export function withLabels(session, label, status) {
     factory: label.factory === true,
     dev: label.dev === true,
     worker: label.worker === true,
+    // A machine's standby, which is there to be asked for sessions and isn't one: the list
+    // leaves it out (`listable`).
+    standby: label.standby === true || session.standby === true,
     note: text(status.note),
     needs: status.needs === true,
     encrypted: true,
@@ -129,6 +132,14 @@ export function withLabels(session, label, status) {
 
 // ---- the list: what it calls each session, where it puts it, and what it says of it. The
 // desktop app's list does the same (web/src/rail.rs): keep the two in step.
+
+/**
+ * The sessions there are to show. A standby isn't one: it's what a machine keeps on the hub
+ * so that the desktop app on another can start a session there. The hub leaves standbys out
+ * unless they're asked for, which this page doesn't; one from a hub older than that is told
+ * by its label.
+ */
+export const listable = (sessions) => sessions.filter((s) => s.standby !== true);
 
 /** What a session is up to, as its dot says it. Waiting for the user is one thing to see. */
 export const stateOf = (s) => (!s.online ? 'offline' : s.approval || s.needs ? 'approval' : s.busy ? 'busy' : 'idle');

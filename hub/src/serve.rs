@@ -249,6 +249,9 @@ struct Session {
     sealed_status: Option<String>,
     /// Whether it's a tamale chef: a key may have one online (see [`close::CHEF_TAKEN`]).
     chef: bool,
+    /// Whether it's a standby, which a machine keeps here to be asked for sessions: left
+    /// out of the list unless it's asked for.
+    standby: bool,
     /// Unix seconds.
     last_activity: u64,
     /// The connected agent, `None` while offline.

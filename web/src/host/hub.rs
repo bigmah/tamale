@@ -129,17 +129,39 @@ pub async fn hub_sessions() -> Result<Option<Vec<HubSession>>, String> {
     let Some(hub) = settled().await? else {
         return Ok(None);
     };
+    // With the standbys, which a hub leaves out unless they're asked for: a machine's
+    // standby is what there is to ask for a session there when nothing else of its is
+    // connected. They're marked, and the list of sessions leaves them out (`rail.rs`).
     let request = client()
-        .get(format!("{}/api/sessions", hub.site))
+        .get(format!("{}{}", hub.site, hub::LIST_WITH_STANDBYS))
         .bearer_auth(&hub.auth);
     let (status, body) = answered(request).await?;
-    let listed = hub::read(status, &body, &hub.keys)?;
+    let listed = as_named_now(hub::read(status, &body, &hub.keys)?);
     // An isolated machine keeps to what it runs itself (see `isolated`).
     Ok(Some(if isolated() {
         hub::only_on(listed, &host_name())
     } else {
         listed
     }))
+}
+
+/// `listed` with what this machine runs under the name it went by before (a session from
+/// before it was called what it is now, still running) under the name it has now, so that
+/// it's this machine's in the list and not a machine of its own.
+fn as_named_now(listed: Vec<HubSession>) -> Vec<HubSession> {
+    listed
+        .into_iter()
+        .map(|mut session| {
+            session.host = tamale_core::machine::current(std::mem::take(&mut session.host));
+            session
+        })
+        .collect()
+}
+
+/// Whether there's a hub key here, once that's been looked up: what [`has_hub`] says, for
+/// what can't wait for the list to have been asked for first.
+pub(super) async fn has_key() -> bool {
+    matches!(settled().await, Ok(Some(_)))
 }
 
 /// Whether there's a hub to reach other machines through: a key is set.
@@ -423,40 +445,17 @@ pub async fn forget_hub_sessions(sids: &[String]) -> Result<(), String> {
     Err(said.unwrap_or_else(|| "Couldn't remove that.".into()))
 }
 
-/// This machine's name, as its sessions give it to a hub: what the list calls it by.
+/// This machine's name, as its sessions give it to a hub: what the list calls it by. tamale
+/// asks the same place (`tamale_core::machine`), so the two can't come to different names:
+/// which of a hub's sessions are this machine's is told by it.
 pub fn host_name() -> String {
-    static NAME: OnceLock<String> = OnceLock::new();
-    NAME.get_or_init(|| {
-        // What its sessions go by when they're told to go by something else (see
-        // `hostname` in tamale's `src/web/relay.rs`).
-        let said = std::env::var("TAMALE_HOST_NAME").unwrap_or_default();
-        let named: String = said
-            .trim()
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(64)
-            .collect();
-        if !named.is_empty() {
-            return named;
-        }
-        #[cfg(unix)]
-        {
-            let mut buf = [0u8; 256];
-            // SAFETY: the buffer is valid for its length; gethostname NUL-terminates or
-            // truncates within it.
-            if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
-                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                let name = String::from_utf8_lossy(&buf[..end]).into_owned();
-                if !name.is_empty() {
-                    return name;
-                }
-            }
-        }
-        std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "tamale".into())
-    })
-    .clone()
+    tamale_core::machine::name()
+}
+
+/// The name this machine went by before, where that's another (a Mac's host name, which
+/// was whatever its network called it): what the app kept under it is carried over.
+pub fn old_host_name() -> Option<String> {
+    tamale_core::machine::legacy_name()
 }
 
 #[cfg(test)]
@@ -640,6 +639,71 @@ mod tests {
         let said = say_over(request, keys, "ab".into(), ask.clone(), Some("start")).await;
         assert_eq!(said.unwrap().unwrap()["body"]["sid"], "cd");
         assert_eq!(session.await.unwrap(), ask);
+    }
+
+    /// Against a hub and a standby that are really running (`TAMALE_HUB_URL`,
+    /// `TAMALE_HUB_KEY`, and `tamale standby` on this machine): lists the key's sessions as
+    /// the app does, finds this machine's standby, asks it for a session in
+    /// `TAMALE_LIVE_START_DIR` as a card's **+** would, and waits for the hub to list it.
+    /// Run it against a hub of your own, in a home folder of its own:
+    /// `cargo test live_a_machines_standby -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "needs a hub and a standby running; see the comment"]
+    async fn live_a_machines_standby_is_asked_for_a_session_and_starts_one() {
+        let Ok(dir) = std::env::var("TAMALE_LIVE_START_DIR") else {
+            panic!("set TAMALE_LIVE_START_DIR to a folder on this machine");
+        };
+        let listed = hub_sessions()
+            .await
+            .unwrap()
+            .expect("TAMALE_HUB_KEY is set");
+        let this = host_name();
+        let standby = listed
+            .iter()
+            .find(|session| session.standby && session.online && session.host == this)
+            .unwrap_or_else(|| panic!("no standby of {this} among {listed:?}"));
+        assert!(standby.e2e, "{standby:?}");
+        println!("standby {} on {this}", standby.sid);
+        // A caller that doesn't ask for standbys isn't shown it (a hub that knows of them).
+        let hub = known().unwrap();
+        let plain = client()
+            .get(format!("{}{}", hub.site, hub::LIST))
+            .bearer_auth(&hub.auth);
+        let (status, body) = answered(plain).await.unwrap();
+        let unasked = hub::read(status, &body, &hub.keys).unwrap();
+        assert!(
+            unasked.iter().all(|session| session.sid != standby.sid),
+            "{unasked:?}"
+        );
+        println!(
+            "{} lists {} without it, {} with",
+            hub::LIST,
+            unasked.len(),
+            listed.len()
+        );
+        let before: Vec<String> = listed.iter().map(|s| s.sid.clone()).collect();
+        let sid = start_through(&standby.sid, "session", &dir).await.unwrap();
+        assert!(!before.contains(&sid));
+        let mut found = None;
+        for _ in 0..40 {
+            let listed = hub_sessions().await.unwrap().unwrap();
+            found = listed.into_iter().find(|s| s.sid == sid && s.online);
+            if found.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let started = found.expect("the session it started reached the hub");
+        println!(
+            "started {} in {} on {}",
+            started.sid, started.cwd, started.host
+        );
+        assert!(!started.standby && started.host == this);
+        // Somewhere that isn't there is refused by the machine, in its own words.
+        let refused = start_through(&standby.sid, "session", "~/no/such/folder/here")
+            .await
+            .unwrap_err();
+        assert!(refused.contains("There's no folder"), "{refused}");
     }
 
     #[tokio::test]

@@ -15,7 +15,8 @@ pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--c
        tamale factory
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
-       tamale web <id> | web new [--remote] | web factory [<id>]
+       tamale web <id> | web new [--remote] | web factory [<id>] | web standby
+       tamale standby [off]
        tamale tickets add < tickets.json | tickets list [<status>] | tickets show <id>
        tamale tickets edit <id> < fields.json | tickets rm <id>
        tamale --local [<address>]
@@ -36,6 +37,12 @@ web new           Start a session in the background here and print its page's ad
                   With --remote it's on your hub from the start.
 web factory       Print the factory's page's address, starting the factory if it isn't
                   running: on session <id>'s backend, given one.
+standby           Keep this machine on your hub (TAMALE_HUB_KEY) so that your other
+                  machines can start sessions and the factory here, whether or not any
+                  session is running: starts the standby if it isn't running. The desktop
+                  app does this itself while it's open (`web standby`); on a machine
+                  without the app, run it at login.
+standby off       Stop the standby.
 tickets add       Write tickets onto this machine's factory board: a JSON array of them on
                   stdin (title, details, acceptance, ship_plan, repos, project, effort), or
                   {\"tickets\": [...], \"status\": \"ready\"}.
@@ -94,6 +101,9 @@ pub enum Web {
     /// The machine's factory, started if it isn't running: by this session, given one,
     /// so that it runs on that session's backend.
     Factory(Option<u32>),
+    /// Not a page at all: the machine's standby, started if it isn't running. It's under
+    /// `web` with the rest of what the desktop app runs.
+    Standby,
 }
 
 /// A subcommand, which works on sessions running in the background.
@@ -111,6 +121,10 @@ pub enum Command {
     Update,
     /// `tickets …`: this machine's factory board, for a script (see `tickets`).
     Tickets(Tickets),
+    /// `standby`: starts this machine's standby if it isn't running; `standby off` stops it.
+    Standby {
+        off: bool,
+    },
 }
 
 /// What `tamale tickets` does to this machine's board.
@@ -154,6 +168,9 @@ pub struct Cli {
     pub factory: bool,
     /// Be a dev, which takes tickets and sees them through.
     pub dev: bool,
+    /// Be this machine's standby (`--standby`, which `tamale standby` starts a server
+    /// with): on the hub from the start, to be asked for sessions, and never one itself.
+    pub standby: bool,
     /// Be reachable through the hub from the start, as `/remote` makes a session later:
     /// what a session started from another machine is, and a worker whose session is.
     pub remote: bool,
@@ -194,9 +211,9 @@ impl Cli {
             }
             Some("web") => {
                 args.next();
-                let target = args
-                    .next()
-                    .context("web needs a session id (`tamale ls` lists them), new or factory")?;
+                let target = args.next().context(
+                    "web needs a session id (`tamale ls` lists them), new, factory or standby",
+                )?;
                 let web = match target.as_str() {
                     "new" => Web::New {
                         remote: args.next_if(|arg| arg == "--remote").is_some(),
@@ -205,6 +222,7 @@ impl Cli {
                         let from = args.next_if(|arg| arg.parse::<u32>().is_ok());
                         Web::Factory(from.and_then(|id| id.parse().ok()))
                     }
+                    "standby" => Web::Standby,
                     id => Web::Session(session_id(id)?),
                 };
                 cli.command = Some(Command::Web(web));
@@ -232,6 +250,11 @@ impl Cli {
             Some("update" | "upgrade") => {
                 args.next();
                 cli.command = Some(Command::Update);
+            }
+            Some("standby") => {
+                args.next();
+                let off = args.next_if(|arg| arg == "off" || arg == "stop").is_some();
+                cli.command = Some(Command::Standby { off });
             }
             Some("chef") => {
                 args.next();
@@ -285,6 +308,7 @@ impl Cli {
                 "--local" => cli.local = Some(args.by_ref().collect()),
                 "--server" => cli.server = true,
                 "--remote" => cli.remote = true,
+                "--standby" => cli.standby = true,
                 "--worker" => {
                     cli.worker = Some(args.next().context("--worker needs a directory")?.into())
                 }

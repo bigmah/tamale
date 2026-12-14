@@ -69,8 +69,9 @@ What every front end shares:
   all use, so none of them has a copy of its own: the messages a session and whatever looks
   at it exchange (`wire`), the end-to-end encryption between them across a hub, both ends
   of it (`e2e`), the list of sessions running on this machine as `tamale ls --json`
-  prints it (`local`), and a key's sessions on every machine as a hub lists them (`hub`).
-  It touches no terminal, browser or machine, so it builds for WebAssembly as well
+  prints it (`local`), a key's sessions on every machine as a hub lists them (`hub`), and
+  what this machine is called to a hub (`machine`, the one part left out of a page).
+  It touches no terminal or browser, so it builds for WebAssembly as well
 
 Starting up and the terminal:
 

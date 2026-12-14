@@ -163,7 +163,7 @@ fn here<'a>(
             devs().find(|s| !entry.session_id.is_empty() && s.session_id == entry.session_id)
         })
         .or_else(|| {
-            let this_machine = entry.host == crate::web::hostname();
+            let this_machine = crate::web::this_machine(&entry.host);
             devs().find(|s| this_machine && super::tilde(&s.cwd) == entry.cwd && !anothers(s))
         })
 }
@@ -202,7 +202,7 @@ fn find(shop: &Arc<Shop>, id: &str) -> Result<Option<Target>, Away> {
     // Not among this machine's background sessions. One the hub lists is reached there,
     // whatever its machine is called: another machine may share this one's name, and a dev
     // kept to its terminal here (`--foreground`) is only on the hub.
-    let this_machine = entry.host == crate::web::hostname();
+    let this_machine = crate::web::this_machine(&entry.host);
     let on_hub = state.on_hub.contains(&entry.sid);
     drop(state);
     if this_machine && !on_hub {
@@ -388,6 +388,7 @@ mod tests {
             note: String::new(),
             needs: false,
             parent: String::new(),
+            standby: false,
         }
     }
 

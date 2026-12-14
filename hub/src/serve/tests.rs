@@ -303,6 +303,7 @@ mod end_to_end {
             e2e: false,
             sealed: None,
             chef,
+            standby: false,
         };
         agent
             .send(tungstenite::Message::Text(
@@ -818,6 +819,7 @@ mod end_to_end {
                 e2e: true,
                 sealed: Some("SEALED-LABEL".into()),
                 chef: false,
+                standby: false,
             }))
             .await
             .unwrap();
@@ -993,6 +995,7 @@ mod end_to_end {
             e2e,
             sealed,
             chef: false,
+            standby: false,
         };
 
         // Malformed encryption fields are refused.
@@ -1700,6 +1703,97 @@ mod end_to_end {
     }
 
     #[tokio::test]
+    async fn a_standby_is_listed_only_to_a_caller_that_asks_for_standbys() {
+        let setup = start().await;
+        let port = setup.port;
+        let (session, standby) = ("a".repeat(32), "b".repeat(32));
+        let mut ordinary = agent_hello(port, &setup.auth, &session).await;
+        assert!(next_text(&mut ordinary).await.contains("\"welcome\""));
+        // Sealed, as a standby's label is: what the hub goes by is said in the clear.
+        let mut agent = ws(
+            port,
+            "/agent",
+            &[
+                ("host", format!("hub.localhost:{port}")),
+                ("authorization", format!("Bearer {}", setup.auth)),
+            ],
+        )
+        .await
+        .unwrap();
+        let hello = ToHub::Hello {
+            proto: protocol::PROTO,
+            sid: standby.clone(),
+            label: Label::default(),
+            mid: Some("a".repeat(32)),
+            e2e: true,
+            sealed: Some("SEALED-LABEL".into()),
+            chef: false,
+            standby: true,
+        };
+        // Only a standby says the word at all: an older hub reads the rest as it did.
+        let said = serde_json::to_string(&hello).unwrap();
+        assert!(said.contains("\"standby\":true"), "{said}");
+        agent
+            .send(tungstenite::Message::Text(said.into()))
+            .await
+            .unwrap();
+        assert!(next_text(&mut agent).await.contains("\"welcome\""));
+
+        let listed = |query: &'static str| {
+            let auth = setup.auth.clone();
+            async move {
+                let listed = reqwest::Client::new()
+                    .get(format!("http://127.0.0.1:{port}/api/sessions{query}"))
+                    .header("host", format!("hub.localhost:{port}"))
+                    .bearer_auth(auth)
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                let mut sids: Vec<(String, bool)> = listed["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| (s["sid"].as_str().unwrap().to_string(), s["standby"] == true))
+                    .collect();
+                sids.sort();
+                sids
+            }
+        };
+        // What doesn't know of standbys doesn't ask, and is shown none.
+        assert_eq!(listed("").await, [(session.clone(), false)]);
+        assert_eq!(listed("?standby=0").await, [(session.clone(), false)]);
+        // What asks gets them, marked.
+        assert_eq!(
+            listed("?standby=1").await,
+            [(session.clone(), false), (standby.clone(), true)]
+        );
+        // It's a session like any other to reach: its socket is there for the key.
+        assert!(setup.hub.sessions.lock().unwrap()[&standby].standby);
+
+        // Gone, it isn't kept as an offline session is: there's nothing of it to go back to.
+        drop(agent);
+        drop(ordinary);
+        let hub = setup.hub.clone();
+        let gone = standby.clone();
+        until("the standby leaving the list", || {
+            !hub.sessions.lock().unwrap().contains_key(&gone)
+        })
+        .await;
+        until("the session going offline", || {
+            hub.sessions
+                .lock()
+                .unwrap()
+                .get(&session)
+                .is_some_and(|s| s.agent.is_none())
+        })
+        .await;
+        assert_eq!(listed("?standby=1").await, [(session.clone(), false)]);
+    }
+
+    #[tokio::test]
     async fn a_key_has_one_chef_online_and_a_new_one_replaces_one_gone_offline() {
         let setup = start().await;
         let port = setup.port;
@@ -1794,6 +1888,7 @@ mod end_to_end {
             e2e: false,
             sealed: None,
             chef: false,
+            standby: false,
         };
         for label in [
             Label {

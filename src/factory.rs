@@ -1078,7 +1078,6 @@ impl Shop {
     fn pick_dev(&self, id: &str) -> Result<Pick, String> {
         let state = self.state.lock().unwrap();
         let ticket = state.board.ticket(id).ok_or_else(|| no_ticket(id))?;
-        let this_machine = crate::web::hostname();
         // The first dev there that can't take it, and why.
         let mut there: Option<String> = None;
         for repo in &ticket.repos {
@@ -1086,7 +1085,7 @@ impl Shop {
                 let online = state.live.get(&dev.id).is_some_and(|live| live.online);
                 let why = match busy_with(&state, &dev.id, id) {
                     // One here that isn't running is started again.
-                    None if online || dev.host == this_machine => {
+                    None if online || crate::web::this_machine(&dev.host) => {
                         return Ok(Pick::Dev(dev.id.clone()));
                     }
                     None => format!("{} works there, and can't be reached", dev.id),
@@ -1151,7 +1150,7 @@ impl Shop {
             state.board.dev(id).cloned().ok_or_else(|| no_dev(id))?
         };
         // One on another machine is there through the hub, or it isn't.
-        if entry.host != crate::web::hostname() {
+        if !crate::web::this_machine(&entry.host) {
             return Ok(None);
         }
         let did = if reach::running(self, &entry) {
@@ -1486,7 +1485,7 @@ impl Shop {
         if online || reach::running(self, &entry) {
             return Ok(format!("{} is running.", entry.id));
         }
-        if entry.host != crate::web::hostname() {
+        if !crate::web::this_machine(&entry.host) {
             return Err(format!(
                 "{} runs on {}, so that's where it's started again: `tamale dev -c` in {}.",
                 entry.id, entry.host, entry.cwd

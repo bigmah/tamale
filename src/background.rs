@@ -125,6 +125,9 @@ pub struct Kind {
     pub dev: bool,
     pub factory: bool,
     pub worker: bool,
+    /// This machine's standby: no session to show, but what answers when another machine
+    /// asks this one to start something (see [`running_standby`]).
+    pub standby: bool,
 }
 
 /// What makes a machine's chef its only one: held for as long as the chef runs, so one
@@ -139,7 +142,13 @@ pub fn hold_factory_lock() -> Result<std::fs::File> {
     hold_lock_in(&dir()?, "factory")
 }
 
-/// Takes the lock that makes a machine's `what` (`chef` or `factory`) its only one.
+/// And for its standby: one is all it takes to be asked.
+pub fn hold_standby_lock() -> Result<std::fs::File> {
+    hold_lock_in(&dir()?, "standby")
+}
+
+/// Takes the lock that makes a machine's `what` (`chef`, `factory` or `standby`) its only
+/// one.
 fn hold_lock_in(dir: &Path, what: &str) -> Result<std::fs::File> {
     let path = dir.join(format!("{what}.lock"));
     let file = std::fs::OpenOptions::new()
@@ -150,6 +159,10 @@ fn hold_lock_in(dir: &Path, what: &str) -> Result<std::fs::File> {
         .with_context(|| format!("couldn't open {}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
+        // The standby isn't somewhere to go: asking for it again finds it running.
+        Err(std::fs::TryLockError::WouldBlock) if what == "standby" => {
+            bail!("a tamale standby is already running on this machine")
+        }
         Err(std::fs::TryLockError::WouldBlock) => {
             bail!("a tamale {what} is already running on this machine; `tamale {what}` goes to it")
         }
@@ -172,6 +185,22 @@ pub fn running_factory() -> Option<u32> {
     list()
         .into_iter()
         .find(|s| s.factory && s.id != std::process::id())
+        .map(|s| s.id)
+}
+
+/// This machine's standby, if it's running: the session it keeps on the hub so that your
+/// other machines can ask it for a session or its factory whether or not anything else
+/// runs here. It's in no list of sessions ([`list`] leaves it out), since it isn't one to
+/// go to.
+pub fn running_standby() -> Option<u32> {
+    standby_among(&list_all(), std::process::id())
+}
+
+/// The standby among `servers`, other than process `me`.
+fn standby_among(servers: &[Status], me: u32) -> Option<u32> {
+    servers
+        .iter()
+        .find(|s| s.standby && s.id != me)
         .map(|s| s.id)
 }
 
@@ -199,9 +228,22 @@ fn remove_files(dir: &Path, id: u32, log: bool) {
     }
 }
 
-/// The servers still alive, most recently active first.
+/// The sessions still alive, most recently active first: what `tamale ls`, `/sessions` and
+/// everything else that shows or counts sessions goes by. The machine's standby isn't one
+/// of them (see [`list_all`]).
 pub fn list() -> Vec<Status> {
+    shown(list_all())
+}
+
+/// Every server still alive, the standby among them, marked: what `tamale ls --json`
+/// prints, for the desktop app, which keeps the standby running.
+pub fn list_all() -> Vec<Status> {
     dir().map(|dir| list_in(&dir)).unwrap_or_default()
+}
+
+/// `servers` without the standby.
+fn shown(servers: Vec<Status>) -> Vec<Status> {
+    servers.into_iter().filter(|s| !s.standby).collect()
 }
 
 fn list_in(dir: &Path) -> Vec<Status> {
@@ -240,7 +282,7 @@ pub fn status_of(id: u32) -> Option<Status> {
 /// The other server that has this conversation open, if any. Two writers would overwrite
 /// each other's saves.
 pub fn running_session(session_id: &str) -> Option<Status> {
-    list()
+    list_all()
         .into_iter()
         .find(|s| s.session_id == session_id && s.id != std::process::id())
 }

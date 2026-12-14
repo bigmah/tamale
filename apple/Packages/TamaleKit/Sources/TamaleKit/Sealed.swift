@@ -23,9 +23,13 @@ public struct SessionLabel: Codable, Equatable, Sendable {
     public var dev: Bool
     public var factory: Bool
     public var worker: Bool
+    /// A standby: what a machine keeps on the hub so that the desktop app on another can
+    /// start a session there. It isn't a session, and no list shows it.
+    public var standby: Bool
 
     public init(host: String = "", cwd: String = "", model: String = "", chef: Bool = false,
-                dev: Bool = false, factory: Bool = false, worker: Bool = false) {
+                dev: Bool = false, factory: Bool = false, worker: Bool = false,
+                standby: Bool = false) {
         self.host = host
         self.cwd = cwd
         self.model = model
@@ -33,6 +37,7 @@ public struct SessionLabel: Codable, Equatable, Sendable {
         self.dev = dev
         self.factory = factory
         self.worker = worker
+        self.standby = standby
     }
 
     public init(from decoder: Decoder) throws {
@@ -44,6 +49,7 @@ public struct SessionLabel: Codable, Equatable, Sendable {
         dev = (try? c.decodeIfPresent(Bool.self, forKey: .dev)) ?? false
         factory = (try? c.decodeIfPresent(Bool.self, forKey: .factory)) ?? false
         worker = (try? c.decodeIfPresent(Bool.self, forKey: .worker)) ?? false
+        standby = (try? c.decodeIfPresent(Bool.self, forKey: .standby)) ?? false
     }
 }
 

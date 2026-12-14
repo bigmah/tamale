@@ -338,21 +338,23 @@ summary.
 
 <a id="machines"></a>**In the app each machine is a card**, and the pane is as wide as that
 takes (drag its edge for more). This machine's is first, marked *this machine*, with one
-for each other machine a [hub](remote-access.md) lists for your key, and one for each Mac
-whose screen you've added and that runs no session. A card's head has what can be done
-*there*:
+for each other machine a [hub](remote-access.md) lists for your key (one that runs
+something, or that's only [standing by](remote-access.md#the-standby) to be asked), and one
+for each Mac whose screen you've added and whose tamale isn't on the hub. A card's head has
+what can be done *there*:
 
 | On a card | Does |
 | --- | --- |
 | ⌄ | Folds the card to its head, and back. Which are folded is kept. |
 | A small screen | That machine's screen, if it's a Mac you've [added](#remote-macs): its picture on the card, live, and away again. A click on the picture opens it up beside the list to work on. Its dot is green while connected. |
-| **+** | A new session on that machine (⌘N for this one). |
-| The board | That machine's [factory](factory.md): starts it, or goes to it (teal while it runs). ⇧⌘F for this one. |
+| **+** | A new session on that machine (⌘N for this one). Dim on a machine whose tamale isn't on your hub to ask; it says what that takes. |
+| The board | That machine's [factory](factory.md): starts it, or goes to it (teal while it runs). ⇧⌘F for this one. Dim where **+** is. |
 | A lock | On this machine's card: [isolates it](remote-access.md#an-isolated-machine) from your others. |
 | ⋯ | **Rename…**, what's to do with its screen (**Add its screen…** on one that has none yet, else open, connect, disconnect, forget), **Clear offline** for one with sessions that are gone, and on this machine **Share this Mac's screen…**. |
 
-**Rename…** gives a machine a name of your own in place of the one it has from its system
-(`Tonys-Mac-mini.local` becomes *Build box*); the card then says the system's name in small
+A machine goes by the name its system gives it: a Mac's name on its network
+(`Tonys-Mac-mini.local`, from System Settings → General → Sharing), any other machine's host
+name. **Rename…** gives it a name of your own in its place (*Build box*); the card then says the system's name in small
 beside what runs there. It's this app's name for it, kept with what else the app remembers,
 and its Mac's tile goes by it too. Nothing typed gives it its own name back. To have a
 machine go by another name everywhere (the hub's page, a terminal's `/sessions`, the iPhone
@@ -425,12 +427,30 @@ backend.
 things *there*. **+** asks for a folder on that machine, typed or one its sessions already
 run in (this machine's dialog can't look through that one's folders), and the session is
 started there, on your hub, and opened here. The board starts that machine's factory, or
-goes to it. The app asks through the hub, over the sealed channel of a session that machine
-already has on it, so the hub sees only that something was said; the tamale there checks
-the folder exists and starts it as it would its own. That takes one session of that machine
-connected to your hub (start tamale there with `[hub] connect = "auto"` and it always has
-one): with none, the two buttons are dim and say so. A tamale there too old to be asked
-doesn't answer, and the pane says to update it.
+goes to it. The app asks through the hub, over a sealed channel to that machine, so the hub
+sees only that something was said; the tamale there checks the folder exists and starts it
+as it would its own. What it asks is a session that machine has on the hub (its factory or
+one of yours, whose backend what's started then has), or else the machine's
+[standby](remote-access.md#the-standby), which starts things on the backend the machine is
+set up with.
+
+**The app keeps this machine's standby running**, so that any machine with the app open can
+be started on from the others, whatever else runs there: with a hub key set, it starts the
+standby when it opens (`tamale web standby`) and looks every couple of seconds, with the
+list, that it's still there. It's a background tamale with nothing to show: no window, no
+row in any list, nothing counted on a card. A machine with only its standby is a card that
+says nothing runs there, with **+** and the board ready; with a Mac's screen added as well,
+the one card has both. An [isolated](remote-access.md#an-isolated-machine) machine keeps its
+standby, since isolation is about what it reaches, not what reaches it. Quitting the app
+leaves the standby running, like the sessions; `tamale standby off` stops it, and
+`TAMALE_STANDBY=off` in the app's environment (your login shell's, opened from the Finder)
+keeps the app from starting it. A standby that won't start (a tamale older than the app, a
+key the hub has dropped) is tried again after a while, not with every look. On a machine
+without the app, `tamale standby` does the same by hand.
+
+With neither a session nor a standby there, the two buttons are dim and say what's missing:
+the app open on that machine with the same hub key, or a session of its on the hub. A
+tamale there too old to be asked doesn't answer, and the pane says to update it.
 With no session on screen (none
 is running, or the one that was has ended) its side says so, as the hub's does. They're
 ordinary background sessions: closing the window leaves them running, and `tamale attach`
@@ -439,8 +459,11 @@ picks them up in a terminal.
 <a id="remote-macs"></a>**Remote Macs** are your other Macs' screens. Each is on its
 machine's card: the small screen there puts its picture on the card, and a click on the
 picture opens it up. A Mac is matched to its machine by name (the name you gave it, what it
-calls itself, its address), and one added from a card's **Add its screen…** is that
-machine's whatever it's called. The two squares by the pane's name (File → Remote Macs,
+calls itself, its address): "Tony's Mac mini" and `Tonys-Mac-mini.local` are one machine,
+punctuation, case and accents aside, and "Tony's Mac mini 2" is another. One added from a
+card's **Add its screen…** is that machine's whatever it's called. (A machine listed as
+`Mac-735.lan` or the like is a Mac whose tamale is older than this naming: its sessions go
+under its screen's card once it's updated and they've been started again.) The two squares by the pane's name (File → Remote Macs,
 ⇧⌘M) show them all at once where the session is: a live tile for each Mac you've added,
 and one for any found sharing on this network. **Add a Mac…** asks its name or address and
 its access key, which that Mac shows where its sharing is turned on. The list is kept with
@@ -523,7 +546,8 @@ the list first (one on another machine by its id on the hub), `--check-again` sh
 address it was given a second time, and `--check-run=<file>` runs a script of yours in the
 window and prints what it returns (with `--check-again`, once more after the address is
 shown again, in the same document, so the script can see a session come back).
-`--check-size=<width>x<height>` makes the window that size. A check's window is often out
+`--check-size=<width>x<height>` makes the window that size. A window opened to be checked
+doesn't start this machine's standby, unless `TAMALE_STANDBY=on` asks it to. A check's window is often out
 of sight, on another desktop or under what's in front, and the page of one runs on all the
 same. A check of Remote Macs in a home folder of its own sets `TAMALE_MACS_KEYCHAIN=none`,
 which keeps access keys out of the Keychain: such a home has none, and macOS would ask

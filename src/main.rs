@@ -143,12 +143,16 @@ async fn start(cli: cli::Cli) -> Result<()> {
         return tickets_command(command).await;
     }
     #[cfg(unix)]
-    let (host, chef_lock, factory_lock) = {
+    let (host, chef_lock, factory_lock, standby_lock) = {
         if let Some(command) = &cli.command {
             return background::client::run_command(command).await;
         }
         if cli.chef_off {
             return stop_chef(&cli).await;
+        }
+        // A standby is a server and nothing else: `tamale standby` is what starts one.
+        if cli.standby && !cli.server {
+            bail!("`tamale standby` starts this machine's standby.");
         }
         let in_background = !cli.server && !cli.foreground && cli.print_prompt.is_none();
         if in_background && let Some(id) = background::client::session_to_rejoin(&cli)? {
@@ -163,12 +167,18 @@ async fn start(cli: cli::Cli) -> Result<()> {
         let factory_lock = (cli.factory && (cli.server || cli.foreground))
             .then(background::hold_factory_lock)
             .transpose()?;
+        // And one standby: one is all a machine needs to be asked.
+        let standby_lock = cli
+            .standby
+            .then(background::hold_standby_lock)
+            .transpose()?;
         // Listening before anything slow, so the client has something to connect to.
         let kind = background::Kind {
             chef: cli.chef,
             dev: cli.dev,
             factory: cli.factory,
             worker: cli.worker.is_some(),
+            standby: cli.standby,
         };
         let mut host = cli
             .server
@@ -180,12 +190,12 @@ async fn start(cli: cli::Cli) -> Result<()> {
         {
             host.set_parent(job.parent);
         }
-        (host, chef_lock, factory_lock)
+        (host, chef_lock, factory_lock, standby_lock)
     };
     #[cfg(unix)]
-    let _factory_lock = factory_lock;
+    let (_factory_lock, _standby_lock) = (factory_lock, standby_lock);
     #[cfg(not(unix))]
-    if cli.command.is_some() || cli.chef_off || cli.factory || cli.dev {
+    if cli.command.is_some() || cli.chef_off || cli.factory || cli.dev || cli.standby {
         bail!("Background sessions aren't available on this platform.");
     }
     let mut workspace = workspace::Workspace::current()?;
@@ -220,7 +230,10 @@ async fn start(cli: cli::Cli) -> Result<()> {
     let choose_backend = cli.print_prompt.is_none()
         && cli.worker.is_none()
         && settings.backend.missing_key().is_some();
-    let mut backend = if choose_backend {
+    // A standby runs no turn, so it takes no backend, and is up with none set or signed in:
+    // what it's asked to start goes by this machine's settings.
+    let choose_backend = choose_backend && !cli.standby;
+    let mut backend = if choose_backend || cli.standby {
         Backend::Unset
     } else {
         Backend::connect(&settings.backend).await?
@@ -231,7 +244,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
     {
         settings.model.name = model;
     }
-    if !backend.signed_in() && !choose_backend {
+    if !backend.signed_in() && !choose_backend && !cli.standby {
         let (name, login) = match &backend {
             Backend::Codex(_) => ("Codex", "codex login"),
             Backend::Antigravity(_) => ("Antigravity", "agy acp --login"),
@@ -277,6 +290,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
             dev: cli.dev,
             factory: cli.factory,
             worker: cli.worker.is_some(),
+            standby: false,
         };
         return background::client::start_and_attach(kind).await;
     }
@@ -290,7 +304,11 @@ async fn start(cli: cli::Cli) -> Result<()> {
     let ignored = settings.ignored.clone();
     let (mut app, rx) = App::new_with_channel(backend, settings, workspace);
     app.load_prompt_history();
-    app.preload_diff();
+    if cli.standby {
+        app.set_standby();
+    } else {
+        app.preload_diff();
+    }
     // Before a session is resumed: a dev picks its ticket back up with it.
     if cli.dev {
         app.set_dev();
@@ -323,7 +341,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
         app.start_worker(dir)?;
     }
     #[cfg(unix)]
-    if !cli.chef && !cli.factory && cli.worker.is_none() {
+    if !cli.chef && !cli.factory && cli.worker.is_none() && !cli.standby {
         app.mention_open_sessions();
     }
     if choose_backend {
@@ -576,24 +594,32 @@ async fn connect_hub_on_start(app: &mut App, web: &mut Option<web::Server>) {
     // for its board, and a dev, which a factory on another machine reaches this way.
     // And one that was asked to be (`--remote`): started for another machine to open, or
     // a worker of a session that's there itself.
-    let from_start = app.is_chef() || app.is_factory() || app.is_dev() || app.remote_from_start();
+    // And a machine's standby, which is there to be reached and for nothing else.
+    let from_start = app.is_chef()
+        || app.is_factory()
+        || app.is_dev()
+        || app.remote_from_start()
+        || app.is_standby();
     if hub.connect != config::HubConnect::Auto && !(from_start && hub.key.is_some()) {
         return;
     }
-    if let Err(message) = hub.key_bytes() {
+    // Without the hub a standby has nothing to be there for (see `end_if_standby`).
+    let failed = |app: &mut App, message: String| {
+        app.end_if_standby(&message);
         app.on_web(Err(message));
-        return;
+    };
+    if let Err(message) = hub.key_bytes() {
+        return failed(app, message);
     }
     match web::Server::start(false).await {
         Ok(mut server) => {
             if let Err(message) = connect_hub(app, &mut server) {
-                app.on_web(Err(message));
-                return;
+                return failed(app, message);
             }
             app.set_hub_viewers(Some(0));
             *web = Some(server);
         }
-        Err(e) => app.on_web(Err(format!("Couldn't serve the web UI for the hub: {e:#}"))),
+        Err(e) => failed(app, format!("Couldn't serve the web UI for the hub: {e:#}")),
     }
 }
 
@@ -759,7 +785,8 @@ async fn run(
                 _ = expiry.tick() => {
                     let watched = web.as_ref().is_some_and(|w| w.tabs() > 0)
                         || browser.as_ref().is_some_and(|b| b.terminal.is_some());
-                    if screen.expired(app.is_running() || watched) {
+                    // A standby is there for when it's asked, however long that takes.
+                    if screen.expired(app.is_running() || watched || app.is_standby()) {
                         app.should_quit = true;
                     }
                 }

@@ -66,6 +66,11 @@ pub struct Status {
     /// the worker under it. Empty for any other, and for a worker from before this.
     #[serde(default)]
     pub parent: String,
+    /// Whether it's this machine's standby (`tamale standby`): not a session to show, but
+    /// what answers when another machine asks this one to start something. `tamale ls`
+    /// leaves it out; `--json` says it's there, for the desktop app, which keeps it running.
+    #[serde(default)]
+    pub standby: bool,
 }
 
 #[cfg(test)]
@@ -90,6 +95,7 @@ mod tests {
             note: "Your verdict · T-3".into(),
             needs: true,
             parent: "cd34".into(),
+            standby: false,
         };
         let written = serde_json::to_string(&status).unwrap();
         assert!(written.contains(r#""state":"NeedsApproval""#));
@@ -100,6 +106,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!((old.sid.as_str(), old.chef), ("", false));
-        assert!(!old.dev && !old.factory && old.parent.is_empty());
+        assert!(!old.dev && !old.factory && old.parent.is_empty() && !old.standby);
+        // A standby says so.
+        let standby: Status = serde_json::from_str(
+            r#"{"id":2,"cwd":"/home/me","session_id":"","title":"","state":"Idle","attached":false,"since":0,"standby":true}"#,
+        )
+        .unwrap();
+        assert!(standby.standby);
     }
 }

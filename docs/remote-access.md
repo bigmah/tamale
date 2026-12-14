@@ -49,19 +49,44 @@ using it needs the new one. **Delete** ends it.
 Keys made on the site are limited to 5 new keys per IP per day. Keys that never connect are
 deleted after 7 days, and keys unused for 90 days are deleted too.
 
-A machine is listed by the name its system gives it (`Tonys-Mac-mini.local`). Set
-`TAMALE_HOST_NAME` where its tamale runs to have it go by another, everywhere; the desktop
-app can also [call it something](web.md#machines) for itself.
+A machine is listed by the name its system gives it. On a Mac that's the name it has on its
+network, with `.local` (`Tonys-Mac-mini.local`: the local hostname under System Settings →
+General → Sharing, which `scutil --get LocalHostName` prints), so it's the same wherever
+the Mac is, and it's what the desktop app matches a Mac's screen to. Anywhere else it's the
+system's host name. Set `TAMALE_HOST_NAME` where its tamale runs to have it go by another,
+everywhere; the desktop app can also [call it something](web.md#machines) for itself.
+
+A Mac used to be listed by its host name, which on most networks is whatever the router
+handed it (`Mac-735.lan`) and changes with the network. A session started before the
+update keeps that name until it ends; what was kept under it (a factory's devs, a name the
+app gave the machine) is carried over to the new one.
 
 ## Starting sessions on another machine
 
 [The desktop app](web.md#starting-on-another-machine) starts a session, or the factory, on
-any machine that has a session connected: **+** and the board on that machine's card. The
-request goes to that machine over one of its sessions' encrypted channels, as a prompt
-typed there would, so the hub can't make one up or read where it's for; the tamale there
-starts the session in the folder asked for, connected to the hub, and says which one it is.
-Whoever holds the key could already run commands on that machine, so this gives a key
-nothing it didn't have.
+any machine that's on your hub: **+** and the board on that machine's card. The request
+goes to that machine over an encrypted channel of its own, as a prompt typed there would,
+so the hub can't make one up or read where it's for; the tamale there starts the session in
+the folder asked for, connected to the hub, and says which one it is. Whoever holds the key
+could already run commands on that machine, so this gives a key nothing it didn't have.
+
+<a id="the-standby"></a>What's asked is one of that machine's sessions, if it has one
+connected, and otherwise its **standby**: a background tamale that's on the hub for nothing
+else. It runs no turn, needs no backend, sits in your home folder and is in no list of
+sessions, on any machine, in a terminal, a browser or on the phone; all it does is answer
+when another machine asks for a session or the factory, which it starts as `tamale web new
+--remote` and `tamale web factory` would, on the backend that machine is set up with. So a
+machine can always be started on, not only while something happens to be running there.
+
+- **With the desktop app open** on a machine that has a hub key, there's nothing to do: the
+  app starts that machine's standby and keeps it running (`TAMALE_STANDBY=off` in its
+  environment tells it not to).
+- **On a machine without the app** (a server, a Mac you only ssh into), run `tamale standby`
+  once it's up, at login say. It starts the standby if it isn't running and returns;
+  `tamale standby off` stops it. It takes `TAMALE_HUB_KEY`, and says so without one.
+
+The standby stays until it's stopped, the machine restarts, or the hub turns its key away.
+`tamale ls --json` lists it, marked `"standby": true`; `tamale ls` doesn't.
 
 ## An isolated machine
 
@@ -76,7 +101,8 @@ touch ~/.local/share/tamale/isolated     # rm it to undo; TAMALE_ISOLATED=1 does
 Then tamale there lists and opens only its own sessions: `/sessions`, a chef's view and the
 app's list show nothing of your other machines, its factory hands tickets only to its own
 devs, and the app doesn't look at your other Macs' screens. Its own sessions still connect
-to the hub, so the machine you work from sees them, opens them and starts more there.
+to the hub, and so does its [standby](#the-standby), so the machine you work from sees
+them, opens them and starts more there.
 
 **It's that machine's own promise, not a wall.** It still holds the key, which is what
 reaches the rest: a tool run there, or anyone at its keyboard, can use the key by hand. A
@@ -134,5 +160,5 @@ desktop app and the iPhone app refuse anything unsealed: such a session only ope
 **What it doesn't cover:** the hub still serves the page code, so someone in control of it could
 change that code to steal a key the next time a page loads, or as one is made. It still sees
 metadata (which sessions exist and when, from which IPs, busy or not, which one is the
-[chef](chef.md), message sizes and timing).
+[chef](chef.md) and which a machine's [standby](#the-standby), message sizes and timing).
 And it can't protect a compromised laptop or phone. Details are in [`e2e.md`](../e2e.md).

@@ -104,13 +104,7 @@ impl Host {
     /// Starts listening as this process, and ends the session on SIGTERM.
     pub fn bind(kind: super::Kind) -> Result<Self> {
         let mut host = Self::bind_in(&super::dir()?, std::process::id())?;
-        if kind != super::Kind::default() {
-            host.status.chef = kind.chef;
-            host.status.dev = kind.dev;
-            host.status.factory = kind.factory;
-            host.status.worker = kind.worker;
-            host.write_status();
-        }
+        host.set_kind(kind);
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let tx = host.tx.clone();
@@ -119,6 +113,18 @@ impl Host {
             let _ = tx.send(Incoming::Quit);
         }));
         Ok(host)
+    }
+
+    /// Says what its session is besides a session in a project, in its listing.
+    pub(super) fn set_kind(&mut self, kind: super::Kind) {
+        if kind != super::Kind::default() {
+            self.status.chef = kind.chef;
+            self.status.dev = kind.dev;
+            self.status.factory = kind.factory;
+            self.status.worker = kind.worker;
+            self.status.standby = kind.standby;
+            self.write_status();
+        }
     }
 
     /// Says which session started this one, a worker: its `sid`, which a list of sessions
@@ -170,6 +176,7 @@ impl Host {
                 note: String::new(),
                 needs: false,
                 parent: String::new(),
+                standby: false,
             },
             idle_since: None,
             quit: false,
@@ -323,6 +330,7 @@ impl Host {
             note,
             needs,
             parent: self.status.parent.clone(),
+            standby: self.status.standby,
         };
         if status != self.status {
             self.status = status;

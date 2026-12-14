@@ -191,11 +191,11 @@ pub fn show(place: Place) {
 
 pub use super::hub::{
     HubSession, end_hub_session, forget_hub_sessions, has_hub, host_name, hub_sessions, isolated,
-    open_hub_session, set_isolated, start_through,
+    old_host_name, open_hub_session, set_isolated, start_through,
 };
 pub use super::local::{
-    choose_folder, end_session, go_to, latest, open_address, open_session, place_at, sessions,
-    start_factory, start_session, tilde,
+    choose_folder, end_session, go_to, keep_standby, latest, open_address, open_session, place_at,
+    sessions, start_factory, start_session, tilde,
 };
 pub use super::notify::{keep_listening, notify};
 

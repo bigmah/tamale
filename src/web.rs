@@ -29,7 +29,7 @@ mod render;
 mod tests;
 pub mod wire;
 
-pub use relay::{Label, hostname, sid};
+pub use relay::{Label, REFUSED, hostname, sid, this_machine};
 
 /// How a connection to a tamale-hub is going.
 #[derive(Clone, Debug, PartialEq)]
