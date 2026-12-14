@@ -125,6 +125,9 @@ public struct Ticket: Codable, Equatable, Identifiable, Sendable {
     public var shipPlan: String
     /// What has to be true for it to be done.
     public var acceptance: String
+    /// Ships without review: its dev ships by the ship plan as soon as it's done, without
+    /// waiting for a go. The review it wrote stays on the ticket.
+    public var skipReview: Bool
     /// `backlog`, `ready`, `working`, `review`, `shipping`, `done` or `failed`.
     public var status: String
     /// The dev it's assigned to, by its id on the board; empty if none.
@@ -144,13 +147,14 @@ public struct Ticket: Codable, Equatable, Identifiable, Sendable {
         case id, title, project, repos, effort, description, acceptance, status, dev, round, note
         case created, updated, trashed, review
         case shipPlan = "ship_plan"
+        case skipReview = "skip_review"
     }
 
     public init(id: String, title: String = "", project: String = "", repos: [String] = [],
                 effort: String = "", description: String = "", shipPlan: String = "",
-                acceptance: String = "", status: String = "backlog", dev: String = "", round: Int = 0,
-                note: String = "", created: Double = 0, updated: Double = 0, trashed: Double = 0,
-                review: Review? = nil) {
+                acceptance: String = "", skipReview: Bool = false, status: String = "backlog",
+                dev: String = "", round: Int = 0, note: String = "", created: Double = 0, updated: Double = 0,
+                trashed: Double = 0, review: Review? = nil) {
         self.id = id
         self.title = title
         self.project = project
@@ -159,6 +163,7 @@ public struct Ticket: Codable, Equatable, Identifiable, Sendable {
         self.description = description
         self.shipPlan = shipPlan
         self.acceptance = acceptance
+        self.skipReview = skipReview
         self.status = status
         self.dev = dev
         self.round = round
@@ -179,6 +184,7 @@ public struct Ticket: Codable, Equatable, Identifiable, Sendable {
         description = c.get(.description, "")
         shipPlan = c.get(.shipPlan, "")
         acceptance = c.get(.acceptance, "")
+        skipReview = c.get(.skipReview, false)
         status = c.get(.status, "")
         dev = c.get(.dev, "")
         round = c.get(.round, 0)
@@ -440,11 +446,14 @@ public struct TicketDraft: Equatable, Identifiable, Sendable {
     public var description: String
     public var acceptance: String
     public var shipPlan: String
+    /// Ships as soon as its dev is done, without waiting for a go.
+    public var skipReview: Bool
     /// Where a new ticket goes: `backlog`, or `ready` (picked up).
     public var status: String
 
     public init(id: String = "", title: String = "", project: String = "", repos: String = "", effort: String = "",
-                description: String = "", acceptance: String = "", shipPlan: String = "", status: String = "backlog") {
+                description: String = "", acceptance: String = "", shipPlan: String = "", skipReview: Bool = false,
+                status: String = "backlog") {
         self.id = id
         self.title = title
         self.project = project
@@ -453,13 +462,14 @@ public struct TicketDraft: Equatable, Identifiable, Sendable {
         self.description = description
         self.acceptance = acceptance
         self.shipPlan = shipPlan
+        self.skipReview = skipReview
         self.status = status
     }
 
     public init(_ ticket: Ticket) {
         self.init(id: ticket.id, title: ticket.title, project: ticket.project, repos: ticket.repos.joined(separator: "\n"),
                   effort: ticket.effort, description: ticket.description, acceptance: ticket.acceptance,
-                  shipPlan: ticket.shipPlan, status: ticket.status)
+                  shipPlan: ticket.shipPlan, skipReview: ticket.skipReview, status: ticket.status)
     }
 
     public var isNew: Bool { id.isEmpty }
@@ -514,7 +524,7 @@ public enum FactoryOp: Equatable, Sendable {
                 var o: [String: Any] = [
                     "op": "save", "title": draft.title, "project": draft.project, "repos": draft.repoList,
                     "effort": draft.effort, "description": draft.description, "acceptance": draft.acceptance,
-                    "ship_plan": draft.shipPlan,
+                    "ship_plan": draft.shipPlan, "skip_review": draft.skipReview,
                 ]
                 // Where it is on the board isn't the form's to say once it's there.
                 if draft.isNew { o["status"] = draft.status } else { o["ticket"] = draft.id }

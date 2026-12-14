@@ -107,6 +107,13 @@ struct TicketSheet: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(Theme.bright)
                 .textSelection(.enabled)
+            if ticket.skipReview {
+                Label(ticket.status == "done" ? "Shipped without review" : "Ships without review",
+                      systemImage: "forward.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.warning)
+                    .accessibilityIdentifier("ticket-skip-review")
+            }
             if let dev {
                 Text("\(dev.name.isEmpty ? dev.id : dev.name) · \(dev.place)")
                     .font(.caption.monospaced())
@@ -481,6 +488,15 @@ struct TicketEditor: View {
                     TextField("What a go does: merge into main and push; run ./deploy.sh and check the site; open a pull request… Left empty, a go merges the work into the repository's branch and stops there.",
                               text: $draft.shipPlan, axis: .vertical)
                         .lineLimit(3...)
+                }
+                Section {
+                    Toggle("Needs your review", isOn: Binding(get: { !draft.skipReview },
+                                                              set: { draft.skipReview = !$0 }))
+                        .accessibilityIdentifier("ticket-needs-review")
+                } footer: {
+                    if draft.skipReview {
+                        Text("Ships as soon as its dev is done, without waiting for your go. The dev still writes its review, to read afterwards.")
+                    }
                 }
                 if !draft.isNew {
                     Section {

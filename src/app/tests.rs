@@ -1538,7 +1538,7 @@ async fn a_ticket_sent_to_a_dev_without_a_backend_starts_once_one_is_chosen() {
     assert!(!needed.waiting);
 
     // The factory's ticket can't start, but isn't lost.
-    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into());
+    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into(), false);
     assert!(!app.is_running());
     assert!(app.history.is_empty());
     assert!(app.backend_needed_view().unwrap().waiting);
@@ -4095,6 +4095,7 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
         "T-7".into(),
         "Rate limits".into(),
         "# Ticket T-7: Rate limits".into(),
+        false,
     );
     let dev = app.dev_view().unwrap();
     assert_eq!(
@@ -4108,7 +4109,12 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
     );
     assert!(app.writes_for_web(), "a factory shows its review in a page");
     // It takes one at a time.
-    app.take_ticket("T-8".into(), "Dark mode".into(), "# Ticket T-8".into());
+    app.take_ticket(
+        "T-8".into(),
+        "Dark mode".into(),
+        "# Ticket T-8".into(),
+        false,
+    );
     assert!(matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("still on T-7")));
     assert_eq!(app.dev_view().unwrap().ticket, "T-7");
     app.queued.lock().unwrap().clear();
@@ -4228,6 +4234,126 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
     assert_eq!(app.dev_view().unwrap().ticket, "T-7");
 }
 
+/// A ticket handed over as shipping without review: the dev writes its review, and ships
+/// when that turn ends, with no verdict asked of anyone.
+#[tokio::test]
+async fn a_ticket_that_skips_review_ships_when_its_review_is_written() {
+    use crate::dev::Note;
+    let _env = SESSIONS_ENV.lock().await;
+    let dir = std::env::temp_dir().join(format!("tamale-dev-skip-test-{}", session::new_id()));
+    unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", &dir) };
+    // The turns started here go nowhere: nothing listens there.
+    let (mut app, _rx) = App::new_with_channel(
+        compat_backend("http://127.0.0.1:9/v1"),
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    let listed = |app: &App| {
+        let status = app.web_view().status;
+        (status.note, status.needs)
+    };
+    let put_up = |app: &mut App, review: &str| {
+        app.on_agent(
+            app.turn,
+            AgentEvent::Dev(Note::Review {
+                headline: "Ready, with tests".into(),
+            }),
+        );
+        app.on_agent(app.turn, AgentEvent::TextDelta(review.into()));
+    };
+    app.task = Some(tokio::spawn(std::future::pending()));
+    app.take_ticket(
+        "T-9".into(),
+        "Bump the year".into(),
+        "# Ticket T-9".into(),
+        true,
+    );
+    app.queued.lock().unwrap().clear();
+    assert!(app.dev_view().unwrap().skip_review);
+
+    // Put up, it isn't waiting for anyone: it's still at work, writing its review.
+    put_up(&mut app, "## Review\n\nThe year, bumped.");
+    let dev = app.dev_view().unwrap();
+    assert_eq!((dev.phase.as_str(), dev.review.as_str()), ("working", ""));
+    assert_eq!(listed(&app), ("T-9 · working".into(), false));
+    // A verdict has nothing to land on: none is asked for.
+    app.verdict(true, "");
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("Nothing is up for review"))
+    );
+    app.entries.pop();
+
+    // Interrupted before its turn was over (taken back, say), nothing ships.
+    app.interrupt();
+    let dev = app.dev_view().unwrap();
+    assert_eq!((dev.phase.as_str(), dev.review.as_str()), ("working", ""));
+    assert!(app.queued_messages().is_empty());
+    // Nor when the turn broke off.
+    app.task = Some(tokio::spawn(std::future::pending()));
+    put_up(&mut app, "## Review\n\nThe year");
+    app.on_agent(
+        app.turn,
+        AgentEvent::Error("The connection dropped.".into()),
+    );
+    app.dev_turn_ended(false);
+    assert_eq!(app.dev_view().unwrap().phase, "working");
+    assert!(app.queued_messages().is_empty());
+
+    // The turn that wrote the review ends: the review is kept, and it's told to ship.
+    put_up(&mut app, "## Review\n\nThe year, bumped. All criteria met.");
+    app.dev_turn_ended(true);
+    let dev = app.dev_view().unwrap();
+    assert_eq!(dev.phase, "shipping");
+    assert!(dev.review.ends_with("All criteria met."), "{}", dev.review);
+    assert_eq!(app.queued_messages(), [crate::dev::SHIP_UNREVIEWED_PROMPT]);
+    assert_eq!(listed(&app), ("T-9 · shipping".into(), false));
+    app.queued.lock().unwrap().clear();
+    // Saved with the session, it comes back as what it is.
+    let saved = app.saved_dev().unwrap();
+    assert!(saved.skip_review);
+    // Putting it up again while it ships doesn't have it told to ship twice.
+    put_up(&mut app, "Shipping now.");
+    app.dev_turn_ended(true);
+    assert_eq!(app.dev_view().unwrap().phase, "shipping");
+    assert!(app.queued_messages().is_empty());
+
+    // It ends as any ticket does, and the review is still there to read.
+    app.on_agent(
+        app.turn,
+        AgentEvent::Dev(Note::Finished {
+            shipped: true,
+            notes: "Merged into main".into(),
+        }),
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!(dev.phase, "shipped");
+    assert!(!dev.review.is_empty());
+    assert_eq!(listed(&app), ("Free · shipped T-9".into(), false));
+
+    // An ordinary ticket still waits for the verdict.
+    app.task = None;
+    app.take_ticket(
+        "T-10".into(),
+        "Rate limits".into(),
+        "# Ticket T-10".into(),
+        false,
+    );
+    app.queued.lock().unwrap().clear();
+    put_up(&mut app, "## Review\n\nA bucket.");
+    app.dev_turn_ended(true);
+    let dev = app.dev_view().unwrap();
+    assert_eq!(dev.phase, "review");
+    assert!(!dev.skip_review);
+    assert!(app.queued_messages().is_empty());
+    assert_eq!(listed(&app), ("Your verdict · T-10".into(), true));
+    if let Some(task) = app.task.take() {
+        task.abort();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    unsafe { std::env::remove_var("TAMALE_SESSIONS_DIR") };
+}
+
 #[tokio::test]
 async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     use crate::dev::Note;
@@ -4256,13 +4382,13 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     };
 
     app.task = running();
-    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into());
+    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into(), false);
     talk(&mut app, "T-1");
     let first = app.session_id.clone();
     finish(&mut app, true, "Merged into main.");
     // While it's still saying how that went, the conversation is all there, and the next
     // ticket waits rather than joining it.
-    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2".into());
+    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2".into(), false);
     assert_eq!(app.dev_view().unwrap().ticket, "T-1");
     assert!(app.queued_messages().is_empty() && app.history.len() == 1);
 
@@ -4296,7 +4422,12 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     assert_eq!(app.session_id, second);
     assert_eq!(app.dev_view().unwrap().phase, "failed");
     app.task = running();
-    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2 again".into());
+    app.take_ticket(
+        "T-2".into(),
+        "Say bye".into(),
+        "# Ticket T-2 again".into(),
+        false,
+    );
     assert_eq!(app.session_id, second);
     assert_eq!(app.queued_messages(), ["# Ticket T-2 again"]);
     // Another ticket instead starts from a clear one, which keeps where the last one ended
@@ -4306,7 +4437,7 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     app.interrupt();
     talk(&mut app, "T-2");
     assert_eq!(app.session_id, second);
-    app.take_ticket("T-3".into(), "Wave".into(), "# Ticket T-3".into());
+    app.take_ticket("T-3".into(), "Wave".into(), "# Ticket T-3".into(), false);
     assert_ne!(app.session_id, second);
     assert!(
         matches!(app.entries.first(), Some(Entry::Info(t)) if t.contains("T-2 “Say bye” failed: Still failing. "))
@@ -4324,7 +4455,7 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     app.set_dev();
     app.restore_dev(Some(shipped));
     let third = app.session_id.clone();
-    app.take_ticket("T-4".into(), "Nod".into(), "# Ticket T-4".into());
+    app.take_ticket("T-4".into(), "Nod".into(), "# Ticket T-4".into(), false);
     assert_ne!(app.session_id, third);
     assert_eq!(app.dev_view().unwrap().ticket, "T-4");
 
@@ -4394,7 +4525,7 @@ async fn work_typed_into_a_dev_is_a_ticket_of_its_own() {
         },
     );
     assert!(plain.dev_view().is_none() && plain.web_view().dev.is_none());
-    plain.take_ticket("T-1".into(), "x".into(), "# Ticket T-1".into());
+    plain.take_ticket("T-1".into(), "x".into(), "# Ticket T-1".into(), false);
     assert!(matches!(plain.entries.last(), Some(Entry::Error(e)) if e.contains("isn't a dev")));
 }
 
@@ -4423,7 +4554,7 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
         "DONE",
         "DEVS",
         "dev-1 api",
-        "7 tickets",
+        "10 tickets",
         "1 in review",
     ] {
         assert!(text.contains(shown), "no {shown:?} in:\n{text}");
@@ -4442,7 +4573,7 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
     );
     let view = app.web_view();
     assert!(view.status.factory);
-    assert_eq!(view.factory.as_ref().unwrap().tickets.len(), 7);
+    assert_eq!(view.factory.as_ref().unwrap().tickets.len(), 10);
     assert_eq!(view.reviews.len(), 1);
     assert_eq!(view.reviews[0].ticket, "T-1");
     drop(view);

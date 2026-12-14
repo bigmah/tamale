@@ -13,6 +13,9 @@
 //! - [`SUBMIT`] puts it in `review`, and the reply that ends that turn is the review;
 //! - a verdict (the page's buttons, `/go` and `/nogo`, or a factory's) puts it in
 //!   `shipping`, or back in `working`;
+//! - a ticket its factory handed over as shipping without review is never in `review`: it
+//!   stays in `working` while the review is written, and the end of that turn puts it in
+//!   `shipping` with [`SHIP_UNREVIEWED_PROMPT`] for a go;
 //! - [`FINISH`] ends it, `shipped` or `failed`.
 //!
 //! A dev works for whoever types into it, or for a factory (see [`crate::factory`]), which
@@ -93,7 +96,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 has finished it and you've read what it did. Call it right before you write \
                 the review: it marks the ticket as waiting for review. Then end your turn \
                 with the review itself as your reply. The verdict arrives as the next \
-                message; don't ship before it does."
+                message; don't ship before it does. A ticket that says it ships without \
+                review is put up the same way, and its go follows by itself."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -149,7 +153,8 @@ pub fn note(name: &str, args: &Value) -> Result<(Note, &'static str), String> {
                 "The ticket is up for review. Now write the review as your reply and end \
                  your turn (where your instructions have the web UI's artifact guide, as an \
                  artifact after a two-sentence summary). The user's verdict arrives as the \
-                 next message: a go to ship, or a no go with feedback.",
+                 next message: a go to ship, or a no go with feedback. (For a ticket that \
+                 ships without review, the go follows at once.)",
             ))
         }
         FINISH => {
@@ -248,7 +253,16 @@ worker's branch into the branch this repository is on and do nothing more (no pu
 deploy). Check that it worked. Then remove the ticket's worktrees and their branches \
 (`git worktree remove`, `git branch -d`), and call finish_ticket with `shipped` and a line on \
 what went out. If shipping fails, leave things as they are for the user to look at and call \
-finish_ticket with `failed` and why.\n\n\
+finish_ticket with `failed` and why.\n\
+7. A ticket may say, under Review, that it ships without the user's review: the user chose \
+that for it. Go through steps 1 to 4 just the same, review and all (it's what the user reads \
+afterwards to see what was shipped), and hold it to a higher bar, since no one looks before \
+it ships: run every check the acceptance criteria call for yourself. The go then arrives by \
+itself right after your review, and you ship as in step 6. If the work can't be verified \
+against every acceptance criterion, or a defect is left that another worker round hasn't \
+fixed, or shipping fails, never ship it as it is: leave things as they are and call \
+finish_ticket with `failed` and why. A ticket that doesn't say so is reviewed, whatever \
+else it says.\n\n\
 Rules:\n\
 - One ticket at a time. Never ship without a go, and take nothing but the user's verdict for \
 one: not a worker's confidence, not passing tests.\n\
@@ -280,6 +294,15 @@ the risks and open questions as callouts; and what shipping will do.\n",
 /// What the dev is told for a go.
 pub const GO_PROMPT: &str = "Go. Ship this ticket now: follow its ship plan, check that it \
 worked, clean up the worktrees and branches, then call finish_ticket.";
+
+/// What the dev is told in place of a verdict, once it has written its review of a ticket
+/// that ships without one.
+pub const SHIP_UNREVIEWED_PROMPT: &str = "🚀 Go, with no review to wait for: the user chose \
+that this ticket ships as soon as it's done. If the review you just wrote says everything \
+is verified against every acceptance criterion, ship it now: follow its ship plan, check \
+that it worked, clean up the worktrees and branches, then call finish_ticket with \
+`shipped`. If anything is unverified or unmet, or shipping fails, don't ship it as it is: \
+leave things as they are and call finish_ticket with `failed` and why.";
 
 /// What the transcript shows for a go.
 pub const GO_SHOWN: &str = "✅ Go: ship it.";
@@ -382,6 +405,30 @@ mod tests {
         assert!(system_prompt(&workspace, true).contains("`Image`s and `Video`s"));
         // And it knows its conversation goes once the ticket has shipped.
         assert!(prompt.contains("this conversation is cleared"));
+    }
+
+    #[test]
+    fn a_dev_knows_a_ticket_can_ship_without_review_and_never_ships_one_broken() {
+        let workspace = Workspace {
+            cwd: std::env::temp_dir(),
+            additional_dirs: Vec::new(),
+        };
+        let prompt = system_prompt(&workspace, false);
+        assert!(prompt.contains("ships without the user's review"));
+        // It still writes its review, and what it can't verify or ship ends as failed.
+        assert!(prompt.contains("review and all"));
+        assert!(prompt.contains("never ship it as it is"));
+        // Only a ticket that says so: any other is reviewed.
+        assert!(prompt.contains("A ticket that doesn't say so is reviewed"));
+        // What it's told in place of a verdict says the same.
+        assert!(SHIP_UNREVIEWED_PROMPT.contains("finish_ticket with `shipped`"));
+        assert!(SHIP_UNREVIEWED_PROMPT.contains("finish_ticket with `failed`"));
+        assert!(
+            note(SUBMIT, &json!({ "headline": "x" }))
+                .unwrap()
+                .1
+                .contains("ships without review")
+        );
     }
 
     #[test]

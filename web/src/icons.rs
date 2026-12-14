@@ -55,6 +55,7 @@ pub enum I {
     Unlock,
     More,
     Screens,
+    Skip,
 }
 
 fn paths(i: I) -> &'static [&'static str] {
@@ -68,6 +69,8 @@ fn paths(i: I) -> &'static [&'static str] {
             "M4 7.25h8c.41 0 .75.34.75.75v4.75c0 .41-.34.75-.75.75H4a.75.75 0 0 1-.75-.75V8c0-.41.34-.75.75-.75Z",
             "M5.5 7.25V5a2.5 2.5 0 0 1 4.85-.85",
         ],
+        // Two chevrons, one after the other: on past what's skipped.
+        I::Skip => &["m3.5 4 4 4-4 4", "m8.5 4 4 4-4 4"],
         // Three dots, each a line too short to be anything else.
         I::More => &["M3.5 8h.01M8 8h.01M12.5 8h.01"],
         // Two screens side by side.

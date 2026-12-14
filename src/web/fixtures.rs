@@ -408,6 +408,8 @@ fn factory_messages() -> (Value, Value) {
             },
             Ticket {
                 note: "Deployed.".into(),
+                // It shipped without waiting for a go.
+                skip_review: true,
                 ..ticket("T-5", "Fix the login redirect", "done", 5)
             },
             Ticket {
@@ -456,6 +458,7 @@ fn factory_messages() -> (Value, Value) {
             base: "1111111111111111111111111111111111111111".into(),
             headline: "Search is rate limited per client, with tests.".into(),
             review: "**Search is rate limited per client.**".into(),
+            ..Dev::default()
         }),
         factory: Some(board),
         ..view(&entries)

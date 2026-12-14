@@ -147,7 +147,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 that can be checked, and a ship plan that says exactly what a go does (merge \
                 into which branch, push or not, any deploy command). `status` moves it \
                 between backlog, ready and done by hand, and `dev` assigns it (\"\" \
-                unassigns); neither starts work, start_ticket does."
+                unassigns); neither starts work, start_ticket does. `skip_review` is the \
+                user's choice alone: leave it out unless the user said, of this ticket, \
+                that it ships without their review."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -164,6 +166,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "details": { "type": "string", "description": "The ticket's description: what to build and why, with the context a dev needs" },
                     "acceptance": { "type": "string", "description": "What has to be true for it to be done, as a checklist" },
                     "ship_plan": { "type": "string", "description": "Exactly what a go does: where it's merged, whether it's pushed, how it's deployed and checked" },
+                    "skip_review": { "type": "boolean", "description": "true: the ticket ships as soon as its dev is done, with no go from the user. Set it only when the user asked for that for this ticket, never on your own judgement; false puts the review back. It can't be changed while a dev has the ticket" },
                     "status": { "type": "string", "enum": ["backlog", "ready", "done"] },
                     "dev": { "type": "string", "description": "The dev to assign it to, by id; \"\" to unassign" }
                 }
@@ -430,6 +433,9 @@ checked; and a ship plan that says exactly what a go does (merge into which bran
 not, any deploy command, how to check it).\n\
 - One ticket is one reviewable change in one repository. Split work that isn't, and say in \
 each ticket what it depends on.\n\
+- Every ticket is reviewed by the user before it ships, unless the user said of that ticket \
+that it ships without their review (write_ticket's `skip_review`). That's theirs to choose, \
+ticket by ticket: never set it because a change looks small or safe.\n\
 - When the user describes work loosely, write the tickets and show them what you wrote in a \
 short list; ask with ask_user only for what you can't reasonably fill in (how it ships is \
 often one of those).\n\n\
@@ -845,6 +851,25 @@ impl Shop {
                     .ticket(key)
                     .map(|t| t.id.clone())
                     .ok_or_else(|| no_ticket(key))?;
+                // Its dev was handed the ticket as it was, and goes by that.
+                let ticket = state.board.ticket(&id).expect("found above");
+                if ticket.status.with_dev()
+                    && fields
+                        .skip_review
+                        .is_some_and(|skip| skip != ticket.skip_review)
+                {
+                    return Err(format!(
+                        "{id} is with {} ({}), which was handed it {}. Take it back first to \
+                         change that.",
+                        ticket.dev,
+                        ticket.status.as_str(),
+                        if ticket.skip_review {
+                            "to ship without review"
+                        } else {
+                            "to put up for review"
+                        }
+                    ));
+                }
                 state.board.edit_ticket(&id, fields, Self::now());
                 id
             }
@@ -857,13 +882,18 @@ impl Shop {
         assigned?;
         let ticket = state.board.ticket(&id).expect("just written");
         Ok(format!(
-            "{} “{}” is in {}{}.",
+            "{} “{}” is in {}{}{}.",
             ticket.id,
             ticket.title,
             ticket.status.as_str(),
             match ticket.dev.as_str() {
                 "" => String::new(),
                 dev => format!(", assigned to {dev}"),
+            },
+            if ticket.skip_review {
+                "; it ships without review"
+            } else {
+                ""
             }
         ))
     }
@@ -999,6 +1029,9 @@ impl Shop {
             "id": id,
             "title": ticket.title,
             "text": ticket.prompt(),
+            // A dev that knows the option ships it once its review is written; one that
+            // doesn't leaves it up for review, and waits for a go.
+            "skip_review": ticket.skip_review,
         });
         send(&state, &dev, message)?;
         let ticket = state.board.ticket_mut(&id).expect("found above");
@@ -1805,8 +1838,13 @@ impl Shop {
             } else {
                 format!(" · {}", first_line(&t.note, 160))
             };
+            let skips = if t.skip_review {
+                " · ships without review"
+            } else {
+                ""
+            };
             out.push_str(&format!(
-                "- [{}] {} · “{}” · {dev}{round}{note}\n",
+                "- [{}] {} · “{}” · {dev}{round}{skips}{note}\n",
                 t.id,
                 t.status.as_str(),
                 t.title,
@@ -1867,14 +1905,24 @@ impl Shop {
                 &t.dev
             },
         );
+        out.push_str(if t.skip_review {
+            "Review: skipped, by the user's choice: it ships as soon as its dev is done\n"
+        } else {
+            "Review: the user's go ships it\n"
+        });
         if !t.note.is_empty() {
             out.push_str(&format!("Latest: {}\n", t.note));
         }
         out.push_str(&format!("\n{}", t.prompt()));
         if let Some(review) = &t.review {
             out.push_str(&format!(
-                "\n## The dev's review (round {}): {}\n\nBranch: {}\n\n{}\n",
+                "\n## The dev's review (round {}{}): {}\n\nBranch: {}\n\n{}\n",
                 review.round,
+                if t.skip_review && t.status != Status::Review {
+                    ", shipped without waiting for a verdict"
+                } else {
+                    ""
+                },
                 review.headline,
                 review.branch,
                 clip(&review.text, MAX_TEXT_CHARS)
@@ -2336,47 +2384,73 @@ fn follow(ticket: &mut Ticket, dev: &wire::Dev, running: bool, now: u64) {
             ticket.note = "Writing its review…".into();
         }
         Phase::Review => {
-            let same_round = ticket
-                .review
-                .as_ref()
-                .is_some_and(|review| review.round == dev.round);
-            let earlier = ticket.review.take().unwrap_or_default();
-            ticket.review = Some(Review {
-                round: dev.round,
-                headline: dev.headline.clone(),
-                text: dev.review.clone(),
-                branch: dev.branch.clone(),
-                worktree: dev.worktree.clone(),
-                base: dev.base.clone(),
-                // Questions were about that round's work; the no goes are the ticket's.
-                asked: if same_round {
-                    earlier.asked
-                } else {
-                    Vec::new()
-                },
-                feedback: earlier.feedback,
-            });
+            let headline = dev.headline.clone();
+            keep_review(ticket, dev, headline);
             ticket.status = Status::Review;
             ticket.note = dev.headline.clone();
         }
         Phase::Shipping => {
+            // One that ships without review never was in review here: the review its dev
+            // wrote on the way is kept all the same, to read afterwards.
+            if ticket.skip_review && !dev.review.is_empty() && before.0 != Status::Shipping {
+                let headline = dev.headline.clone();
+                keep_review(ticket, dev, headline);
+            }
             ticket.status = Status::Shipping;
             if before.0 != Status::Shipping {
-                ticket.note = "Go: shipping.".into();
+                ticket.note = if ticket.skip_review {
+                    "Shipping without review, as the ticket says.".into()
+                } else {
+                    "Go: shipping.".into()
+                };
             }
         }
-        Phase::Shipped => {
-            ticket.status = Status::Done;
-            ticket.note = dev.headline.clone();
-        }
-        Phase::Failed => {
-            ticket.status = Status::Failed;
+        Phase::Shipped | Phase::Failed => {
+            // By now the dev's headline is how it ended, so a review first heard of here
+            // (the factory wasn't running while its dev wrote it and shipped) has none.
+            let unkept = ticket
+                .review
+                .as_ref()
+                .is_none_or(|review| review.round != dev.round);
+            if ticket.skip_review && !dev.review.is_empty() && unkept {
+                keep_review(ticket, dev, String::new());
+            }
+            ticket.status = if phase == Phase::Shipped {
+                Status::Done
+            } else {
+                Status::Failed
+            };
             ticket.note = dev.headline.clone();
         }
     }
     if before != (ticket.status, ticket.round, ticket.note.clone()) {
         ticket.updated = now;
     }
+}
+
+/// Keeps what a dev wrote as its ticket's review, under `headline`: the round's, in place
+/// of an earlier round's.
+fn keep_review(ticket: &mut Ticket, dev: &wire::Dev, headline: String) {
+    let same_round = ticket
+        .review
+        .as_ref()
+        .is_some_and(|review| review.round == dev.round);
+    let earlier = ticket.review.take().unwrap_or_default();
+    ticket.review = Some(Review {
+        round: dev.round,
+        headline,
+        text: dev.review.clone(),
+        branch: dev.branch.clone(),
+        worktree: dev.worktree.clone(),
+        base: dev.base.clone(),
+        // Questions were about that round's work; the no goes are the ticket's.
+        asked: if same_round {
+            earlier.asked
+        } else {
+            Vec::new()
+        },
+        feedback: earlier.feedback,
+    });
 }
 
 fn no_ticket(key: &str) -> String {
@@ -2621,6 +2695,10 @@ fn ticket_view(ticket: &Ticket, here: bool) -> wire::Ticket {
         description: ticket.description.clone(),
         ship_plan: ticket.ship_plan.clone(),
         acceptance: ticket.acceptance.clone(),
+        skip_review: ticket.skip_review,
+        description_html: String::new(),
+        acceptance_html: String::new(),
+        ship_plan_html: String::new(),
         status: ticket.status.as_str().into(),
         dev: ticket.dev.clone(),
         round: ticket.round,

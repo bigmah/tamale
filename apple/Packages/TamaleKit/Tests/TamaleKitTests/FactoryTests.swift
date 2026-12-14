@@ -30,6 +30,8 @@ final class FactoryTests: XCTestCase {
         XCTAssertEqual(ticket.dev, "dev-2")
         XCTAssertEqual(ticket.round, 2)
         XCTAssertEqual(ticket.created, 1_700_000_004)
+        XCTAssertFalse(ticket.skipReview, "waits for a go unless it says otherwise")
+        XCTAssertTrue(try XCTUnwrap(factory.ticket("T-5")).skipReview)
 
         let review = try XCTUnwrap(ticket.review)
         XCTAssertEqual(review.branch, "tamale/rate-limits")
@@ -65,6 +67,7 @@ final class FactoryTests: XCTestCase {
         else { return XCTFail() }
         XCTAssertEqual(factory.tickets[0].id, "T-1")
         XCTAssertEqual(factory.tickets[0].repos, [])
+        XCTAssertFalse(factory.tickets[0].skipReview)
         XCTAssertNil(factory.tickets[0].review)
         XCTAssertEqual(factory.devs[0].doing, "free")
         XCTAssertEqual(factory.trash, [])
@@ -174,6 +177,15 @@ final class FactoryTests: XCTestCase {
         XCTAssertEqual(changed["ticket"] as? String, "T-3")
         XCTAssertEqual(changed["ship_plan"] as? String, "")
         XCTAssertNil(changed["status"])
+
+        // The form says whether it ships without review, and a change keeps what the ticket has.
+        XCTAssertEqual(asked["skip_review"] as? Bool, false)
+        XCTAssertEqual(changed["skip_review"] as? Bool, false)
+        XCTAssertFalse(TicketDraft().skipReview)
+        let unreviewed = TicketDraft(Ticket(id: "T-5", title: "Bump the version", skipReview: true, status: "ready"))
+        XCTAssertTrue(unreviewed.skipReview)
+        XCTAssertEqual(FactoryOp.save(unreviewed).object["skip_review"] as? Bool, true)
+        XCTAssertTrue(Outgoing.factoryOp(seq: 1, .save(unreviewed)).json.contains(#""skip_review":true"#))
     }
 
     @MainActor

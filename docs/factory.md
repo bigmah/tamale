@@ -74,6 +74,32 @@ backlog → ready → working → review → shipping → done
 A dev moves its ticket from *working* on. Before that, and once it's done or failed, you
 move it. **Take back** stops a dev and makes its ticket ready again.
 
+### Shipping without review
+
+A ticket can say it doesn't need your review: **Ship when done** in its form, in place of
+**Needs your review**. Every ticket is reviewed unless you turn that off for it.
+
+```
+backlog → ready → working → shipping → done        (or: failed)
+```
+
+- The dev does the work and reads it as for any ticket, runs every check the acceptance
+  criteria call for, and writes its review all the same. Then it ships by the ship plan
+  right away: nothing waits for you, and no session list says it needs you.
+- The review stays on the ticket, so you can read afterwards what was shipped and how it
+  was checked. The card says **no review** (and **shipped unreviewed** once it's done).
+- What the dev can't verify against every criterion, or can't ship, ends as **failed** with
+  the reason, never shipped as it is.
+- The dev itself is told, with the ticket, so this works while the factory is stopped. A
+  dev running an older tamale that doesn't know the option puts the ticket up for review as
+  it always did, and it waits for your go.
+- **Take back** stops it as it does any ticket, while its dev has it. Whether a ticket is
+  reviewed can be changed until it's started, like the rest of it; once a dev has it, take
+  it back first.
+
+The factory's agent and the ticket tools set this only when you ask for it of a ticket,
+and a ticket drafted from a note never has it.
+
 ### Who takes a ticket
 
 A ticket you've given to a dev goes to that dev. One with no dev goes, on Start, to the
@@ -104,7 +130,20 @@ of its own, with the same actions: see [The factory](ios.md#the-factory) there.
   the dev picker and **Start**; with no dev picked, the picker says where Start will find
   or start one, and **Start a new dev…** opens the devs with the ticket's repository
   ready to start one in. A working one shows what its dev is doing now.
-- **+ Ticket** opens the form. Click a ticket that hasn't started to change it. A new
+- **Click a ticket** to read it, wherever it is: its title, where it is in its life (backlog
+  to done, with the step it's at lit, or where it failed), its project, repositories,
+  effort and dev, the latest word on it, and what it asks for, drawn as the markdown it's
+  written in. The acceptance criteria read as a checklist, and the ship plan is set apart
+  as what a go does (with none, what a go does by default). What can be done with it there
+  is along the bottom: **Pick up**, **Start** or **Start again**, **Take back**, **To
+  backlog**, **Move to trash**, and **Edit** (or `e`) while it hasn't started. A ready
+  ticket's view has **Who gets it**: each dev with where it stands and what it's on, **Find
+  one for me** (Start picks by repository), or **Start a new dev…**. `←` and `→` (or `k`
+  and `j`) go to the tickets beside it in its column, and `esc` closes it. A ticket with a
+  review opens on that: see [Reviewing](#reviewing).
+- **+ Ticket** opens the form; **Edit** in a ticket that hasn't started opens it on that
+  one. **Review**, at its foot, is whether the ticket waits for your go (see [Shipping
+  without review](#shipping-without-review)). A new
   ticket's form starts with a box for a note: say what you want in a line or a paragraph
   and **Draft** (or Enter) fills the form in from it: title, project, repositories, effort,
   description, acceptance criteria and ship plan. It's written by a separate look-only run
@@ -118,16 +157,24 @@ of its own, with the same actions: see [The factory](ios.md#the-factory) there.
   days after it was put there. One a dev has has to be taken back first.
 - The header names the factory's **machine**: a machine has one factory, and its board is
   for the work done there.
-- **Devs**, along the bottom: each dev, whether it can be reached, and what it's on. Click
-  for the list, where you take on a dev that's running on this machine and isn't on the
-  board (**Running, not on the board**), start one in a repository here, or remove one
-  from the board (its session keeps running).
+- **Devs**, along the bottom: a card for each dev, with how it stands (free, working, needs
+  you, needs sign-in, can't be reached, stopped), the repository it works in and its model,
+  the ticket it's on with what it's doing this moment, and **Up next**: the ready tickets
+  that are assigned to it, in the board's order. A dev that waits on you (an approval, a
+  sign-in, work up for your verdict) stands out. Click a ticket on a card to open it. The
+  heading folds the cards down to a line of names and back, and the page remembers which.
+  **⋯** on a card, or **+ Dev**, opens the list, where you take on a dev that's running on
+  this machine and isn't on the board (**Running, not on the board**), start one in a
+  repository here, or remove one from the board (its session keeps running).
 
 ### Reviewing
 
 Click **Review** on a ticket in the Review column. It takes the whole page, and has
-everything the verdict needs:
+everything the verdict needs (so does any ticket that has a review, to read it again: one
+that's done, or that shipped without waiting for a verdict):
 
+- **The ticket**, over the review: where it is in its life and the latest word on it, and,
+  folded under **The ticket**, its facts and what it asked for.
 - **The review**, as the dev wrote it, with its artifact drawn as in any session:
   screenshots and recordings of the change included, when the worker could take them (see
   [Pictures and recordings](web.md#pictures-and-recordings)).
@@ -208,7 +255,7 @@ doesn't edit files or run commands.
 | Tool | What it does | Asks first? |
 | --- | --- | --- |
 | `list_tickets`, `read_ticket` | The board, and one ticket in full with its review | No |
-| `write_ticket` | Adds, changes, moves or assigns a ticket | No |
+| `write_ticket` | Adds, changes, moves or assigns a ticket; `skip_review` has it ship without review, which it sets only when you ask | No |
 | `delete_ticket`, `restore_ticket` | Moves a ticket to the trash, or back on the board; only you delete one for good | No |
 | `list_devs` | The devs, what each is doing, and dev sessions that could join | No |
 | `add_dev`, `remove_dev` | Takes a running dev onto the board, or off it | No |
@@ -222,7 +269,8 @@ doesn't edit files or run commands.
 It's good at turning a loose description into tickets ("write tickets for adding rate
 limits to the search API"), and at answering "what needs me?". It's told that starting
 work and every verdict are yours: it does those when you ask, and never gives a go you
-haven't.
+haven't. Whether a ticket ships without review is yours the same way: it never decides
+that a change is small enough to skip yours.
 
 > [!WARNING]
 > In the default `auto` permission mode the factory's agent can start tickets and pass a

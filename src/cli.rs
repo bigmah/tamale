@@ -38,11 +38,14 @@ web factory       Print the factory's page's address, starting the factory if it
                   running: on session <id>'s backend, given one.
 tickets add       Write tickets onto this machine's factory board: a JSON array of them on
                   stdin (title, details, acceptance, ship_plan, repos, project, effort), or
-                  {\"tickets\": [...], \"status\": \"ready\"}.
+                  {\"tickets\": [...], \"status\": \"ready\"}. \"skip_review\": true on one
+                  has it ship as soon as its dev is done, without waiting for your go.
 tickets list      List the board's tickets, or those in <status> (trash lists the trash).
-tickets show <id> Print one ticket in full, with its review once it's up.
-tickets edit <id> Change a ticket: a JSON object on stdin with the fields to replace, and
-                  \"status\" (backlog, ready or done) to move it.
+tickets show <id> Print one ticket in full, with whether it waits for your review and
+                  the dev's review once it's up.
+tickets edit <id> Change a ticket: a JSON object on stdin with the fields to replace,
+                  \"status\" (backlog, ready or done) to move it, and \"skip_review\"
+                  (true or false) for whether it ships without your review.
 tickets rm <id>   Move a ticket to the board's trash, where it stays 30 days.
 update            Install the latest release of tamale, if this one is older. On a Mac
                   it brings Tamale.app up to date as well, when the app is installed.

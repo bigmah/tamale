@@ -164,6 +164,9 @@ pub enum WebEvent {
         id: String,
         title: String,
         text: String,
+        /// Whether it ships without the user's review. A factory that doesn't say (an
+        /// older one) means it's reviewed.
+        skip_review: bool,
     },
     /// The verdict on what a dev put up for review: a go, or a no go with feedback.
     Verdict {
@@ -999,6 +1002,7 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 id: str_field("id"),
                 title: str_field("title"),
                 text: str_field("text"),
+                skip_review: request.get("skip_review").and_then(Value::as_bool) == Some(true),
             });
         }
         "verdict" => {

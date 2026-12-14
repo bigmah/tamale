@@ -843,9 +843,12 @@ async fn run(
                                 }
                             }
                         }
-                        web::WebEvent::Ticket { id, title, text } => {
-                            app.take_ticket(id, title, text)
-                        }
+                        web::WebEvent::Ticket {
+                            id,
+                            title,
+                            text,
+                            skip_review,
+                        } => app.take_ticket(id, title, text, skip_review),
                         web::WebEvent::Verdict { go, feedback } => app.verdict(go, &feedback),
                         web::WebEvent::SignIn { op, code } => match op.as_str() {
                             "start" => app.web_sign_in(),
