@@ -196,6 +196,105 @@ body.chef .viewsw { display: none; }
 .ctx.full .ctx-fill { background: var(--deleted); }
 .cost { color: var(--fg-faint); font-variant-numeric: tabular-nums; padding-right: 4px; }
 
+/* The model and the effort it's run at: one pill in two parts, each opening its own picker. */
+.pill-split { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.pill-split .pill.model { border-radius: 999px 0 0 999px; padding-right: 8px; min-width: 0; }
+/* A long model name is cut short before anything is pushed off the bar, once the
+   project's name has given all it can. */
+.meters:has(.pill-split) { min-width: 0; }
+.topbar .wschip { flex-shrink: 40; }
+.meters > :not(.pill-split) { flex: none; }
+.pill-split .pill.effort { display: flex; align-items: center; gap: 5px; border-left: none; border-radius: 0 999px 999px 0; padding-left: 7px; color: var(--violet); }
+.pill.effort svg { width: 13px; height: 13px; flex: none; opacity: 0.85; }
+.pill.effort.on { background: var(--bg-3); border-color: var(--line); }
+.pill.effort.none { color: var(--fg-faint); }
+
+/* A box under one of the bar's controls (the effort levels, the session and your hub). The
+   shade under it takes the press that shuts it. */
+.popwrap { position: relative; display: inline-flex; flex: none; }
+.pop-shade { position: fixed; inset: 0; z-index: 40; }
+.pop {
+  position: absolute;
+  z-index: 41;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  max-width: min(380px, calc(100vw - 16px));
+  padding: 6px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12.5px;
+  color: var(--fg);
+  text-align: left;
+  white-space: normal;
+  animation: fadein 120ms var(--ease) both;
+}
+.pop-title { display: flex; align-items: center; gap: 7px; padding: 5px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-faint); font-weight: 600; }
+.pop-row { display: grid; grid-template-columns: 14px auto 52px 1fr; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--r-sm); text-align: left; color: var(--fg); }
+.pop-row.on { background: var(--bg-3); color: var(--fg-bright); }
+.pop-row .tick, .pop-row .tick svg { width: 14px; height: 14px; }
+.pop-row .tick svg { fill: none; stroke: var(--accent); stroke-width: 1.8; }
+.pop-row kbd { background: transparent; }
+.pop-name { font-weight: 600; }
+.pop-desc { color: var(--fg-dim); white-space: nowrap; }
+.pop-note { margin-top: 4px; padding: 7px 8px 4px; border-top: 1px solid var(--border-soft); color: var(--modified); line-height: 1.45; max-width: 340px; }
+.remote-pop { width: 340px; padding: 8px 10px 10px; gap: 8px; }
+.remote-pop .pop-title { padding: 2px 0 0; }
+.remote-pop p { line-height: 1.5; }
+.remote-pop p.dim { color: var(--fg-dim); font-size: 12px; }
+.remote-pop code { font-family: var(--mono); font-size: 11.5px; color: var(--fg); }
+.remote-pop a { color: var(--accent); }
+.pop-hub { margin-left: auto; text-transform: none; letter-spacing: 0; font-family: var(--mono); font-size: 11px; color: var(--fg-dim); }
+.pop-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pop-actions .btn svg { width: 13px; height: 13px; }
+.pop-actions .remote-off { margin-left: auto; }
+.pop-actions .remote-off:hover { color: var(--deleted); border-color: rgba(224, 108, 117, 0.45); }
+.remote-key { display: flex; gap: 6px; }
+.remote-key input { flex: 1; min-width: 0; height: 30px; padding: 0 9px; border-radius: var(--r); border: 1px solid var(--border); background: var(--bg); font-family: var(--mono); font-size: 12px; }
+.remote-key input:focus { border-color: var(--accent-line); outline: none; }
+.remote-key .btn:disabled { opacity: 0.5; cursor: default; }
+.remote-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--added); }
+.remote-dot.connecting { background: var(--modified); animation: pulse 1.2s var(--ease) infinite; }
+.iconbtn.remotebtn.connecting { color: var(--modified); }
+.iconbtn.remotebtn.connecting svg { animation: pulse 1.2s var(--ease) infinite; }
+/* The effort levels again, in the model picker. */
+.model-effort { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 8px 14px; border-bottom: 1px solid var(--border-soft); font-size: 12.5px; }
+.model-effort-label { display: flex; align-items: center; gap: 6px; color: var(--fg-dim); }
+.model-effort-label svg { width: 14px; height: 14px; }
+.viewsw.effort-seg { margin-left: 0; flex-wrap: wrap; }
+.viewsw.effort-seg button { padding: 0 9px; font-size: 12px; }
+.model-effort-note { flex-basis: 100%; color: var(--modified); font-size: 12px; line-height: 1.45; }
+/* On a phone the model gives way and the effort is a pill of its own; a box is as wide as
+   the screen, under the bar. */
+@media (max-width: 640px) {
+  .pill-split .pill.effort { border-left: 1px solid var(--border); border-radius: 999px; padding-left: 9px; }
+  .pop, .remote-pop { position: fixed; top: calc(var(--bar) + var(--safe-t) + 4px); left: calc(8px + var(--safe-l)); right: calc(8px + var(--safe-r)); width: auto; max-width: none; }
+  .pop-row { padding: 10px 8px; }
+  .pop-desc { white-space: normal; }
+}
+/* As the bar runs out of room: the model's name gives way first (see below), then the
+   effort is its gauge alone and the remote button goes (`/remote` does what it does), and
+   on the smallest phones the effort goes too (it's in the `/` menu and in `/model`). */
+@media (max-width: 540px) {
+  .pill-split .pill.effort { padding: 0 7px; }
+  .pill.effort span { display: none; }
+  .popwrap.remote-wrap { display: none; }
+}
+@media (max-width: 420px) {
+  header.topbar { gap: 4px; }
+}
+@media (max-width: 389px) {
+  .pill-split { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .remote-dot.connecting, .iconbtn.remotebtn.connecting svg { animation: none; }
+}
+
 .iconbtn {
   display: inline-flex;
   align-items: center;

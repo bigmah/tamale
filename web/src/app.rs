@@ -439,6 +439,8 @@ pub struct App {
     pub mcp: Signal<McpPanel>,
     pub ending: Signal<Ending>,
     pub help: Signal<bool>,
+    /// The box open under the top bar, if one is.
+    pub pop: Signal<Option<Pop>>,
     /// The artifact shown full screen, by its box's key.
     pub full: Signal<Option<String>>,
     /// A long run finished out of sight, and a card waits on the user out of sight.
@@ -454,6 +456,114 @@ pub struct App {
     pub denying: Signal<bool>,
     /// The seam being dragged.
     pub dragging: Signal<Option<Seam>>,
+}
+
+/// A small box that hangs under one of the top bar's controls. One at a time; Esc or a
+/// press outside shuts it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pop {
+    /// The effort levels, and the row the keys are on.
+    Effort(usize),
+    /// The session and your hub.
+    Remote,
+}
+
+/// What the top bar's remote button says of a session, and what it offers.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RemoteControl {
+    /// `off`, `connecting` or `on`.
+    pub state: &'static str,
+    /// Whether the session has a hub key to connect with.
+    pub key: bool,
+    /// The hub, as it's named: `tamale-hub.com`. And its site, where keys are made.
+    pub hub: String,
+    pub site: String,
+    /// The link that opens the session through the hub, while it's there.
+    pub link: String,
+    /// Whether this page itself is looking at the session through the hub: from there it's
+    /// on, and can't be turned off, which would take the page away with it.
+    pub through: bool,
+    /// Why it stays on, for a session that others reach through the hub; else empty.
+    pub stays: &'static str,
+}
+
+impl RemoteControl {
+    pub fn on(&self) -> bool {
+        self.state == "on"
+    }
+
+    /// Whether a press does it all: there's a key, and nothing to ask or show first.
+    pub fn connects_at_once(&self) -> bool {
+        self.state == "off" && self.key
+    }
+
+    pub fn title(&self) -> String {
+        match self.state {
+            "on" if self.through => format!("On your hub ({}): you're looking at it there", self.hub),
+            "on" => format!("On your hub ({}): your other machines and phone can open it  /remote", self.hub),
+            "connecting" => format!("Connecting to your hub ({})…", self.hub),
+            _ if self.key => "Put this session on your hub, for your other machines and phone  /remote".into(),
+            _ => "Remote: open this session from your other machines and phone (needs a hub key)  /remote".into(),
+        }
+    }
+}
+
+/// The remote button for a session saying `status`, looked at from a page whose hub is
+/// `hub` and whose session id is `sid` (see [`Place`]). None where there's nothing to
+/// show: the session is an older tamale, which doesn't say how it stands with a hub.
+pub fn remote_control(status: &Status, hub: Option<&str>, sid: &str) -> Option<RemoteControl> {
+    let name = |site: &str| {
+        site.split_once("://")
+            .map_or(site, |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    if let Some(hub) = hub {
+        let link = status
+            .remote
+            .as_ref()
+            .map(|r| r.url.clone())
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| format!("{}/open/{sid}", hub.trim_end_matches('/')));
+        return Some(RemoteControl {
+            state: "on",
+            key: true,
+            hub: name(hub),
+            site: hub.to_string(),
+            link,
+            through: true,
+            stays: "",
+        });
+    }
+    let remote = status.remote.as_ref()?;
+    Some(RemoteControl {
+        state: if remote.on() {
+            "on"
+        } else if remote.connecting() {
+            "connecting"
+        } else {
+            "off"
+        },
+        key: remote.key,
+        hub: name(&remote.site),
+        site: remote.site.clone(),
+        link: remote.url.clone(),
+        through: false,
+        stays: if status.chef {
+            "A chef reaches your sessions through the hub, so it stays on it."
+        } else if status.factory {
+            "A factory reaches its devs on other machines through the hub, so it stays on it."
+        } else if status.dev {
+            "A dev's factory may reach it through the hub, so it stays on it."
+        } else {
+            ""
+        },
+    })
+}
+
+/// The row of `count` effort levels that `by` moves to from `at`, stopping at the ends.
+pub fn effort_step(at: usize, by: isize, count: usize) -> usize {
+    (at as isize + by).clamp(0, count.saturating_sub(1) as isize) as usize
 }
 
 /// The seams between panes, which drag to resize them.
@@ -549,6 +659,7 @@ impl App {
             mcp: Signal::new(McpPanel::default()),
             ending: Signal::new(Ending::default()),
             help: Signal::new(false),
+            pop: Signal::new(None),
             full: Signal::new(None),
             done_unseen: Signal::new(false),
             warn: Signal::new(false),
@@ -1728,6 +1839,129 @@ impl App {
         self.push_layer(Layer::Models);
     }
 
+    // ------------------------------------------------------------ effort and remote
+
+    /// The effort pill: opens its levels on the one in use, or shuts them.
+    pub fn toggle_effort(mut self) {
+        if matches!(*self.pop.peek(), Some(Pop::Effort(_))) {
+            return self.close_pop();
+        }
+        let at = self.status.peek().as_ref().map_or(0, |status| {
+            let current = status.effort_level();
+            status
+                .effort_choices()
+                .iter()
+                .position(|(level, ..)| *level == current)
+                .unwrap_or(0)
+        });
+        self.pop.set(Some(Pop::Effort(at)));
+    }
+
+    pub fn close_pop(mut self) {
+        if self.pop.peek().is_some() {
+            self.pop.set(None);
+        }
+    }
+
+    /// Sets the effort, as `/effort <level>` does, unless it's the one in use.
+    pub fn set_effort(self, level: &str) {
+        let current = self
+            .status
+            .peek()
+            .as_ref()
+            .map(|status| status.effort_level().to_string());
+        if current.as_deref() != Some(level) {
+            self.send(
+                json!({ "t": "send", "text": format!("/effort {level}") }),
+                false,
+            );
+        }
+    }
+
+    /// The row `i` of the effort levels open under the pill: sets it, and shuts them.
+    pub fn choose_effort(self, i: usize) {
+        let level = self
+            .status
+            .peek()
+            .as_ref()
+            .and_then(|status| status.effort_choices().get(i).map(|choice| choice.0));
+        self.close_pop();
+        if let Some(level) = level {
+            self.set_effort(level);
+        }
+    }
+
+    /// The keys of the effort levels, while they're open. True if it took the key.
+    pub fn effort_key(mut self, key: &str) -> bool {
+        let Some(Pop::Effort(at)) = *self.pop.peek() else {
+            return false;
+        };
+        let count = self
+            .status
+            .peek()
+            .as_ref()
+            .map_or(0, |status| status.effort_choices().len());
+        let to = match key {
+            "ArrowDown" => effort_step(at, 1, count),
+            "ArrowUp" => effort_step(at, -1, count),
+            "Home" => 0,
+            "End" => count.saturating_sub(1),
+            "Enter" | " " => {
+                self.choose_effort(at);
+                return true;
+            }
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                let i = (digit.as_bytes()[0] - b'0') as usize;
+                if (1..=count).contains(&i) {
+                    self.choose_effort(i - 1);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.pop.set(Some(Pop::Effort(to)));
+        true
+    }
+
+    /// What the remote button shows now (see [`remote_control`]).
+    pub fn remote_control(&self) -> Option<RemoteControl> {
+        let place = self.place.read();
+        let status = self.status.read();
+        remote_control(status.as_ref()?, place.hub.as_deref(), &place.sid)
+    }
+
+    /// The remote button. With a key and off, it puts the session on the hub; any other
+    /// way there's something to show first: where it is and its link, or what a key is.
+    pub fn press_remote(mut self) {
+        if *self.pop.peek() == Some(Pop::Remote) {
+            return self.close_pop();
+        }
+        match self.remote_control() {
+            Some(control) if control.connects_at_once() => self.remote(true, ""),
+            Some(_) => self.pop.set(Some(Pop::Remote)),
+            None => {}
+        }
+    }
+
+    /// Asks the session onto the hub (with `key`, where it has none of its own), or off it.
+    /// The session says how it went, in the conversation.
+    pub fn remote(self, on: bool, key: &str) {
+        let mut message = json!({ "t": "remote", "on": on });
+        if !key.is_empty() {
+            message["key"] = json!(key);
+        }
+        if self.send(message, false) {
+            self.toast(
+                if on {
+                    "Connecting to your hub…"
+                } else {
+                    "Taking it off your hub…"
+                },
+                1800,
+            );
+        }
+    }
+
     pub fn close_models(mut self) {
         if !self.picker.peek().open {
             return;
@@ -1996,6 +2230,72 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remote_button_says_where_a_session_stands_and_what_can_be_done_from_here() {
+        use tamale_core::wire::Remote;
+        let with = |state: &str, key: bool| Status {
+            remote: Some(Remote {
+                state: state.into(),
+                key,
+                site: "https://tamale-hub.com".into(),
+                url: if state == "off" {
+                    String::new()
+                } else {
+                    "https://tamale-hub.com/open/ab12".into()
+                },
+            }),
+            ..Status::default()
+        };
+        // An older session doesn't say, and its page has no button.
+        assert_eq!(remote_control(&Status::default(), None, ""), None);
+        // No key: a press has something to explain first, and a key to ask for.
+        let none = remote_control(&with("off", false), None, "").unwrap();
+        assert_eq!((none.state, none.key, none.on()), ("off", false, false));
+        assert!(!none.connects_at_once());
+        assert_eq!(
+            (none.hub.as_str(), none.site.as_str()),
+            ("tamale-hub.com", "https://tamale-hub.com")
+        );
+        assert!(none.title().contains("needs a hub key"));
+        // A key and off: a press connects.
+        let off = remote_control(&with("off", true), None, "").unwrap();
+        assert!(off.connects_at_once() && off.link.is_empty());
+        // Connecting and on: lit once it's on, with its link, and it can be turned off.
+        let connecting = remote_control(&with("connecting", true), None, "").unwrap();
+        assert_eq!((connecting.state, connecting.on()), ("connecting", false));
+        let on = remote_control(&with("on", true), None, "").unwrap();
+        assert!(on.on() && !on.connects_at_once() && !on.through && on.stays.is_empty());
+        assert_eq!(on.link, "https://tamale-hub.com/open/ab12");
+        // A chef, a factory and a dev are reached through the hub, so they stay on it.
+        for kind in ["chef", "factory", "dev"] {
+            let mut status = with("on", true);
+            match kind {
+                "chef" => status.chef = true,
+                "factory" => status.factory = true,
+                _ => status.dev = true,
+            }
+            let control = remote_control(&status, None, "").unwrap();
+            assert!(control.stays.contains(kind), "{kind}");
+        }
+        // Looked at through the hub it's on, whatever the session says or doesn't, and
+        // the link is the hub's for it.
+        let through =
+            remote_control(&Status::default(), Some("https://hub.example/"), "cd34").unwrap();
+        assert!(through.on() && through.through);
+        assert_eq!(through.link, "https://hub.example/open/cd34");
+        assert_eq!(through.hub, "hub.example");
+        let through = remote_control(&with("on", true), Some("https://tamale-hub.com"), "ab12");
+        assert_eq!(through.unwrap().link, "https://tamale-hub.com/open/ab12");
+    }
+
+    #[test]
+    fn the_effort_levels_keys_stop_at_the_ends() {
+        assert_eq!(effort_step(0, -1, 6), 0);
+        assert_eq!(effort_step(0, 1, 6), 1);
+        assert_eq!(effort_step(5, 1, 6), 5);
+        assert_eq!(effort_step(2, 1, 0), 0);
+    }
 
     #[test]
     fn what_comes_joins_what_is_held_or_replaces_it() {

@@ -224,6 +224,25 @@ pub struct Turn {
     pub workspace: Workspace,
 }
 
+/// What a backend makes of the effort setting for a model (see [`Backend::efforts`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Efforts {
+    /// The levels it takes as themselves; `None` for all of them. Another one that's set
+    /// is left out or sent as one of these.
+    pub taken: Option<Vec<agent::Effort>>,
+    /// Why, in a line; empty where every level is taken.
+    pub note: &'static str,
+}
+
+impl Efforts {
+    pub fn takes(&self, effort: Option<agent::Effort>) -> bool {
+        match (effort, &self.taken) {
+            (Some(effort), Some(taken)) => taken.contains(&effort),
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Backend {
     Api(anthropic::Client),
@@ -405,6 +424,51 @@ the claude-code backend)"
             Self::Antigravity(antigravity) => antigravity.model_label(name),
             Self::Compat(compat) => compat.model(name).to_string(),
             _ => name.to_string(),
+        }
+    }
+
+    /// What this backend makes of the effort setting with model `name`, for the pickers:
+    /// the same rules its turns are run by (see `compat_config`, [`agent::Reasoning`]
+    /// and `antigravity`'s `effort`).
+    pub fn efforts(&self, name: &str) -> Efforts {
+        use agent::Effort::{High, Low, Medium};
+        let (taken, note) = match self {
+            Self::Compat(compat) if !compat.is_gemini() => (
+                Some(vec![Low, Medium, High]),
+                "This provider takes low, medium and high: xhigh and max are sent as high.",
+            ),
+            Self::Compat(compat)
+                if agent::models::gemini_generation(compat.model(name)).is_none_or(|g| g < 3) =>
+            {
+                (
+                    Some(Vec::new()),
+                    "This model takes no effort: Gemini's thinking level begins with Gemini 3.",
+                )
+            }
+            Self::Compat(_) => (
+                Some(vec![Low, High]),
+                "Gemini takes low and high: anything above low is sent as high.",
+            ),
+            Self::Antigravity(antigravity) => match antigravity.efforts(name) {
+                Some(taken) if taken.is_empty() => (
+                    Some(taken),
+                    "This model's name says its effort: pick another of its names with /model to change it.",
+                ),
+                Some(taken) => (
+                    Some(taken),
+                    "Antigravity has this model at these levels: another is run at the closest below it.",
+                ),
+                None => (None, ""),
+            },
+            Self::Api(_) | Self::ClaudeCode(_) | Self::Codex(_) | Self::Unset => (None, ""),
+        };
+        // Every level taken is nothing to say.
+        match taken.filter(|taken| taken.len() < agent::Effort::ALL.len()) {
+            Some(taken) => Efforts {
+                taken: Some(taken),
+                note,
+            },
+            None => Efforts::default(),
         }
     }
 

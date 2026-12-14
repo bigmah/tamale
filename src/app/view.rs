@@ -286,34 +286,69 @@ impl App {
             .map(|(e, _)| effort_label(*e).len())
             .max()
             .unwrap_or(0);
+        // What the backend makes of the setting with this model, where it isn't all of it.
+        let efforts = self.backend.efforts(&self.settings.model.name);
         let items: Vec<ListItem> = EFFORT_CHOICES
             .iter()
             .enumerate()
             .map(|(i, (effort, desc))| {
                 let current = *effort == self.settings.model.effort;
+                let taken = efforts.takes(*effort);
+                let label = Span::from(format!("{:<label_width$}  ", effort_label(*effort)));
                 ListItem::new(Line::from(vec![
                     Span::from(if current { "● " } else { "  " }).fg(Color::Green),
                     Span::from(format!("{} ", i + 1)).fg(Color::DarkGray),
-                    Span::from(format!("{:<label_width$}  ", effort_label(*effort))).bold(),
+                    if taken {
+                        label.bold()
+                    } else {
+                        label.fg(Color::DarkGray)
+                    },
                     Span::from(*desc).fg(Color::DarkGray),
+                    Span::from(match (current, taken) {
+                        (_, false) => "  (not taken here)",
+                        (true, true) => "  (current)",
+                        (false, true) => "",
+                    })
+                    .fg(if taken { Color::Green } else { Color::Yellow }),
                 ]))
             })
             .collect();
-        let width = (items.iter().map(ListItem::width).max().unwrap_or(0) + 6).max(48) as u16;
-        let height = EFFORT_CHOICES.len() as u16 + 2;
+        let most = area.width.saturating_sub(2).max(1);
+        let width =
+            ((items.iter().map(ListItem::width).max().unwrap_or(0) + 6).max(48) as u16).min(most);
+        let note = Paragraph::new(Line::from(Span::from(efforts.note).fg(Color::Yellow)))
+            .wrap(Wrap { trim: true });
+        let note_height = if efforts.note.is_empty() {
+            0
+        } else {
+            note.line_count(width.saturating_sub(4)) as u16 + 1
+        };
+        let height = EFFORT_CHOICES.len() as u16 + 2 + note_height;
         let popup = area.centered(Constraint::Max(width), Constraint::Length(height));
+        let model = self.backend.model_label(&self.settings.model.name);
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(Color::Cyan))
             .title(" Select effort ".bold())
-            .title_bottom(Line::from(" ↑/↓ move · enter select · esc cancel ").right_aligned());
+            .title(Line::from(format!(" {model} ").fg(Color::DarkGray)).right_aligned())
+            .title_bottom(
+                Line::from(" ↑/↓ move · 1–6 pick · enter select · esc cancel ").right_aligned(),
+            );
+        let inner = block.inner(popup);
         frame.render_widget(Clear, popup);
+        frame.render_widget(block, popup);
+        let [list_area, _, note_area] = Layout::vertical([
+            Constraint::Length(EFFORT_CHOICES.len() as u16),
+            Constraint::Length(note_height.min(1)),
+            Constraint::Min(0),
+        ])
+        .areas(inner);
         let list = List::new(items)
-            .block(block)
             .highlight_style(Style::new().bg(Color::Cyan).fg(Color::Black))
             .highlight_symbol("› ");
         let mut state = ListState::default().with_selected(Some(selected));
-        frame.render_stateful_widget(list, popup, &mut state);
+        frame.render_stateful_widget(list, list_area, &mut state);
+        frame.render_widget(note, note_area.inner(Margin::new(1, 0)));
     }
 
     fn draw_picker(&self, frame: &mut Frame, area: Rect) {
@@ -326,15 +361,37 @@ impl App {
             .border_style(Style::new().fg(Color::Cyan))
             .title(" Select model ".bold())
             .title_bottom(
-                Line::from(" type to filter · ↑/↓ move · enter select · esc cancel ")
+                Line::from(" type to filter · ↑/↓ model · ←/→ effort · enter select · esc cancel ")
                     .right_aligned(),
             );
         let inner = block.inner(popup);
         frame.render_widget(Clear, popup);
         frame.render_widget(block, popup);
 
-        let [filter_area, list_area] =
-            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+        let [filter_area, effort_area, _, list_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(inner);
+        // The effort that goes with the model: the one picked here lit, the one in use
+        // marked while another is picked.
+        let mut effort = vec![Span::from(" Effort: ").fg(Color::DarkGray)];
+        for (i, (level, _)) in EFFORT_CHOICES.iter().enumerate() {
+            let label = effort_label(*level);
+            effort.push(if i == picker.effort {
+                Span::from(format!(" {label} "))
+                    .bg(Color::Cyan)
+                    .fg(Color::Black)
+                    .bold()
+            } else if *level == self.settings.model.effort {
+                Span::from(format!(" {label} ")).fg(Color::Green)
+            } else {
+                Span::from(format!(" {label} ")).fg(Color::DarkGray)
+            });
+        }
+        frame.render_widget(Paragraph::new(Line::from(effort)), effort_area);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::from(" Filter: ").fg(Color::DarkGray),
@@ -680,10 +737,12 @@ impl App {
             } else {
                 "/ filter · enter add · q quit"
             }
-        } else if self.picker.is_some() || self.resume_picker.is_some() {
+        } else if self.picker.is_some() {
+            "type to filter · ↑/↓ model · ←/→ effort · enter select · esc cancel"
+        } else if self.resume_picker.is_some() {
             "type to filter · ↑/↓ move · enter select · esc cancel"
         } else if self.effort_picker.is_some() {
-            "↑/↓ move · 1–6 jump · enter select · esc cancel"
+            "↑/↓ move · 1–6 pick · enter select · esc cancel"
         } else if self.backend_picker.is_some() {
             "↑/↓ move · enter select · d remove · esc cancel"
         } else if self.mcp_picker.is_some() {
@@ -790,6 +849,12 @@ impl App {
 
         // Then what the session is using, and settings only when they're not the default.
         let mut stats = vec![
+            // The effort goes with the model, so it's beside it.
+            Span::from(match self.settings.model.effort {
+                Some(e) => format!("effort {} ", e.as_str()),
+                None => String::new(),
+            })
+            .fg(Color::Magenta),
             Span::from(format!(
                 "│ ctx {}/{} {pct}% ",
                 fmt_tokens(self.context_tokens),
@@ -802,11 +867,6 @@ impl App {
                 if self.cost_partial { "+" } else { "" }
             ))
             .fg(Color::Green),
-            Span::from(match self.settings.model.effort {
-                Some(e) => format!("· effort {} ", e.as_str()),
-                None => String::new(),
-            })
-            .fg(Color::Magenta),
             Span::from(if self.settings.ui.verbose {
                 "· verbose "
             } else {
@@ -832,7 +892,7 @@ impl App {
                 .push((tab, tab_area.intersection(stats_area)));
         }
         let picks_width: usize = picks.iter().map(|s| s.content.width()).sum();
-        for drop in [3, 2, 1, 0, 4] {
+        for drop in [3, 0, 2, 1, 4] {
             let width: usize = stats.iter().map(|s| s.content.width()).sum();
             if picks_width + width < stats_area.width as usize {
                 break;

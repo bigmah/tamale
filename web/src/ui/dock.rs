@@ -21,14 +21,8 @@ pub struct Command {
 /// value is the command alone. The menu offers them once the command is typed.
 fn values(name: &str) -> &'static [(&'static str, &'static str)] {
     match name {
-        "/effort" => &[
-            ("low", "Least thinking: the quickest replies"),
-            ("medium", ""),
-            ("high", ""),
-            ("xhigh", ""),
-            ("max", "Most thinking"),
-            ("default", "The model's own"),
-        ],
+        // The levels and their lines are the pickers' (`default` first, as there).
+        "/effort" => &tamale_core::wire::EFFORTS,
         "/thinking" => &[("", "Toggle adaptive thinking"), ("on", ""), ("off", "")],
         "/permissions" => &[
             ("", "Show the rules"),
@@ -1174,7 +1168,7 @@ mod tests {
         // Typed whole: what it can take, each sent as it's chosen.
         assert_eq!(
             names("/effort ", &session),
-            ["low", "medium", "high", "xhigh", "max", "default"]
+            ["default", "low", "medium", "high", "xhigh", "max"]
         );
         let high = &slash_choices("/effort h", &session)[0];
         assert_eq!((high.fill.as_str(), high.run), ("/effort high", true));

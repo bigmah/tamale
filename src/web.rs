@@ -31,6 +31,11 @@ pub mod wire;
 
 pub use relay::{Label, REFUSED, hostname, sid, this_machine};
 
+/// The link that opens this session through the hub whose agent socket is at `hub`.
+pub fn hub_link(hub: &str) -> String {
+    relay::open_url(hub, sid())
+}
+
 /// How a connection to a tamale-hub is going.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HubState<'a> {
@@ -128,6 +133,12 @@ pub enum WebEvent {
     Approve(Choice, Option<String>),
     /// Answers to the agent's questions, one per question.
     Answer(Vec<crate::tools::ask::Answer>),
+    /// The page's remote button: put the session on the user's hub, with `key` where one
+    /// was pasted there, or take it off (see `App::web_remote`).
+    Remote {
+        on: bool,
+        key: String,
+    },
     /// End the session, as `tamale kill` does: it stays saved.
     Close,
     /// The hub refused this tamale chef because its key has another one online, with the
@@ -945,6 +956,14 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
         }
         "close" => {
             let _ = shared.events.send(WebEvent::Close);
+        }
+        // The page's remote button. Turning it on is the default, as with `/remote`.
+        "remote" => {
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            let _ = shared.events.send(WebEvent::Remote {
+                on,
+                key: str_field("key"),
+            });
         }
         "models" => {
             let _ = shared.events.send(WebEvent::Models { tab: id, seq });

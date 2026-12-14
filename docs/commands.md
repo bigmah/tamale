@@ -34,6 +34,7 @@
 - `↓` past the end of the prompt focuses the footer's tabs: **Sessions**, **Remote**, **Web** and **Diff**. `←/→` picks one, `Enter` opens it, and `↑` or `Esc` goes back. `↓` again moves to the row below, with the **backend** and **model**: `Enter` opens that one's picker. Clicking any of them works too
 - `Esc` interrupt the agent; queued messages that weren't delivered return to the input box
 - `Shift+Tab` cycle the permission mode (see [Permissions](permissions.md))
+- `Ctrl+G` open the effort picker, as `/effort` does
 - `PgUp/PgDn`, `Shift+↑/↓`, mouse wheel scroll (a scrollbar and "↓ N more lines" badge show while scrolled up)
 - Mouse wheel scrolling is **on by default**, alongside copy/paste. Hold your
   terminal's mouse override modifier while dragging to select text (usually Shift;
@@ -61,9 +62,13 @@
   provider's; type to filter, Enter to switch), in the terminal and in the web UI alike.
   A session keeps the list for a minute; a picker opened after that asks the backend
   again, so a model that has come out since the session started is there.
-  `/model <id>` switches directly. The conversation is kept when switching.
-- `/effort` opens an effort picker (↑/↓ or j/k to move, 1–6 to jump, Enter to apply, Esc to
-  cancel; the current level is marked with ●). `/effort <level>` sets it directly (`low`,
+  `/model <id>` switches directly. The conversation is kept when switching. The picker
+  has the effort on a row over the list: `←`/`→` (or `Tab`) change it, and `Enter` takes
+  the model at that effort (on the model in use, the effort alone); `Esc` leaves both.
+- `/effort`, or `Ctrl+G`, opens an effort picker (↑/↓ or j/k to move, 1–6 to pick, Enter to
+  apply, Esc to cancel; the current level is marked with ●, and where the backend doesn't
+  take a level as it is for the model in use, the picker says so). The footer shows the
+  effort beside the model when it isn't the default. `/effort <level>` sets it directly (`low`,
   `medium`, `high`, `xhigh`, `max`, or `default` to omit it). It is sent as `output_config.effort`; models that don't support it
   (e.g. Haiku 4.5) or a given level reject the request with an error. Shown in the status bar when set.
 - `/thinking` toggles adaptive thinking (on by default). `/thinking on` (or `adaptive`)

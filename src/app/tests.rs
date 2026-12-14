@@ -38,6 +38,7 @@ fn paste_targets_picker_filter_and_ignores_help() {
     app.picker = Some(ModelPicker {
         filter: "claude-".into(),
         selected: 3,
+        ..ModelPicker::default()
     });
     app.on_event(Event::Paste("sonnet".into()));
     let picker = app.picker.as_ref().unwrap();
@@ -685,6 +686,261 @@ fn mouse_wheel_scrolls_chat_help_and_pickers() {
     app.on_event(wheel(MouseEventKind::ScrollUp));
     app.on_event(wheel(MouseEventKind::ScrollUp));
     assert_eq!(app.effort_picker, Some(0));
+}
+
+#[test]
+fn the_model_picker_sets_the_effort_that_goes_with_the_model() {
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let mut settings = test_settings("claude-sonnet-4-6");
+    settings.model.effort = Some(agent::Effort::Medium);
+    let (mut app, _rx) = App::new_with_channel(client, settings, Workspace::current().unwrap());
+    let models = |ids: &[&str]| {
+        ids.iter()
+            .map(|id| ModelInfo {
+                id: id.to_string(),
+                name: id.to_string(),
+            })
+            .collect::<Vec<_>>()
+    };
+    app.models = Some(models(&["claude-opus-5-5", "claude-sonnet-4-6"]));
+    app.models_at = Some(std::time::Instant::now());
+    app.command("/model");
+    // It opens on the model and the effort in use, and says which keys are the effort's.
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!((picker.selected, picker.effort), (1, 2));
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("Effort:  default  low  medium  high  xhigh  max"),
+        "{shown}"
+    );
+    assert!(shown.contains("←/→ effort"), "{shown}");
+    // ←/→ stop at the ends; Tab goes round. Nothing changes until Enter.
+    app.on_event(key(KeyCode::Right));
+    app.on_event(key(KeyCode::Right));
+    assert_eq!(app.picker.as_ref().unwrap().effort, 4);
+    for _ in 0..4 {
+        app.on_event(key(KeyCode::Right));
+    }
+    assert_eq!(app.picker.as_ref().unwrap().effort, 5);
+    app.on_event(key(KeyCode::Tab));
+    assert_eq!(app.picker.as_ref().unwrap().effort, 0);
+    app.on_event(key(KeyCode::BackTab));
+    app.on_event(key(KeyCode::Left));
+    assert_eq!(app.picker.as_ref().unwrap().effort, 4);
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::Medium));
+    // The arrows leave the filter and the model picked alone.
+    assert_eq!(app.picker.as_ref().unwrap().selected, 1);
+    assert!(app.picker.as_ref().unwrap().filter.is_empty());
+    // Enter takes the model and the effort together.
+    app.on_event(key(KeyCode::Up));
+    app.on_event(key(KeyCode::Enter));
+    assert!(app.picker.is_none());
+    assert_eq!(app.settings.model.name, "claude-opus-5-5");
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::XHigh));
+
+    // On the model in use, Enter changes the effort alone; Esc changes neither.
+    app.command("/model");
+    app.on_event(key(KeyCode::Left));
+    app.on_event(key(KeyCode::Enter));
+    assert_eq!(app.settings.model.name, "claude-opus-5-5");
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::High));
+    app.command("/model");
+    app.on_event(key(KeyCode::Left));
+    app.on_event(key(KeyCode::Down));
+    app.on_event(key(KeyCode::Esc));
+    assert_eq!(app.settings.model.name, "claude-opus-5-5");
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::High));
+    // A model picked without touching the effort keeps the effort there was.
+    app.command("/model");
+    app.on_event(key(KeyCode::Down));
+    app.on_event(key(KeyCode::Enter));
+    assert_eq!(app.settings.model.name, "claude-sonnet-4-6");
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::High));
+}
+
+#[test]
+fn ctrl_g_opens_the_effort_picker_which_marks_the_level_in_use() {
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let mut settings = test_settings("claude-sonnet-4-6");
+    settings.model.effort = Some(agent::Effort::High);
+    let (mut app, _rx) = App::new_with_channel(client, settings, Workspace::current().unwrap());
+    let ctrl_g = || Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL));
+    type_text(&mut app, "half a prompt");
+    app.on_event(ctrl_g());
+    assert_eq!(app.effort_picker, Some(3));
+    assert_eq!(app.input, "half a prompt");
+    let lines = screen_lines(&mut app, 100, 30);
+    let row = |what: &str| {
+        lines
+            .iter()
+            .find(|line| line.contains(what))
+            .unwrap_or_else(|| panic!("no {what} in {lines:#?}"))
+            .clone()
+    };
+    assert!(row("Select effort").contains("claude-sonnet-4-6"));
+    assert!(
+        row("Thorough  ").contains("● 4 high"),
+        "{}",
+        row("Thorough  ")
+    );
+    assert!(row("Thorough  ").contains("(current)"));
+    // Every description starts in the same column.
+    let column = |what: &str| row(what).find(what).unwrap();
+    assert_eq!(column("Let the API decide"), column("Maximum thoroughness"));
+    // The API takes every level, so there's nothing to say about any.
+    assert!(!lines.iter().any(|line| line.contains("not taken here")));
+    app.on_event(key(KeyCode::Char('2')));
+    assert_eq!(app.effort_picker, None);
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::Low));
+    // In vim's Normal mode too, where a plain g is a motion.
+    app.command("/vim on");
+    app.on_event(key(KeyCode::Esc));
+    app.on_event(ctrl_g());
+    assert_eq!(app.effort_picker, Some(1));
+    app.on_event(key(KeyCode::Esc));
+    // The footer has the effort beside the model it goes with.
+    let footer = screen_lines(&mut app, 120, 30)[29].clone();
+    assert!(
+        footer.contains("claude-sonnet-4-6 ▾  effort low │ ctx"),
+        "{footer}"
+    );
+}
+
+#[test]
+fn a_backend_that_takes_only_some_efforts_says_so_in_the_picker_and_to_the_page() {
+    let (mut app, _rx) = App::new_with_channel(
+        compat_backend("http://127.0.0.1:9/v1/"),
+        test_settings("served-model"),
+        Workspace::current().unwrap(),
+    );
+    let efforts = app.backend.efforts("served-model");
+    assert_eq!(
+        efforts.taken,
+        Some(vec![
+            agent::Effort::Low,
+            agent::Effort::Medium,
+            agent::Effort::High
+        ])
+    );
+    assert!(efforts.takes(None) && efforts.takes(Some(agent::Effort::High)));
+    assert!(!efforts.takes(Some(agent::Effort::Max)));
+    app.command("/effort");
+    let shown = screen_lines(&mut app, 100, 30).join("\n");
+    assert!(
+        shown.contains("This provider takes low, medium and high"),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("(not taken here)").count(), 2, "{shown}");
+    app.on_event(key(KeyCode::Esc));
+    // The page is told which it can offer, and why; and the choices' own lines are the
+    // ones this picker shows.
+    let status = app.web_view().status;
+    assert_eq!(
+        status.efforts,
+        Some(vec!["low".to_string(), "medium".into(), "high".into()])
+    );
+    assert!(status.effort_note.contains("sent as high"));
+    let offered: Vec<&str> = status.effort_choices().iter().map(|c| c.0).collect();
+    assert_eq!(offered, ["default", "low", "medium", "high"]);
+    for ((effort, desc), (level, line)) in EFFORT_CHOICES.iter().zip(tamale_core::wire::EFFORTS) {
+        assert_eq!((effort_label(*effort), *desc), (level, line));
+    }
+    // The Anthropic API takes them all, and its page is told nothing.
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (app, _rx) = App::new_with_channel(
+        client,
+        test_settings("claude-sonnet-4-6"),
+        Workspace::current().unwrap(),
+    );
+    let status = app.web_view().status;
+    assert_eq!((&status.efforts, status.effort_note.as_str()), (&None, ""));
+    assert_eq!(status.effort_choices().len(), 6);
+}
+
+#[test]
+fn a_page_is_told_where_the_session_stands_with_the_hub_and_can_change_it() {
+    use super::WebRequest;
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut app, _rx) = App::new_with_channel(
+        client,
+        test_settings("claude-sonnet-4-6"),
+        Workspace::current().unwrap(),
+    );
+    let remote = |app: &App| app.web_view().status.remote.unwrap();
+    // No key: off, and nothing to connect with. The hub's site is where a key is made.
+    let now = remote(&app);
+    assert_eq!(
+        (now.state.as_str(), now.key, now.url.as_str()),
+        ("off", false, "")
+    );
+    assert_eq!(now.site, "https://tamale-hub.com");
+    // Pressed without one, the session says what's missing (the event loop does, which
+    // has the hub's connection): it's asked to connect behind the terminal.
+    app.web_remote(true, "");
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::RemoteBehind)
+    ));
+    // A key pasted in the page is this run's, and never comes back.
+    app.web_remote(true, "thk_nope");
+    assert!(app.take_web_request().is_none());
+    assert!(matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("isn't a key")));
+    let key = tamale_hub_protocol::encode_key(&[7; 32]);
+    app.web_remote(true, &format!(" {key} "));
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::RemoteBehind)
+    ));
+    assert_eq!(app.settings.hub.key_bytes(), Ok([7; 32]));
+    let now = remote(&app);
+    assert_eq!((now.state.as_str(), now.key), ("off", true));
+    assert!(
+        !serde_json::to_string(&app.web_view().status)
+            .unwrap()
+            .contains("thk_")
+    );
+    // Connecting, then on, with the link that opens it through the hub.
+    app.set_hub_viewers(Some(0));
+    app.set_hub_live(false);
+    let now = remote(&app);
+    assert_eq!(now.state, "connecting");
+    assert_eq!(now.url, crate::web::hub_link("wss://tamale-hub.com"));
+    assert!(now.url.starts_with("https://tamale-hub.com/open/"));
+    app.set_hub_live(true);
+    assert!(remote(&app).on());
+    // Pressed again while it's on: nothing more to do.
+    app.web_remote(true, "");
+    assert!(app.take_web_request().is_none());
+    // Off is `/remote off`.
+    app.web_remote(false, "");
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::Remote { on: false })
+    ));
+    app.set_hub_viewers(None);
+    assert_eq!(remote(&app).state, "off");
+    // `/remote` typed in a page connects without the terminal's screen for it too, and
+    // the rest of the command is the terminal's.
+    app.web_send("/remote".into());
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::RemoteBehind)
+    ));
+    app.web_send("/remote on".into());
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::RemoteBehind)
+    ));
+    app.web_send("/remote off".into());
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::Remote { on: false })
+    ));
+    app.command("/remote");
+    assert!(matches!(
+        app.take_web_request(),
+        Some(WebRequest::Remote { on: true })
+    ));
 }
 
 #[test]

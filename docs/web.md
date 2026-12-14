@@ -66,8 +66,24 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   answer if none fit, and press **Next** / **Send answers** or `⏎`; `←`/`→` switch questions.
   So does a card for a sign-in that ran out, which signs you in again and then asks what
   it stopped (see [Backends](backends.md#when-a-sign-in-runs-out)).
-  The top bar shows the permission mode (click to cycle), the model, context use and
-  cost.
+  The top bar shows the permission mode (click to cycle), the model and the effort it's
+  run at, context use and cost. The model opens the model picker, and the effort beside
+  it a list of the levels, each with what it does and the one in use ticked: click one, or
+  `↑`/`↓` and `Enter`, or its number; `Esc` closes it. Where the backend takes only some
+  levels for the model (a provider that has no `xhigh`, a model that takes none), the
+  list has only those, and says why.
+- **Remote.** The globe in the top bar says whether the session is on your
+  [hub](remote-access.md), and puts it there: lit while it's on, amber while it connects.
+  Off, with a hub key set where tamale runs, a click connects it, as `/remote` does (in a
+  page, `/remote` leaves the terminal on the conversation rather than showing its QR
+  code). On, it opens a small box with **Copy link** (the hub's link to this session, for
+  a phone or another machine whose browser holds your key), **Open in browser** and
+  **Turn off** (`/remote off`). With no key it says what remote is and takes one pasted
+  from the hub's site, for this session (`/remote <key>`); a key is never shown back. A
+  session you're looking at through the hub shows it on, with the link to copy and
+  nothing to turn off, since that would take the page away; a chef, a factory and a dev
+  are reached through the hub, so theirs has no **Turn off** either. Under 540px of width
+  the button gives way, and `/remote` is typed.
 - **Code.** The switch in the top bar puts the chat, the code or both on screen; the
   telescope on it is the code, with a count of the files that have uncommitted changes.
   `⌘B` or `/review` (or `/code`, `/diff`) shows and hides the code, and the page comes back
@@ -172,6 +188,7 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   `/models` endpoint, so all of OpenRouter's for OpenRouter), with the one in use ticked.
   Type to filter by id or name, `↑`/`↓` and `Enter` (or tap) to switch; an id that isn't
   listed can still be typed and used. `/model <id>` switches directly.
+  The effort levels are a row over the list, so both are set in one place.
 - **Backend picker.** `/backend` in the page (or a click on **via …** under the prompt)
   lists the backends the session's machine has: each Claude Code, Codex and Antigravity
   login, the Anthropic API, the providers with a key, and a row to sign in to another
@@ -243,7 +260,8 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
     agent's commands as `TAMALE_GEMINI_KEY` and `TAMALE_GEMINI_VOICE`. Ask for a silent
     video to skip it; if the speech fails, the video renders silently at the same pace.
 - Commands that open a picker in the terminal (`/resume`, `/rewind`) explain their
-  argument forms instead; `/effort`'s levels are in the command menu. `/login` still runs
+  argument forms instead; `/effort`'s levels are in the command menu and under the effort
+  in the top bar. `/login` still runs
   in the terminal.
 
 The address works the same way as `/browser`'s: the server listens only on 127.0.0.1
@@ -604,4 +622,6 @@ that hub and prints a link in. `TAMALE_FAKE_VIDEO=<path>` adds a reply that show
 answers and questions get a canned tutor reply, `TAMALE_FAKE_DOCS=<dir>` a reply for every
 file in that directory (an `.openui` file is a document, any other file a whole reply), for
 looking at artifacts you've written or collected, and prompts the page sends are printed as
-`SEND=…`.
+`SEND=…`. `TAMALE_FAKE_REMOTE` (`nokey`, `off`, `connecting` or `on`) is how its remote
+button starts, and pressing it changes it; `TAMALE_FAKE_EFFORTS=low,medium,high` makes
+it a session whose backend takes only those efforts.

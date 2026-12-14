@@ -71,18 +71,26 @@ impl App {
     /// `/remote <key>`: uses a key from the hub's site for this run, for when tamale was
     /// started without `TAMALE_HUB_KEY`, then connects. The conversation carries on.
     pub(super) fn set_hub_key(&mut self, key: &str) {
+        if self.use_hub_key(key) {
+            self.open_remote();
+        }
+    }
+
+    /// Takes `key` as this run's hub key, if it is one and the session isn't on a hub with
+    /// another already. Says which, either way.
+    fn use_hub_key(&mut self, key: &str) -> bool {
         if self.hub_viewers.is_some() {
             self.entries.push(Entry::Error(
                 "Already connected to the hub; /remote off first to use another key.".into(),
             ));
-            return;
+            return false;
         }
         if tamale_hub_protocol::decode_key(key).is_none() {
             self.entries.push(Entry::Error(format!(
                 "That isn't a key (thk_…). Make one at {}",
                 self.settings.hub.site()
             )));
-            return;
+            return false;
         }
         self.settings.hub.key = Some(key.to_string());
         self.settings.hub.old_token = false;
@@ -91,7 +99,48 @@ impl App {
 have it next time."
                 .into(),
         ));
-        self.open_remote();
+        true
+    }
+
+    /// The page's remote button, and `/remote` typed in a page: puts the session on the
+    /// hub (with `key`, where one was pasted there) or takes it off. Unlike `/remote` in a
+    /// terminal, the terminal stays on the conversation: whoever asked is looking at the
+    /// page, which shows how it went, and has the link.
+    pub fn web_remote(&mut self, on: bool, key: &str) {
+        let key = key.trim();
+        if !on {
+            self.web_request = Some(WebRequest::Remote { on: false });
+        } else if self.hub_viewers.is_some() {
+            // Twice pressed, or pressed in two tabs: once is enough.
+            if !key.is_empty() {
+                self.use_hub_key(key);
+            }
+        } else if key.is_empty() || self.use_hub_key(key) {
+            self.web_request = Some(WebRequest::RemoteBehind);
+        }
+    }
+
+    /// Where the session stands with the hub, for the page's remote button.
+    fn remote_view(&self) -> Option<tamale_core::wire::Remote> {
+        if self.remote_only {
+            return None;
+        }
+        let hub = &self.settings.hub;
+        let state = match self.hub_viewers {
+            Some(_) if self.hub_live => "on",
+            Some(_) => "connecting",
+            None => "off",
+        };
+        Some(tamale_core::wire::Remote {
+            state: state.into(),
+            key: self.hub_key_set(),
+            site: hub.site(),
+            url: if self.hub_viewers.is_some() {
+                web::hub_link(&hub.url)
+            } else {
+                String::new()
+            },
+        })
     }
 
     /// Whether there's a hub key to connect with.
@@ -126,6 +175,7 @@ have it next time."
         let step = self.activity_step();
         let cwd = &self.workspace.cwd;
         let (note, needs) = self.standing();
+        let efforts = self.backend.efforts(&self.settings.model.name);
         let status = web::Status {
             note,
             needs,
@@ -148,6 +198,10 @@ have it next time."
             listed_as: self.listed_as().unwrap_or_default(),
             mode: self.permissions.lock().unwrap().mode.as_str().into(),
             effort: self.settings.model.effort.map(|e| e.as_str().into()),
+            efforts: efforts
+                .taken
+                .map(|taken| taken.iter().map(|e| e.as_str().into()).collect()),
+            effort_note: efforts.note.into(),
             thinking: self.settings.model.thinking.as_str().into(),
             running: self.is_running(),
             compacting: self.compacting,
@@ -174,6 +228,7 @@ have it next time."
             asks: true,
             dev: self.is_dev(),
             factory: self.is_factory(),
+            remote: self.remote_view(),
         };
         let approval = self.approval.as_ref().map(|p| web::Approval {
             name: p.name.clone(),
@@ -218,9 +273,15 @@ have it next time."
     /// A prompt or slash command from the web UI, handled as if typed here.
     pub fn web_send(&mut self, text: String) {
         let text = text.trim().to_string();
+        let mut words = text.split_whitespace();
         if text == "/add-dir" {
             // The browser is a terminal popup that a page can't see.
             self.show_scope();
+        } else if let (Some("/remote"), arg, None) = (words.next(), words.next(), words.next())
+            && arg.is_none_or(|arg| arg == "on" || arg.starts_with("thk_"))
+        {
+            // In a terminal `/remote` shows the link on its screen; a page has it already.
+            self.web_remote(true, arg.filter(|arg| *arg != "on").unwrap_or(""));
         } else if self.question.is_some() && !text.is_empty() && !text.starts_with('/') {
             // There's no picker there, so a message answers the agent's questions.
             self.answer_questions_with(text);

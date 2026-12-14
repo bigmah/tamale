@@ -4,7 +4,7 @@
 use dioxus::prelude::*;
 use serde_json::json;
 
-use crate::app::{App, GalleryRow, gallery_rows, picker_rows};
+use crate::app::{App, GalleryRow, Pop, RemoteControl, gallery_rows, picker_rows};
 use crate::host;
 use crate::html;
 use crate::icons::{I, icon, toque};
@@ -621,6 +621,7 @@ pub fn ModelsDialog() -> Element {
                     }
                     button { class: "iconbtn sm", id: "model-close", title: "Close (esc)", onclick: move |_| app.close_models(), {icon(I::Close)} }
                 }
+                EffortRow {}
                 if let Some(error) = &p.error {
                     div { class: "model-note", id: "model-note",
                         "Couldn't fetch the provider's list ({error}); these are the built-in ones. /model <id> takes any id."
@@ -651,6 +652,177 @@ pub fn ModelsDialog() -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- effort and remote
+
+/// The effort levels, under the effort pill: the ones the session's backend takes for its
+/// model, each with what it does, the one in use ticked. A click sets one; so do ↑/↓ and
+/// Enter, or a level's number (see `App::effort_key`).
+#[component]
+pub fn EffortPop() -> Element {
+    let mut app = use_context::<App>();
+    let status = app.status.read().clone().unwrap_or_default();
+    let Some(Pop::Effort(at)) = *app.pop.read() else {
+        return rsx! {};
+    };
+    let current = status.effort_level().to_string();
+    let choices = status.effort_choices();
+    rsx! {
+        div { class: "pop-shade", onclick: move |_| app.close_pop() }
+        div { class: "pop effort-pop", id: "effort-pop", role: "listbox", "aria-label": "Effort", "aria-activedescendant": "effort-{at}",
+            div { class: "pop-title", "Effort" }
+            for (i, (level, desc, taken)) in choices.into_iter().enumerate() {
+                button {
+                    key: "{level}",
+                    class: if i == at { "pop-row on" } else { "pop-row" },
+                    id: "effort-{i}",
+                    role: "option",
+                    "aria-selected": if level == current { "true" } else { "false" },
+                    onmouseenter: move |_| app.pop.set(Some(Pop::Effort(i))),
+                    onclick: move |_| app.choose_effort(i),
+                    span { class: "tick", if level == current { {icon(I::Check)} } }
+                    kbd { "{i + 1}" }
+                    span { class: "pop-name", "{level}" }
+                    span { class: "pop-desc", if taken { "{desc}" } else { "Not taken as it is by this model" } }
+                }
+            }
+            if !status.effort_note.is_empty() {
+                div { class: "pop-note", id: "effort-note", "{status.effort_note}" }
+            }
+        }
+    }
+}
+
+/// The same levels as a row of the model picker, so a model and its effort are set in one
+/// place.
+#[component]
+fn EffortRow() -> Element {
+    let app = use_context::<App>();
+    let status = app.status.read().clone().unwrap_or_default();
+    let current = status.effort_level().to_string();
+    rsx! {
+        div { class: "model-effort", id: "model-effort-row",
+            span { class: "model-effort-label", {icon(I::Gauge)} "Effort" }
+            div { class: "viewsw effort-seg", role: "group", "aria-label": "Effort",
+                for (level, desc, taken) in status.effort_choices() {
+                    button {
+                        key: "{level}",
+                        class: if level == current { "on" },
+                        title: if taken { "{desc}" } else { "Not taken as it is by this model" },
+                        "aria-pressed": "{level == current}",
+                        onclick: move |_| app.set_effort(level),
+                        "{level}"
+                    }
+                }
+            }
+            if !status.effort_note.is_empty() {
+                span { class: "model-effort-note", "{status.effort_note}" }
+            }
+        }
+    }
+}
+
+/// Under the remote button: where the session stands with your hub, and what can be done
+/// about it from here. With no key, what remote is and a place to paste one.
+#[component]
+pub fn RemotePop(remote: RemoteControl) -> Element {
+    let app = use_context::<App>();
+    let mut key = use_signal(String::new);
+    let link = remote.link.clone();
+    let connect = move || {
+        let pasted = key.peek().trim().to_string();
+        if pasted.is_empty() {
+            return;
+        }
+        app.close_pop();
+        app.remote(true, &pasted);
+    };
+    // The key's field has the keyboard as the box opens.
+    use_effect(move || {
+        if !app.media.peek().touch {
+            host::focus("remote-key");
+        }
+    });
+    rsx! {
+        div { class: "pop-shade", onclick: move |_| app.close_pop() }
+        div { class: "pop remote-pop", id: "remote-pop", role: "dialog", "aria-label": "Remote",
+            if remote.state == "off" {
+                div { class: "pop-title", "Remote" }
+                p { "Put this session on your hub, and your other machines and your phone can open it, wherever they are." }
+                if !remote.key {
+                    p { class: "dim",
+                        "It takes a hub key (" code { "thk_…" } "): make one at "
+                        a { href: "{remote.site}", target: "_blank", rel: "noopener noreferrer",
+                            onclick: {
+                                let site = remote.site.clone();
+                                move |ev: Event<MouseData>| { ev.prevent_default(); host::open_tab(&site); }
+                            },
+                            "{remote.hub}"
+                        }
+                        ", or take the one your other machines use (" b { "Show" } " there). It's used for this session; set "
+                        code { "TAMALE_HUB_KEY" } " where tamale starts to have it every time."
+                    }
+                    div { class: "remote-key",
+                        input {
+                            id: "remote-key",
+                            r#type: "password",
+                            placeholder: "thk_…",
+                            spellcheck: "false",
+                            autocomplete: "off",
+                            autocapitalize: "off",
+                            "aria-label": "Hub key",
+                            value: "{key}",
+                            oninput: move |ev| key.set(ev.value()),
+                            onkeydown: move |ev| if ev.key() == Key::Enter { ev.prevent_default(); connect() },
+                        }
+                        button { class: "btn primary", id: "remote-connect", disabled: key.read().trim().is_empty(), onclick: move |_| connect(), "Connect" }
+                    }
+                } else {
+                    div { class: "pop-actions",
+                        button { class: "btn primary", id: "remote-on", onclick: move |_| { app.close_pop(); app.remote(true, ""); }, "Turn on" }
+                    }
+                }
+            } else {
+                div { class: "pop-title",
+                    span { class: "remote-dot {remote.state}" }
+                    if remote.on() { "On your hub" } else { "Connecting to your hub…" }
+                    span { class: "pop-hub", "{remote.hub}" }
+                }
+                p {
+                    if remote.through { "You're looking at this session through the hub. Its link opens it on another machine or a phone that holds your key." }
+                    else if remote.on() { "Your other machines and your phone can open this session. The link works in a browser that holds your key." }
+                    else { "It'll be there once the hub answers; what goes wrong is said in the conversation." }
+                }
+                div { class: "pop-actions",
+                    if !link.is_empty() {
+                        button { class: "btn", id: "remote-copy",
+                            onclick: {
+                                let link = link.clone();
+                                move |_| { app.close_pop(); app.copy(link.clone(), "Link copied"); }
+                            },
+                            {icon(I::Copy)} "Copy link"
+                        }
+                    }
+                    if !link.is_empty() && !remote.through {
+                        button { class: "btn", id: "remote-open",
+                            onclick: {
+                                let link = link.clone();
+                                move |_| { app.close_pop(); host::open_tab(&link); }
+                            },
+                            {icon(I::Open)} "Open in browser"
+                        }
+                    }
+                    if !remote.through && remote.stays.is_empty() {
+                        button { class: "btn remote-off", id: "remote-off", onclick: move |_| { app.close_pop(); app.remote(false, ""); }, "Turn off" }
+                    }
+                }
+                if !remote.through && !remote.stays.is_empty() {
+                    p { class: "dim", "{remote.stays}" }
                 }
             }
         }

@@ -508,32 +508,13 @@ async fn web_request(app: &mut App, web: &mut Option<web::Server>, request: WebR
             }
         }
         WebRequest::Remote { on: true } => {
-            // Before anything opens: without a key there's nothing to connect with.
-            if let Err(message) = app.settings_hub().key_bytes() {
-                app.on_web(Err(format!(
-                    "{message}, or paste one here with /remote <key> to keep this session."
-                )));
-                return;
-            }
-            if web.is_none() {
-                match web::Server::start(false).await {
-                    Ok(server) => *web = Some(server),
-                    Err(e) => {
-                        app.on_web(Err(format!("Couldn't serve the web UI: {e:#}")));
-                        return;
-                    }
-                }
-            }
-            if let Some(server) = web {
-                if server.hub_url().is_none()
-                    && let Err(message) = connect_hub(app, server)
-                {
-                    app.on_web(Err(message));
-                    return;
-                }
+            if connect_remote(app, web).await {
                 app.set_web_session(true);
-                app.set_hub_viewers(Some(server.remote_tabs()));
             }
+        }
+        // The terminal goes on showing the conversation, as with `[hub] connect = "auto"`.
+        WebRequest::RemoteBehind => {
+            connect_remote(app, web).await;
         }
         WebRequest::Remote { on: false } => {
             let disconnected = web.as_mut().is_some_and(|w| w.disconnect_hub());
@@ -553,6 +534,37 @@ async fn web_request(app: &mut App, web: &mut Option<web::Server>, request: WebR
             })
         }
     }
+}
+
+/// Puts the session on the hub, serving the page for it if nothing does yet. False, with
+/// the reason said, if it couldn't be.
+async fn connect_remote(app: &mut App, web: &mut Option<web::Server>) -> bool {
+    // Before anything opens: without a key there's nothing to connect with.
+    if let Err(message) = app.settings_hub().key_bytes() {
+        app.on_web(Err(format!(
+            "{message}, or paste one here with /remote <key> to keep this session."
+        )));
+        return false;
+    }
+    if web.is_none() {
+        match web::Server::start(false).await {
+            Ok(server) => *web = Some(server),
+            Err(e) => {
+                app.on_web(Err(format!("Couldn't serve the web UI: {e:#}")));
+                return false;
+            }
+        }
+    }
+    let Some(server) = web else { return false };
+    if server.hub_url().is_none()
+        && let Err(message) = connect_hub(app, server)
+    {
+        app.on_web(Err(message));
+        return false;
+    }
+    app.set_hub_viewers(Some(server.remote_tabs()));
+    app.set_hub_live(matches!(server.hub_state(), Some(web::HubState::Live(_))));
+    true
 }
 
 /// Serves the web page, if it isn't already, for `tamale web` or the desktop app, and gives
@@ -620,6 +632,16 @@ async fn connect_hub_on_start(app: &mut App, web: &mut Option<web::Server>) {
             *web = Some(server);
         }
         Err(e) => failed(app, format!("Couldn't serve the web UI for the hub: {e:#}")),
+    }
+}
+
+/// Tells the app how the session's connection to the hub stands, if it has one: what the
+/// footer's Remote tab and the page's remote button show.
+fn hub_standing(app: &mut App, web: &web::Server) {
+    if web.hub_url().is_some() {
+        app.set_hub_viewers(Some(web.remote_tabs()));
+        app.set_web_viewers(web.web_remote_tabs());
+        app.set_hub_live(matches!(web.hub_state(), Some(web::HubState::Live(_))));
     }
 }
 
@@ -821,6 +843,7 @@ async fn run(
                     match ev {
                         web::WebEvent::Connected(id) => {
                             if let Some(web) = &mut web {
+                                hub_standing(&mut app, web);
                                 web.sync(app.web_view());
                                 web.welcome(id);
                             }
@@ -837,6 +860,7 @@ async fn run(
                         web::WebEvent::Interrupt => app.web_interrupt(),
                         web::WebEvent::Approve(choice, reason) => app.web_approve(choice, reason),
                         web::WebEvent::Answer(answers) => app.web_answer(answers),
+                        web::WebEvent::Remote { on, key } => app.web_remote(on, &key),
                         web::WebEvent::Close => app.should_quit = true,
                         web::WebEvent::ChefTaken(why) => app.on_chef_taken(why),
                         web::WebEvent::Models { tab, seq } => {
@@ -931,18 +955,16 @@ async fn run(
                 }
                 _ = tokio::time::sleep_until(next_web), if web_dirty && web.is_some() => {
                     if let Some(web) = &mut web {
+                        hub_standing(&mut app, web);
                         web.sync(app.web_view());
                     }
                     web_dirty = false;
                     next_web = tokio::time::Instant::now() + WEB_FRAME;
                 }
                 _ = tokio::time::sleep_until(next_frame), if dirty => {
-                    if let Some(w) = &web
-                        && w.hub_url().is_some() {
-                            app.set_hub_viewers(Some(w.remote_tabs()));
-                            app.set_web_viewers(w.web_remote_tabs());
-                            app.set_hub_live(matches!(w.hub_state(), Some(web::HubState::Live(_))));
-                        }
+                    if let Some(w) = &web {
+                        hub_standing(&mut app, w);
+                    }
                     let session = web
                         .as_ref()
                         .filter(|_| app.is_web_session())

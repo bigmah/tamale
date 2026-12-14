@@ -14,7 +14,7 @@ use dioxus::prelude::*;
 use futures_util::StreamExt;
 use serde_json::json;
 
-use crate::app::{App, Media, View, fmt_tokens, spawn_session};
+use crate::app::{App, Media, Pop, View, fmt_tokens, spawn_session};
 use crate::host::{self, HostEvent, Key};
 use crate::icons::{I, icon};
 
@@ -144,6 +144,17 @@ fn on_key(app: App, key: &Key) -> bool {
         || board.open.is_some()
         || board.draft.is_some()
         || board.devs;
+    // A box open under the top bar has the keys first: Esc shuts it, and the effort
+    // levels take the arrows, Enter and the digits.
+    if app.pop.peek().is_some() {
+        if key.key == "Escape" {
+            app.close_pop();
+            return true;
+        }
+        if !mod_ && !key.alt && app.effort_key(&key.key) {
+            return true;
+        }
+    }
     if key.key == "Escape" {
         let (mut ending, mut help) = (app.ending, app.help);
         if app.full.peek().is_some() {
@@ -400,10 +411,17 @@ fn Topbar() -> Element {
     } else {
         String::new()
     };
-    let model = match &status.effort {
-        Some(e) => format!("{} · {e}", status.model),
-        None => status.model.clone(),
+    let pop = *app.pop.read();
+    let effort_open = matches!(pop, Some(Pop::Effort(_)));
+    let effort = status.effort_level().to_string();
+    // A model that takes no effort has only the default to offer.
+    let effort_none = status.efforts.as_ref().is_some_and(Vec::is_empty);
+    let effort_title = if status.effort_note.is_empty() {
+        format!("Effort: {effort}\nClick to change it  /effort")
+    } else {
+        format!("Effort: {effort}\n{}", status.effort_note)
     };
+    let remote = app.remote_control();
     let model_title = format!(
         "{} via {}{} · thinking {}\nClick to switch models",
         status.model,
@@ -493,7 +511,24 @@ fn Topbar() -> Element {
                     },
                     "{status.mode}"
                 }
-                button { class: "pill model", id: "model", title: "{model_title}", onclick: move |_| app.open_models(), "{model}" }
+                // The model and, beside it, the effort it's run at: each opens its own picker.
+                div { class: "pill-split", id: "model-effort",
+                    button { class: "pill model", id: "model", title: "{model_title}", onclick: move |_| app.open_models(), "{status.model}" }
+                    span { class: "popwrap",
+                        button {
+                            class: format!("pill effort{}{}", if effort_open { " on" } else { "" }, if effort_none { " none" } else { "" }),
+                            id: "effort",
+                            title: "{effort_title}",
+                            "aria-label": "Effort: {effort}",
+                            "aria-haspopup": "listbox",
+                            "aria-expanded": "{effort_open}",
+                            onclick: move |_| app.toggle_effort(),
+                            {icon(I::Gauge)}
+                            span { "{effort}" }
+                        }
+                        if effort_open { panels::EffortPop {} }
+                    }
+                }
                 span {
                     class: "{ctx_class}",
                     id: "ctx",
@@ -502,6 +537,23 @@ fn Topbar() -> Element {
                     span { id: "ctx-label", "{fmt_tokens(status.context)} / {fmt_tokens(status.window)}" }
                 }
                 span { class: "cost", id: "cost", "{cost}" }
+            }
+            // The session and your hub: whether your other machines and phone can open it.
+            if let Some(remote) = remote {
+                span { class: "popwrap remote-wrap",
+                    button {
+                        class: "iconbtn remotebtn {remote.state}",
+                        id: "toggle-remote",
+                        title: "{remote.title()}",
+                        "aria-label": if remote.on() { "Remote: on your hub" } else if remote.state == "connecting" { "Remote: connecting to your hub" } else { "Remote: put this session on your hub" },
+                        "aria-pressed": "{remote.on()}",
+                        "aria-haspopup": "dialog",
+                        "aria-expanded": "{pop == Some(Pop::Remote)}",
+                        onclick: move |_| app.press_remote(),
+                        {icon(I::Remote)}
+                    }
+                    if pop == Some(Pop::Remote) { panels::RemotePop { remote: remote.clone() } }
+                }
             }
             // Talk to the session through Gemini.
             button {
