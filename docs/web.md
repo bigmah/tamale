@@ -144,6 +144,13 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   - *Calls that are nearly right are drawn as meant* (a callout's variant given last, a
     tab given an id it doesn't take), and what really can't be drawn is listed under the
     artifact once it has finished.
+  - <a id="pull-requests"></a>*Pull requests.* A `PullRequest` is one before it's opened:
+    its title, branches and description drawn as GitHub's page draws them (GitHub's
+    markdown, colours and sizes), with who it would notify and any line crediting a tool
+    pointed out above it, and buttons to copy the title or the description or to open
+    GitHub's own form filled in. Ask for one ("show me the pull request before you open
+    it"), put the text right, then have it opened. A dev's review has one whenever its
+    ticket ships as a pull request: see [Pull requests](factory.md#pull-requests).
   - <a id="pictures-and-recordings"></a>*Pictures and recordings.* `Image` and `Video`
     show a file on the session's machine by its absolute path (a `.png`, `.jpg`, `.webp`
     or `.gif`; an `.mp4`, `.mov` or `.webm`), in the project or the temporary directory

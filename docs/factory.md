@@ -178,6 +178,8 @@ that's done, or that shipped without waiting for a verdict):
 - **The review**, as the dev wrote it, with its artifact drawn as in any session:
   screenshots and recordings of the change included, when the worker could take them (see
   [Pictures and recordings](web.md#pictures-and-recordings)).
+- **The pull request**, when the ship plan opens one: the review shows it before it
+  exists, drawn as GitHub will draw it. See [Pull requests](#pull-requests).
 - **The change**: the code view (pullspace) on what the dev's branch has committed since
   the ticket began, which is what a go ships. This needs the dev to run on the same machine
   as the factory; for a dev elsewhere, open the dev's own session to read the code.
@@ -194,6 +196,35 @@ that's done, or that shipped without waiting for a verdict):
 - **Go** asks once more before it ships. **No go…** takes your feedback first.
 
 Earlier no goes stay listed with the review, so you can see what you asked for.
+
+### Pull requests
+
+A ticket whose ship plan opens a pull request ("push the branch and open a pull request
+against `main`") has that pull request in its review, whole, before anything is pushed. A
+ticket can be nothing but that: "open a pull request for what's on `fix/rate-limit`".
+
+- The dev writes the title and the description as they'll be sent, and the review draws
+  them as GitHub's page will: the title, **Open** or **Draft**, who merges how many commits
+  into which branch from which, and the description as GitHub's markdown (tables, task
+  lists, `> [!NOTE]` alerts, `<details>`, a new line kept as a line break, `@mentions` and
+  `#123` as links, a template's comments left out).
+- Above it the page points out what you'd want to catch: everyone the description
+  **@mentions**, since GitHub notifies them, and any line that **credits a tool** (a
+  "Generated with…" footer, a `Co-Authored-By` trailer). A dev is told to write neither:
+  the pull request is yours, in your name.
+- **No go** with what to change ("shorter title", "drop the table") and it comes back
+  rewritten. **Go** pushes the branch and opens the pull request with exactly the title and
+  description you read; the dev reads it back from GitHub to check, and the ticket's last
+  word is its address.
+- **Copy title**, **Copy description** and **Open GitHub's form** (the compare page with
+  both filled in, once the branch is on GitHub) are under it, for opening it by hand.
+
+It's drawn by tamale from GitHub's rules and colours, not fetched from GitHub, so it works
+before anything is pushed and offline. What only GitHub knows isn't there: the pull
+request's number, whether a login exists, a picture kept in the repository.
+
+Any session's artifact can show one (the `PullRequest` component): ask "show me the pull
+request for this branch before you open it".
 
 ## Devs
 

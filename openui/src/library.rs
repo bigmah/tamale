@@ -390,6 +390,21 @@ pub const LIBRARY: &[Component] = &[
         [p("src", "string"), o("caption", "string")],
         "A recording, played in place with its controls: the absolute path of an .mp4, .mov or .webm file (at most 32 MB) inside the project or the system's temporary directory."
     ),
+    c!(
+        "Content",
+        "PullRequest",
+        [
+            p("title", "string"),
+            p("body", "string"),
+            o("base", "string"),
+            o("head", "string"),
+            o("repo", "string"),
+            o("author", "string"),
+            o("draft", "boolean"),
+            o("commits", "number")
+        ],
+        "A pull request as GitHub will show it, before it's opened: its title, its branches and its description drawn the way GitHub draws one (GitHub's markdown: tables, task lists, `> [!NOTE]` alerts, `<details>`, a new line as a line break). title and body are exactly what will be sent, the body as its markdown source. base and head are the branches, repo is `owner/name`, author the GitHub login it's opened as, commits how many it has. It points out who the text @mentions and any line that credits a tool."
+    ),
     // ---------------------------------------------------------------- charts
     c!(
         "Charts",
@@ -767,6 +782,8 @@ mod tests {
         // What shows a screenshot or a recording, by the file's path.
         assert!(r.contains("`Image(alt: string, src: string, caption?: string)`"));
         assert!(r.contains("`Video(src: string, caption?: string)`"));
+        // What shows a pull request before it's opened.
+        assert!(r.contains("`PullRequest(title: string, body: string, base?: string, head?: string, repo?: string, author?: string, draft?: boolean, commits?: number)`"));
     }
 
     #[test]

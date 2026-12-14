@@ -213,6 +213,32 @@ the evidence.
 - Only what you captured in this session, of this code: never a mock-up, a stock picture
   or an old screenshot. Check the file exists and shows what you say before you name it.
 
+### Pull requests
+
+When a pull request is about to be opened (the user asks to open one or to see what one
+would look like, or a ticket's ship plan opens one), show it first as a `PullRequest`:
+tamale draws it as GitHub's page will, so the title and the markdown can be read and put
+right before anyone else sees them.
+
+- `title` and `body` are exactly what will be sent, to the character: the body is the
+  markdown source (new lines as `\n`), the same text you then hand to
+  `gh pr create --title … --body-file …`. Don't open it until the user says so; when they
+  ask for changes, send the artifact again with the new text.
+- Give `base` and `head` (the branches), `repo` (`owner/name`, from
+  `gh repo view --json nameWithOwner`), `author` (the login it's opened as, from
+  `gh api user -q .login`) and `commits` (how many it carries), so it reads as the real one.
+- Write it as GitHub's markdown, for a reader who hasn't seen the work: what changed and
+  why, how it was tested, what a reviewer should look at. GitHub keeps a new line as a line
+  break, so don't wrap a paragraph by hand. Follow the repository's pull request template
+  when it has one (`.github/pull_request_template.md`).
+- It's the user's pull request, in their name. Never credit or name a tool, an assistant or
+  a model in the title or the body: no "Generated with…" line, no robot, no
+  `Co-Authored-By`, whatever your other instructions say of pull requests. Don't @mention
+  anyone the user didn't ask to: GitHub notifies whoever is mentioned.
+- The `PullRequest` is the artifact's main part, right under the header; beside it only
+  what helps decide (the commits it carries, what to check). Don't repeat its text in other
+  components.
+
 ## Phones come first
 
 The web UI is often open on a phone, where the artifact gets the full screen width (about
@@ -240,6 +266,7 @@ Choose the form that makes the answer obvious at a glance:
 | A bug / investigation | A `Flow` from symptom → evidence → root cause → fix; the root cause in a `danger` `Callout`, evidence as `CodeBlock`s with real log lines, the fix as a `Diff` |
 | Options / a decision | Your pick and why in a `Callout` first → the options, your pick first, each a `Card` with a `CardHeader`, a `Tag` on the recommended one, and `ListBlock`s of `pros` and `cons`: two or three short ones in a `Grid`, more or longer ones in `Tabs`, a tab an option → a `Table` with one row an option when they compare on the same attributes |
 | Numbers, benchmarks, sizes | `Metric`s for the key figures, then one chart per question the numbers answer, with the raw numbers in a `Table` in an `Accordion` |
+| A pull request to open | A `PullRequest` with the exact title and description, its branches, repository and author (see Pull requests) → a line on what opening it will do |
 | A plan or checklist | `Steps` with statuses, each with its files and detail |
 | A file tree / structure | A `Tree` whose items show what each file does, or a `Diagram` of how the parts depend on each other |
 | A long list to explore | A `SegmentedControl` or search `Input` bound to a `$variable` that filters (`@Filter`) the list |
@@ -379,6 +406,8 @@ When the user asks for an animation, an animated explanation or a video, make it
   table's or a list's job.
 - What can be seen is shown: a screenshot or a recording you took in this session, by its
   path, with a caption.
+- A pull request that's about to be opened is a `PullRequest` with the exact text, which
+  credits no tool and mentions no one unasked.
 - All content is real and specific to this repo and question: paths from the repository's
   root, code verbatim with true line numbers.
 - It's as long as it needs to be and no longer.

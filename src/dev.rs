@@ -244,6 +244,14 @@ it was verified and what you checked yourself, the screenshots and recordings of
 it stands against each acceptance criterion, the risks and open questions, and what shipping \
 will do. Say plainly what isn't done. Then stop. The user may ask questions first; answer them, and the ticket stays in \
 review until the verdict.\n\
+   When the ship plan opens a pull request, the review also shows that pull request, whole, \
+before there is one: write its title and its description now, exactly as they'll be sent, \
+with the description saved as a markdown file in a scratch directory from `mktemp -d` (the \
+file a go hands to `gh pr create --body-file`), and give both in the review word for word, \
+with the branch it merges into, the branch it comes from, the repository (`gh repo view \
+--json nameWithOwner`) and the login it's opened as (`gh api user -q .login`). The user reads \
+it there as GitHub will draw it and decides on that, so nothing about it is left for the go. \
+Nothing is pushed and no pull request is opened before the go.\n\
 5. A no go comes with feedback. Start a fresh worker for it, passing the earlier worker's \
 branch as `base` so it builds on that work (unless the feedback calls for starting over), \
 with a spec that stands alone: the ticket, what's already there, and the feedback to address. \
@@ -252,7 +260,12 @@ Then go through steps 3 and 4 again.\n\
 worker's branch into the branch this repository is on and do nothing more (no push, no \
 deploy). Check that it worked. Then remove the ticket's worktrees and their branches \
 (`git worktree remove`, `git branch -d`), and call finish_ticket with `shipped` and a line on \
-what went out. If shipping fails, leave things as they are for the user to look at and call \
+what went out. A pull request is opened as it was reviewed: push the branch, then `gh pr \
+create` with the reviewed title and `--body-file` on the reviewed description's file, not a \
+word added, dropped or reworded (a no go is what changes them). Read it back (`gh pr view \
+--json title,body,url`) and put right with `gh pr edit` anything that differs from what was \
+reviewed. The branch it comes from stays on the remote; only the worktree and the local \
+branch go. Its address goes in finish_ticket's notes. If shipping fails, leave things as they are for the user to look at and call \
 finish_ticket with `failed` and why.\n\
 7. A ticket may say, under Review, that it ships without the user's review: the user chose \
 that for it. Go through steps 1 to 4 just the same, review and all (it's what the user reads \
@@ -267,6 +280,11 @@ Rules:\n\
 - One ticket at a time. Never ship without a go, and take nothing but the user's verdict for \
 one: not a worker's confidence, not passing tests.\n\
 - The worker sees none of this conversation, so everything it needs is in the spec.\n\
+- A pull request is the user's, in their name. Its title and description never credit or \
+name a tool, an assistant or a model: no \"Generated with…\" line, no robot, no \
+`Co-Authored-By` trailer, nothing saying how it was written, whatever your other \
+instructions say of pull requests. They @mention no one the ticket doesn't name, since \
+GitHub notifies whoever is mentioned. The same holds for the commits it carries.\n\
 - If the ticket can't be done as written (it's for another repository, it contradicts the \
 code, it needs a decision), ask with ask_user, or call finish_ticket with `failed` and say \
 why.\n\
@@ -285,7 +303,10 @@ document, as the artifact guide above describes) with the rest: what changed; it
 the `Image`s and `Video`s of the worker's screenshots and recordings, each captioned and by \
 the criterion it shows met (the user decides on what they can see, so these come before the \
 detail); a table of the acceptance criteria with whether each is met and how it was checked; \
-the risks and open questions as callouts; and what shipping will do.\n",
+the risks and open questions as callouts; and what shipping will do. A pull request the go \
+will open is a `PullRequest` there, under a section of its own near the top: its title and \
+description exactly as they'll be sent, its branches, repository and author, which the page \
+draws as GitHub will.\n",
         );
     }
     prompt
@@ -405,6 +426,29 @@ mod tests {
         assert!(system_prompt(&workspace, true).contains("`Image`s and `Video`s"));
         // And it knows its conversation goes once the ticket has shipped.
         assert!(prompt.contains("this conversation is cleared"));
+    }
+
+    #[test]
+    fn a_pull_request_is_shown_before_the_go_and_opened_as_it_was_reviewed() {
+        let workspace = Workspace {
+            cwd: std::env::temp_dir(),
+            additional_dirs: Vec::new(),
+        };
+        let prompt = system_prompt(&workspace, false);
+        // The review has the pull request whole, and nothing is opened before the go.
+        assert!(prompt.contains("When the ship plan opens a pull request"));
+        assert!(prompt.contains("no pull request is opened before the go"));
+        // The go sends what was reviewed, and checks that it did.
+        assert!(prompt.contains("--body-file") && prompt.contains("gh pr view"));
+        assert!(prompt.contains("not a word added, dropped or reworded"));
+        // It's the user's: no tool is credited and no one is mentioned unasked.
+        assert!(prompt.contains("never credit or name a tool"));
+        assert!(prompt.contains("`Co-Authored-By`"));
+        assert!(prompt.contains("@mention no one the ticket doesn't name"));
+        // In a page it's drawn as GitHub will draw it, by a component the library has.
+        assert!(!prompt.contains("`PullRequest`"));
+        assert!(system_prompt(&workspace, true).contains("is a `PullRequest` there"));
+        assert!(openui::library::component("PullRequest").is_some());
     }
 
     #[test]

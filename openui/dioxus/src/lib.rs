@@ -12,7 +12,9 @@ use openui::{Act, Eval, Node, State, Value};
 
 mod charts;
 mod diagram;
+mod gfm;
 mod lesson;
+mod pr;
 pub use lesson::Exchange;
 
 /// What the renderer asks of the page, through JavaScript so it's the same in a browser and
@@ -525,6 +527,7 @@ fn view_node(n: &Node, cx: &Cx) -> Element {
         "Video" => rsx! {
             Media { src: n.str("src"), alt: String::new(), caption: n.opt("caption"), video: true }
         },
+        "PullRequest" => rsx! { pr::PullRequest { node } },
         // ------------------------------------------------------------ charts
         "BarChart" => rsx! { charts::BarChart { node } },
         "HorizontalBarChart" => rsx! { charts::HBarChart { node } },

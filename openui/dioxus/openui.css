@@ -562,3 +562,105 @@ textarea.oui-input { resize: vertical; }
 .oui-lesson-nav { display: flex; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
 .oui-lesson-count { flex: 1; text-align: center; font-size: 12px; color: var(--fg-faint); }
 .oui-lesson-offline { font-size: 12.5px; color: var(--fg-faint); margin: 0; }
+
+/* A pull request before it's opened (src/pr.rs): GitHub's page, in GitHub's own dark
+   colours and sizes rather than tamale's, since the point is to see it as it will look. */
+.oui-pr { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.oui-pr-flag { font-family: var(--mono); font-size: 12px; color: var(--fg); overflow-wrap: anywhere; }
+.oui-pr-foot { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.oui-pr-foot .oui-btn { min-height: 32px; padding: 4px 12px; font-size: 12.5px; text-decoration: none; }
+.oui .gh {
+  --gh-bg: #0d1117; --gh-bg-muted: #151b23; --gh-fg: #f0f6fc; --gh-fg-muted: #9198a1;
+  --gh-border: #3d444d; --gh-border-muted: rgba(61, 68, 77, 0.7); --gh-accent: #4493f8;
+  --gh-code-bg: rgba(101, 108, 118, 0.2);
+  background: var(--gh-bg); color: var(--gh-fg); border: 1px solid var(--gh-border); border-radius: 8px;
+  padding: 24px; min-width: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  font-size: 14px; line-height: 1.5; overflow-wrap: break-word;
+}
+.oui .gh b, .oui .gh strong { color: inherit; font-weight: 600; }
+.oui .gh a { color: var(--gh-accent); text-decoration: underline; text-underline-offset: 0.2rem; }
+.oui .gh code, .oui .gh kbd, .oui .gh samp, .oui .gh pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+.oui .gh code { font-size: 85%; padding: 0.2em 0.4em; background: var(--gh-code-bg); border-radius: 6px; color: inherit; }
+.gh-repo { font-size: 14px; color: var(--gh-accent); margin-bottom: 14px; }
+.gh-repo span { color: var(--gh-fg-muted); }
+.oui .gh .gh-title { margin: 0; font-size: 32px; font-weight: 400; line-height: 1.25; color: var(--gh-fg); overflow-wrap: anywhere; }
+.oui .gh .gh-title code { font-size: 0.9em; padding: 0.1em 0.3em; }
+.gh-none { color: var(--gh-fg-muted); }
+.gh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding-bottom: 16px; border-bottom: 1px solid var(--gh-border); color: var(--gh-fg-muted); }
+.gh-state { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 5px 12px; border-radius: 2em; background: #238636; color: #fff; font-weight: 500; line-height: 20px; }
+.gh-state.draft { background: #656c76; }
+.gh-state svg { width: 16px; height: 16px; fill: currentColor; }
+.gh-meta-text { min-width: 0; }
+.oui .gh .gh-meta-text b { color: var(--gh-fg-muted); }
+.gh-branch { display: inline-block; max-width: 100%; padding: 2px 6px; border-radius: 6px; background: rgba(56, 139, 253, 0.1); color: var(--gh-accent); font: 12px/1.5 ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; vertical-align: middle; }
+.gh-comment { margin-top: 16px; max-width: 880px; border: 1px solid var(--gh-border); border-radius: 6px; min-width: 0; }
+.gh-comment-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; background: var(--gh-bg-muted); border-bottom: 1px solid var(--gh-border); border-radius: 6px 6px 0 0; color: var(--gh-fg-muted); }
+.oui .gh .gh-comment-head b { color: var(--gh-fg); }
+.gh-label { flex: none; padding: 0 7px; border: 1px solid var(--gh-border); border-radius: 2em; font-size: 12px; font-weight: 500; line-height: 18px; }
+/* The description: github.com's `.markdown-body`. */
+.gh-md { padding: 16px; min-width: 0; }
+.gh-md > :first-child { margin-top: 0 !important; }
+.gh-md > :last-child { margin-bottom: 0 !important; }
+.gh-md p, .gh-md blockquote, .gh-md ul, .gh-md ol, .gh-md dl, .gh-md pre, .gh-md details, .gh-md .gh-table, .gh-md .gh-alert { margin: 0 0 16px; }
+.gh-md h1, .gh-md h2, .gh-md h3, .gh-md h4, .gh-md h5, .gh-md h6 { margin: 24px 0 16px; font-weight: 600; line-height: 1.25; color: var(--gh-fg); }
+.gh-md h1 { font-size: 2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--gh-border-muted); }
+.gh-md h2 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--gh-border-muted); }
+.gh-md h3 { font-size: 1.25em; }
+.gh-md h4 { font-size: 1em; }
+.gh-md h5 { font-size: 0.875em; }
+.gh-md h6 { font-size: 0.85em; color: var(--gh-fg-muted); }
+.gh-md ul, .gh-md ol { padding-left: 2em; }
+.gh-md ul { list-style: disc; }
+.gh-md ul ul { list-style: circle; }
+.gh-md ul ul ul { list-style: square; }
+.gh-md ol { list-style: decimal; }
+.gh-md li > ul, .gh-md li > ol { margin: 0; }
+.gh-md li + li { margin-top: 0.25em; }
+.gh-md li > p { margin: 16px 0 0; }
+.gh-md li > p:first-child { margin-top: 0; }
+.gh-md li.task-list-item { list-style: none; }
+.gh-md .gh-task { margin: 0 0.35em 0.25em -1.4em; vertical-align: middle; accent-color: var(--gh-accent); }
+.gh-md blockquote { padding: 0 1em; color: var(--gh-fg-muted); border-left: 0.25em solid var(--gh-border); }
+.gh-md blockquote > :last-child, .gh-md .gh-alert > :last-child { margin-bottom: 0; }
+.gh-md hr { height: 0.25em; margin: 24px 0; padding: 0; background: var(--gh-border); border: 0; }
+.gh-md img { max-width: 100%; height: auto; border-radius: 0; }
+.gh-md pre { padding: 16px; overflow: auto; font-size: 85%; line-height: 1.45; background: var(--gh-bg-muted); border-radius: 6px; }
+.oui .gh .gh-md pre code { padding: 0; background: none; font-size: 100%; white-space: pre; overflow-wrap: normal; }
+.gh-md kbd { display: inline-block; padding: 3px 5px; font-size: 11px; line-height: 10px; color: var(--gh-fg); vertical-align: middle; background: var(--gh-bg-muted); border: 1px solid var(--gh-border-muted); border-radius: 6px; box-shadow: inset 0 -1px 0 var(--gh-border-muted); }
+.gh-md .gh-table { max-width: 100%; overflow: auto; }
+.gh-md table { border-collapse: collapse; border-spacing: 0; width: max-content; max-width: 100%; }
+.gh-md th, .gh-md td { padding: 6px 13px; border: 1px solid var(--gh-border); }
+.gh-md th { font-weight: 600; }
+.gh-md tr { background: var(--gh-bg); border-top: 1px solid var(--gh-border-muted); }
+.gh-md tbody tr:nth-child(2n) { background: var(--gh-bg-muted); }
+.gh-md details summary { cursor: pointer; }
+.gh-md details[open] > summary { margin-bottom: 16px; }
+.gh-md dt { font-weight: 600; font-style: italic; margin-top: 16px; }
+.gh-md dd { padding: 0 16px; margin: 0 0 16px; }
+.oui .gh .gh-mention { color: var(--gh-fg); font-weight: 600; text-decoration: none; }
+.gh-md .gh-footnote { font-size: 12px; color: var(--gh-fg-muted); margin: 0 0 8px; }
+.gh-md .gh-footnote p { display: inline; margin: 0 0 0 4px; }
+.gh-md .gh-alert { padding: 8px 16px; border-left: 0.25em solid var(--gh-alert, var(--gh-border)); }
+.gh-md .gh-alert-title { margin-bottom: 4px; font-weight: 500; line-height: 1; color: var(--gh-alert); }
+.gh-md .gh-alert.note { --gh-alert: #4493f8; }
+.gh-md .gh-alert.tip { --gh-alert: #3fb950; }
+.gh-md .gh-alert.important { --gh-alert: #ab7df8; }
+.gh-md .gh-alert.warning { --gh-alert: #d29922; }
+.gh-md .gh-alert.caution { --gh-alert: #f85149; }
+/* Code in GitHub's dark colours. */
+.oui .gh .t-c { color: #9198a1; font-style: normal; }
+.oui .gh .t-s { color: #a5d6ff; }
+.oui .gh .t-n, .oui .gh .t-k { color: #79c0ff; }
+.oui .gh .t-kw { color: #ff7b72; }
+.oui .gh .t-fn { color: #d2a8ff; }
+.oui .gh .t-ty, .oui .gh .t-attr { color: #ffa657; }
+.oui .gh .t-tag { color: #7ee787; }
+.oui .gh .t-add { color: #aff5b4; }
+.oui .gh .t-del { color: #ffdcd7; }
+.oui .gh .t-hd { color: #79c0ff; }
+@container (max-width: 600px) {
+  .oui .gh { padding: 16px 12px; border-radius: 6px; }
+  .oui .gh .gh-title { font-size: 24px; }
+  .gh-md { padding: 12px; }
+}

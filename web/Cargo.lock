@@ -4279,6 +4279,7 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "openui",
+ "pulldown-cmark",
  "serde_json",
 ]
 
