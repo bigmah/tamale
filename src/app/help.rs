@@ -29,7 +29,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "/effort",
-        "Pick an effort level from a list (↑/↓ to choose)",
+        "Pick an effort level from a list (↑/↓ to choose); Ctrl+G opens it too",
     ),
     (
         "/effort <level>",
@@ -257,6 +257,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "Shift+Tab",
                 "Cycle permission mode: ask → accept-edits → auto → read-only",
             ),
+            ("Ctrl+G", "Open the effort picker (as /effort does)"),
             (
                 "Ctrl+C",
                 "Detach, leaving the agent running / clear input / quit",
@@ -274,7 +275,8 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Type", "Filter models by id or name"),
             ("↑/↓, Ctrl+P/Ctrl+N", "Move selection"),
-            ("Enter", "Switch to selected model"),
+            ("←/→, Tab", "Change the effort that goes with the model"),
+            ("Enter", "Switch to selected model, at the effort picked"),
             ("Esc", "Cancel"),
         ],
     ),
@@ -353,7 +355,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
         "Effort picker",
         &[
             ("↑/↓, j/k, Ctrl+P/Ctrl+N", "Move selection"),
-            ("1–6", "Jump to a level"),
+            ("1–6", "Pick a level"),
             ("Enter", "Apply selected level"),
             ("Esc / q", "Cancel"),
         ],

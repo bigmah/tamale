@@ -254,6 +254,12 @@ impl App {
             return;
         }
 
+        // The effort picker, without typing its command: in either of vim's modes too.
+        if ctrl && key.code == KeyCode::Char('g') {
+            self.open_effort_picker();
+            return;
+        }
+
         if let Some(key) = self.on_vim_key(key) {
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             let alt = key.modifiers.contains(KeyModifiers::ALT);

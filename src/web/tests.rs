@@ -314,6 +314,63 @@ async fn a_page_checking_its_connection_hears_back() {
 }
 
 #[tokio::test]
+async fn a_pages_remote_button_asks_the_session_on_and_off_the_hub() {
+    let mut server = Server::start(false).await.unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let id = server.shared.add_client(tx, false, None);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Connected(_))
+    ));
+    // On is what's meant unless it says off, as with `/remote`.
+    handle(&server.shared, id, json!({ "t": "remote" }));
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Remote { on: true, key }) if key.is_empty()
+    ));
+    handle(
+        &server.shared,
+        id,
+        json!({ "t": "remote", "on": true, "key": "thk_pasted" }),
+    );
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Remote { on: true, key }) if key == "thk_pasted"
+    ));
+    handle(&server.shared, id, json!({ "t": "remote", "on": false }));
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Remote { on: false, .. })
+    ));
+    // What the session says of it reaches the page with its status, and a session that
+    // says nothing (an older one) sends no such field.
+    let mut v = view(&[]);
+    v.status.remote = Some(wire::Remote {
+        state: "on".into(),
+        key: true,
+        site: "https://tamale-hub.com".into(),
+        url: hub_link("wss://tamale-hub.com"),
+    });
+    let sent: Vec<Value> = server
+        .mirror
+        .update(&v)
+        .iter()
+        .map(|m| serde_json::from_str(m).unwrap())
+        .collect();
+    let status = sent.iter().find(|m| m["t"] == "status").unwrap();
+    let remote = &status["status"]["remote"];
+    assert_eq!(remote["state"], "on");
+    assert_eq!(
+        remote["url"],
+        format!("https://tamale-hub.com/open/{}", sid())
+    );
+    assert!(!status.to_string().contains("thk_"));
+    let sent = server.mirror.update(&view(&[]));
+    assert!(sent.iter().any(|m| m.contains(r#""t":"status""#)));
+    assert!(!sent.iter().any(|m| m.contains("remote")));
+}
+
+#[tokio::test]
 async fn a_terminal_says_what_it_is_and_gets_ordinary_replies() {
     let mut server = Server::start(false).await.unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -2271,10 +2328,30 @@ async fn fake_review_page() {
         window: 200_000,
         context: 31_400,
         cost: 0.42,
+        // The remote button, as TAMALE_FAKE_REMOTE has it (`nokey`, `off`, `connecting`,
+        // `on`): off, with a key, by default. Pressing it changes it (see below).
+        remote: Some(fake_remote(
+            std::env::var("TAMALE_FAKE_REMOTE")
+                .as_deref()
+                .unwrap_or("off"),
+        )),
+        // A backend that takes only some efforts (TAMALE_FAKE_EFFORTS: `low,medium,high`).
+        efforts: std::env::var("TAMALE_FAKE_EFFORTS").ok().map(|levels| {
+            levels
+                .split(',')
+                .filter(|level| !level.is_empty())
+                .map(str::to_string)
+                .collect()
+        }),
+        effort_note: if std::env::var_os("TAMALE_FAKE_EFFORTS").is_some() {
+            "This provider takes low, medium and high: xhigh and max are sent as high.".into()
+        } else {
+            String::new()
+        },
         ..Status::default()
     };
     v.roots = vec![repo.clone()];
-    let (status, roots) = (v.status.clone(), v.roots.clone());
+    let (mut status, roots) = (v.status.clone(), v.roots.clone());
     server.sync(v);
     println!("URL={}", server.url);
     // With a hub (TAMALE_HUB_URL, TAMALE_HUB_KEY), encrypted, and a link into it.
@@ -2406,6 +2483,31 @@ async fn fake_review_page() {
                 println!("SEND={text:?}");
                 server.go_to(7);
             }
+            // The effort picker's choice, taken as a session would.
+            WebEvent::Send(text) if text.starts_with("/effort ") => {
+                println!("SEND={text:?}");
+                let level = text["/effort ".len()..].trim();
+                status.effort = Some(level.to_string()).filter(|level| level != "default");
+                let mut v = view(&entries);
+                v.status = status.clone();
+                v.roots = roots.clone();
+                server.sync(v);
+            }
+            // The remote button: on with a key (the one there, or one pasted), off again.
+            WebEvent::Remote { on, key } => {
+                println!("REMOTE={on} key={}", !key.is_empty());
+                let had = status.remote.as_ref().is_some_and(|r| r.key);
+                status.remote = Some(fake_remote(match (on, had || key.starts_with("thk_")) {
+                    (true, true) => "on",
+                    (true, false) => "nokey",
+                    (false, true) => "off",
+                    (false, false) => "nokey",
+                }));
+                let mut v = view(&entries);
+                v.status = status.clone();
+                v.roots = roots.clone();
+                server.sync(v);
+            }
             // What the page sent, for checking it from a script.
             WebEvent::Send(text) => println!("SEND={text:?}"),
             WebEvent::Interrupt => println!("INTERRUPT"),
@@ -2415,6 +2517,22 @@ async fn fake_review_page() {
             }
             _ => {}
         }
+    }
+}
+
+/// What a session in `state` (`nokey`, `off`, `connecting` or `on`) says of its hub, for the
+/// pages made up here.
+fn fake_remote(state: &str) -> wire::Remote {
+    let on = matches!(state, "on" | "connecting");
+    wire::Remote {
+        state: if state == "nokey" { "off" } else { state }.into(),
+        key: state != "nokey",
+        site: "https://tamale-hub.com".into(),
+        url: if on {
+            hub_link("wss://tamale-hub.com")
+        } else {
+            String::new()
+        },
     }
 }
 

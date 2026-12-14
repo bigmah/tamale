@@ -181,6 +181,12 @@ backend.antigravity_path if `agy` isn't on PATH",
             .to_string()
     }
 
+    /// The effort levels a turn with model `name` can be run at (see [`efforts`]).
+    pub fn efforts(&self, name: &str) -> Option<Vec<Effort>> {
+        let catalog = cached_catalog(&self.program);
+        efforts(model(name, catalog.as_deref()), catalog.as_deref())
+    }
+
     /// `agy models`, read once per process.
     async fn catalog(&self) -> Result<Arc<[(String, String)]>> {
         if let Some(models) = cached_catalog(&self.program) {
@@ -305,6 +311,28 @@ fn effort(
         .max()
         .or_else(|| offered.iter().copied().min())
         .map(|rank| EFFORTS[rank])
+}
+
+/// The effort levels `model` runs at, as [`effort`] passes them: none for a slug that names
+/// its own, those Antigravity lists the model with, and `None` (any is passed on) where it
+/// lists none.
+fn efforts(model: Option<&str>, catalog: Option<&[(String, String)]>) -> Option<Vec<Effort>> {
+    let Some(model) = model else {
+        return Some(Effort::ALL[..4].to_vec());
+    };
+    if EFFORTS.iter().any(|e| model.ends_with(&format!("-{e}"))) {
+        return Some(Vec::new());
+    }
+    let base = format!("{model}-");
+    let mut offered: Vec<usize> = catalog
+        .into_iter()
+        .flatten()
+        .filter_map(|(slug, _)| slug.strip_prefix(&base))
+        .filter_map(|level| EFFORTS.iter().position(|e| *e == level))
+        .collect();
+    offered.sort_unstable();
+    offered.dedup();
+    (!offered.is_empty()).then(|| offered.into_iter().map(|rank| Effort::ALL[rank]).collect())
 }
 
 impl Cli for Antigravity {

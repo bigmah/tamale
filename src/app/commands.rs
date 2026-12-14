@@ -140,7 +140,10 @@ impl App {
     }
 
     pub(super) fn open_picker(&mut self) {
-        let mut picker = ModelPicker::default();
+        let mut picker = ModelPicker {
+            effort: self.effort_row(),
+            ..ModelPicker::default()
+        };
         if let Some(models) = &self.models {
             picker.selected = models
                 .iter()
@@ -236,6 +239,13 @@ impl App {
             }
             KeyCode::Home => picker.selected = 0,
             KeyCode::End => picker.selected = count.saturating_sub(1),
+            // The filter has no cursor to move, so ←/→ are the effort's; Tab goes round.
+            KeyCode::Left => picker.effort = picker.effort.saturating_sub(1),
+            KeyCode::Right => picker.effort = (picker.effort + 1).min(EFFORT_CHOICES.len() - 1),
+            KeyCode::Tab => picker.effort = (picker.effort + 1) % EFFORT_CHOICES.len(),
+            KeyCode::BackTab => {
+                picker.effort = (picker.effort + EFFORT_CHOICES.len() - 1) % EFFORT_CHOICES.len()
+            }
             KeyCode::Backspace => {
                 picker.filter.pop();
                 picker.selected = 0;
@@ -245,10 +255,11 @@ impl App {
                 picker.selected = 0;
             }
             KeyCode::Enter => {
-                let selected = picker.selected;
+                let (selected, effort) = (picker.selected, picker.effort);
                 if let Some(id) = self.filtered_models().get(selected).map(|m| m.id.clone()) {
                     self.picker = None;
                     self.set_model(id);
+                    self.apply_effort(EFFORT_CHOICES[effort].0);
                 }
             }
             _ => {}
@@ -271,12 +282,16 @@ impl App {
 
     // -------------------------------------------------------- effort picker
 
-    pub(super) fn open_effort_picker(&mut self) {
-        let selected = EFFORT_CHOICES
+    /// The row of [`EFFORT_CHOICES`] that's the effort in use.
+    pub(super) fn effort_row(&self) -> usize {
+        EFFORT_CHOICES
             .iter()
             .position(|(e, _)| *e == self.settings.model.effort)
-            .unwrap_or(0);
-        self.effort_picker = Some(selected);
+            .unwrap_or(0)
+    }
+
+    pub(super) fn open_effort_picker(&mut self) {
+        self.effort_picker = Some(self.effort_row());
     }
 
     pub(super) fn on_effort_picker_key(&mut self, key: KeyEvent, ctrl: bool) {

@@ -176,6 +176,8 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
         signed_in: true,
         mode: "default".into(),
         effort: Some("high".into()),
+        efforts: None,
+        effort_note: String::new(),
         thinking: "auto".into(),
         running: true,
         compacting: false,
@@ -203,6 +205,7 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
         needs: false,
         sign_in: None,
         backend_needed: None,
+        remote: None,
     };
     v.approval = Some(Approval {
         name: "bash".into(),

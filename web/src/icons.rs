@@ -55,6 +55,7 @@ pub enum I {
     Unlock,
     More,
     Screens,
+    Remote,
 }
 
 fn paths(i: I) -> &'static [&'static str] {
@@ -76,6 +77,11 @@ fn paths(i: I) -> &'static [&'static str] {
             "M9 7.5h5c.28 0 .5.22.5.5v4c0 .28-.22.5-.5.5H9a.5.5 0 0 1-.5-.5V8c0-.28.22-.5.5-.5Z",
         ],
         I::Check => &["m3.5 8.5 3 3 6-7"],
+        // A globe: the session out where your other machines can open it.
+        I::Remote => &[
+            "M8 1.75a6.25 6.25 0 1 0 0 12.5a6.25 6.25 0 0 0 0-12.5Z",
+            "M1.75 8h12.5M8 1.75c1.7 1.7 2.5 3.8 2.5 6.25s-.8 4.55-2.5 6.25c-1.7-1.7-2.5-3.8-2.5-6.25S6.3 3.45 8 1.75Z",
+        ],
         I::Cross => &["m4.5 4.5 7 7M11.5 4.5l-7 7"],
         I::Chev => &["m6 3.5 4.5 4.5L6 12.5"],
         I::Open => &[

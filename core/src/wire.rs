@@ -22,6 +22,15 @@ pub struct Status {
     pub signed_in: bool,
     pub mode: String,
     pub effort: Option<String>,
+    /// The levels of [`EFFORTS`] the backend takes for the model in use, where that isn't
+    /// all of them: what a picker offers besides `default`. None of them, for a model that
+    /// takes no effort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    /// What the session says about effort with this model, where there's something to say:
+    /// "This provider takes low, medium and high: xhigh and max are sent as high."
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort_note: String,
     pub thinking: String,
     pub running: bool,
     pub compacting: bool,
@@ -77,6 +86,74 @@ pub struct Status {
     /// which to use, above the prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_needed: Option<BackendNeeded>,
+    /// Where it stands with the user's tamale-hub, for the page's remote button. An older
+    /// tamale doesn't say, and its page has no button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<Remote>,
+}
+
+/// A session and the user's tamale-hub (`/remote`): whether it's there for their other
+/// machines and phone to open. The page turns it on and off with
+/// `{"t":"remote","on":…}`, and with a `key` beside it where the session has none.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Remote {
+    /// `off`, `connecting` or `on`.
+    pub state: String,
+    /// Whether the session has a hub key to connect with. The key itself is never sent.
+    pub key: bool,
+    /// The hub's site, `https://tamale-hub.com`: where it's on, and where a key is made.
+    pub site: String,
+    /// The link that opens this session through the hub, while it's connecting or on.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+}
+
+impl Remote {
+    pub fn on(&self) -> bool {
+        self.state == "on"
+    }
+
+    pub fn connecting(&self) -> bool {
+        self.state == "connecting"
+    }
+}
+
+/// The effort levels, in the order a picker lists them, each with what it does. `default`
+/// leaves the setting out, for the API to decide. The terminal's picker and the page's show
+/// these same lines.
+pub const EFFORTS: [(&str, &str); 6] = [
+    ("default", "Let the API decide (omit the setting)"),
+    ("low", "Fastest and cheapest, least thorough"),
+    ("medium", "Balanced speed and thoroughness"),
+    ("high", "Thorough"),
+    ("xhigh", "Very thorough"),
+    ("max", "Maximum thoroughness, slowest"),
+];
+
+impl Status {
+    /// The effort in use, as [`EFFORTS`] names it.
+    pub fn effort_level(&self) -> &str {
+        self.effort.as_deref().unwrap_or("default")
+    }
+
+    /// The effort levels a picker offers for this session, with what each does: `default`,
+    /// those the backend takes for the model, and the one in use if it's none of them (it
+    /// was set, so it shows). The last of each row says whether the backend takes it.
+    pub fn effort_choices(&self) -> Vec<(&'static str, &'static str, bool)> {
+        let current = self.effort_level();
+        EFFORTS
+            .iter()
+            .filter_map(|(level, desc)| {
+                let taken = *level == "default"
+                    || self
+                        .efforts
+                        .as_ref()
+                        .is_none_or(|taken| taken.iter().any(|t| t == level));
+                (taken || *level == current).then_some((*level, *desc, taken))
+            })
+            .collect()
+    }
 }
 
 /// A session with no backend yet. The page lists the backends there are (`{"t":"backends"}`,
@@ -543,6 +620,77 @@ mod tests {
         };
         let sent = serde_json::to_string(&status).unwrap();
         assert_eq!(serde_json::from_str::<Status>(&sent).unwrap(), status);
+    }
+
+    #[test]
+    fn remote_and_effort_limits_are_left_out_when_theres_nothing_to_say() {
+        let plain = serde_json::to_string(&Status::default()).unwrap();
+        for field in ["remote", "efforts", "effort_note"] {
+            assert!(!plain.contains(field), "{field} in {plain}");
+        }
+        let status = Status {
+            efforts: Some(vec!["low".into(), "high".into()]),
+            effort_note: "Gemini takes low and high.".into(),
+            remote: Some(Remote {
+                state: "on".into(),
+                key: true,
+                site: "https://tamale-hub.com".into(),
+                url: "https://tamale-hub.com/open/ab12".into(),
+            }),
+            ..Status::default()
+        };
+        let sent = serde_json::to_string(&status).unwrap();
+        assert_eq!(serde_json::from_str::<Status>(&sent).unwrap(), status);
+        assert!(status.remote.as_ref().is_some_and(Remote::on));
+        // A session that's off says so without a link; an older one says nothing.
+        let off: Status =
+            serde_json::from_str(r#"{"remote":{"state":"off","site":"https://h"}}"#).unwrap();
+        let remote = off.remote.unwrap();
+        assert!(!remote.on() && !remote.connecting() && !remote.key && remote.url.is_empty());
+        assert!(!serde_json::to_string(&remote).unwrap().contains("url"));
+        let older: Status = serde_json::from_str(r#"{"model":"m"}"#).unwrap();
+        assert!(older.remote.is_none() && older.efforts.is_none());
+    }
+
+    #[test]
+    fn a_picker_offers_the_efforts_the_backend_takes_and_the_one_in_use() {
+        let levels = |status: &Status| {
+            status
+                .effort_choices()
+                .into_iter()
+                .map(|(level, _, taken)| (level, taken))
+                .collect::<Vec<_>>()
+        };
+        // All of them, in the table's order, when the session names no limit.
+        let all = Status::default();
+        assert_eq!(all.effort_level(), "default");
+        assert_eq!(
+            levels(&all),
+            EFFORTS.map(|(level, _)| (level, true)).to_vec()
+        );
+        // Only those it takes, and the one that's set though it isn't taken as itself.
+        let limited = Status {
+            effort: Some("max".into()),
+            efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+            ..Status::default()
+        };
+        assert_eq!(
+            levels(&limited),
+            [
+                ("default", true),
+                ("low", true),
+                ("medium", true),
+                ("high", true),
+                ("max", false)
+            ]
+        );
+        // A model that takes none: the default alone.
+        let none = Status {
+            efforts: Some(Vec::new()),
+            ..Status::default()
+        };
+        assert_eq!(levels(&none), [("default", true)]);
+        assert!(EFFORTS.iter().all(|(_, desc)| !desc.is_empty()));
     }
 
     #[test]

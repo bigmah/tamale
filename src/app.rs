@@ -157,6 +157,9 @@ pub enum WebRequest {
     Remote {
         on: bool,
     },
+    /// Connect to the hub and leave the terminal on the conversation: what a page's remote
+    /// button asks, whose user isn't at the terminal to read a link there.
+    RemoteBehind,
     Close,
 }
 
@@ -193,20 +196,15 @@ const FALLBACK_MODELS: &[(&str, &str)] = &[
     (anthropic::completion::CLAUDE_HAIKU_4_5, "Claude Haiku 4.5"),
 ];
 
-/// Choices shown in the effort picker, in order. `None` means "API default".
+/// Choices shown in the effort picker, in order. `None` means "API default". What each
+/// does is the page's line for it too (`tamale_core::wire::EFFORTS`, in this order).
 const EFFORT_CHOICES: [(Option<agent::Effort>, &str); 6] = [
-    (None, "Let the API decide (omit the setting)"),
-    (
-        Some(agent::Effort::Low),
-        "Fastest and cheapest, least thorough",
-    ),
-    (
-        Some(agent::Effort::Medium),
-        "Balanced speed and thoroughness",
-    ),
-    (Some(agent::Effort::High), "Thorough"),
-    (Some(agent::Effort::XHigh), "Very thorough"),
-    (Some(agent::Effort::Max), "Maximum thoroughness, slowest"),
+    (None, tamale_core::wire::EFFORTS[0].1),
+    (Some(agent::Effort::Low), tamale_core::wire::EFFORTS[1].1),
+    (Some(agent::Effort::Medium), tamale_core::wire::EFFORTS[2].1),
+    (Some(agent::Effort::High), tamale_core::wire::EFFORTS[3].1),
+    (Some(agent::Effort::XHigh), tamale_core::wire::EFFORTS[4].1),
+    (Some(agent::Effort::Max), tamale_core::wire::EFFORTS[5].1),
 ];
 
 fn effort_label(effort: Option<agent::Effort>) -> &'static str {
@@ -217,6 +215,9 @@ fn effort_label(effort: Option<agent::Effort>) -> &'static str {
 struct ModelPicker {
     filter: String,
     selected: usize,
+    /// The effort picked beside the model with ←/→, as a row of [`EFFORT_CHOICES`]: Enter
+    /// sets it with the model, Esc leaves both as they were.
+    effort: usize,
 }
 
 struct ResumePicker {

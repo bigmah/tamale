@@ -29,6 +29,10 @@ How the encryption was designed, and what it protects against, is in [`e2e.md`](
    QR code; `esc` goes back to the TUI and stays connected, and the footer's tab says **Remote
    on**, **connecting** or **off**, and how many are viewing. `/remote` or the tab shows the code again. `/remote off`, or `x` on that
    screen, disconnects, and `[hub] connect = "auto"` connects on startup.
+   In [the desktop app](web.md) and the `/web` page, the globe in a session's top bar does
+   the same for a session that's already running: a click connects it, and once it's on
+   gives its link to copy, to open, and **Turn off**; without a key it takes one pasted
+   from the site.
    `tamale web new --remote` starts a background session that's connected from the start
    (it's what [the desktop app](web.md)'s **Remote** switch runs), and a
    [worker](tools.md#workers) a connected session starts is connected too.
