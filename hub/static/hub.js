@@ -888,6 +888,47 @@ $('forget').addEventListener('click', async () => {
   refresh();
 });
 
+// ---- the landing page. Its picture of a ticket up for review takes a verdict: the buttons on
+// the phone move the ticket on, as a go or a no go does on a real board.
+const demo = $('demo');
+let demoTimer = null;
+demo.addEventListener('click', (ev) => {
+  const act = ev.target.closest('button[data-demo-do]')?.dataset.demoDo;
+  if (!act) return;
+  clearTimeout(demoTimer);
+  const step = (to) => {
+    // The button pressed goes with its step: the keyboard goes on from the next step's, unless
+    // whoever pressed it has gone elsewhere on the page meanwhile.
+    const here = document.activeElement === document.body || demo.contains(document.activeElement);
+    demo.dataset.demo = to;
+    if (here) [...demo.querySelectorAll(`.p-call[data-on~="${to}"] button`)].pop()?.focus({ preventScroll: true });
+  };
+  if (act === 'go') {
+    step('shipping');
+    demoTimer = setTimeout(() => step('done'), 2200);
+  } else {
+    step({ ask: 'ask', nogo: 'back' }[act] || 'review');
+  }
+});
+
+// Its sections ease in as they're scrolled to, in a browser that can say when that is.
+if ('IntersectionObserver' in window) {
+  const seen = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('in');
+      seen.unobserve(entry.target);
+    }
+  }, { root: $('page'), rootMargin: '0px 0px -10% 0px' });
+  $('landing').classList.add('reveals');
+  for (const part of $('landing').querySelectorAll('.reveal')) seen.observe(part);
+}
+
+// "How much to trust this hub" is folded shut: a link to it opens it.
+document.addEventListener('click', (ev) => {
+  if (ev.target.closest('a[href="#trust"]')) $('trust').open = true;
+});
+
 if (window !== window.top) {
   // A session's frame, sent here because its cookie ran out: the page around it starts it again.
   const sid = location.pathname.match(/^\/open\/([0-9a-f]{32})$/)?.[1];

@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#17181d">
-<meta property="og:title" content="tamale: get artifacts, not a wall of file edits">
-<meta property="og:description" content="An open-source coding agent that answers with designed, interactive artifacts. Runs on your Claude Code subscription; drive it from your phone.">
+<meta property="og:title" content="tamale: don't watch it work, decide what ships">
+<meta property="og:description" content="An open-source coding agent that works your tickets and comes back with a review you can judge. Runs on your Claude Code or Codex sign-in; say go from your phone.">
 <meta name="color-scheme" content="dark">
-<meta name="description" content="tamale is an open-source coding agent that answers with designed, interactive artifacts instead of a wall of file edits. Runs on your Claude Code subscription; drive it from your phone through tamale-hub, end-to-end encrypted.">
+<meta name="description" content="tamale is an open-source coding agent that works tickets on your machines, each on a branch of its own, and comes back with a review you can judge: go or no go. Answers arrive as designed artifacts. Runs on your Claude Code, Codex or Antigravity sign-in, from a terminal, a browser, the Mac app or your phone, end-to-end encrypted.">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="tamale-hub">
 <title>tamale-hub</title>
@@ -74,8 +74,10 @@
           <nav class="topnav" aria-label="Site">
             <a class="brand" href="/" data-nav><span class="mark">🫔</span><span class="name">tamale</span></a>
             <div class="topnav-links">
+              <a href="#factory">Factory</a>
               <a href="#artifacts">Artifacts</a>
-              <a href="#phone">Phone</a>
+              <a href="#machines">Machines</a>
+              <a href="#anywhere">Anywhere</a>
               <a href="#install">Install</a>
               <a href="https://github.com/bigmah/tamale" rel="noopener">GitHub</a>
               <a class="button small-cta" href="#start">Get a key</a>
@@ -84,74 +86,363 @@
 
           <!-- ---------- hero ---------- -->
           <header class="hero">
-            <div class="hero-copy">
-              <p class="eyebrow"><span class="pulse-dot"></span>Open source · Written in Rust · End-to-end encrypted</p>
-              <h1>Get <span class="grad">artifacts</span>,<br>not a wall of file edits.</h1>
-              <p class="intro"><strong>tamale</strong> is a coding agent that hands you the result as a
-                designed, interactive page (a plan, a review, a diagram, a walkthrough) instead of making you
-                babysit a stream of diffs. It runs on your <strong>Claude Code subscription</strong>, and you
-                can drive it <strong>from your phone</strong>.</p>
-              <div class="cta">
-                <a class="button big" href="#install">Install in one line</a>
-                <a class="button big secondary" href="#start">Get a free key</a>
-              </div>
-              <div class="hero-install secret"><pre id="install-cmd">curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install.sh | sh</pre><button type="button" class="copy" data-copy="install-cmd">Copy</button></div>
+            <a class="eyebrow" href="#factory"><b>New</b>Dev queues: line up an afternoon of tickets<span aria-hidden="true">→</span></a>
+            <h1>Don't watch it work.<br><span class="grad">Decide what ships.</span></h1>
+            <p class="intro"><strong>tamale</strong> is an open-source coding agent for people with more work
+              than attention. Hand it tickets. It does each one on a branch of its own, checks it against
+              your criteria, and comes back with a review you can judge. You say <strong>go</strong>, from
+              your desk or your phone.</p>
+            <div class="cta">
+              <a class="button big" href="#install">Install in one line</a>
+              <a class="button big secondary" href="#start">Get a free key</a>
             </div>
+            <div class="hero-install secret"><pre id="install-cmd">curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install.sh | sh</pre><button type="button" class="copy" data-copy="install-cmd">Copy</button></div>
 
-            <!-- A phone with a session open on it, drawn in CSS. -->
-            <div class="hero-art" aria-hidden="true">
-              <div class="term">
-                <div class="term-bar"><i></i><i></i><i></i><span>~/dev/shop</span></div>
-                <div class="term-body">
-                  <p><span class="p">$</span> tamale</p>
-                  <p class="dim">🫔 via Claude Code · Max</p>
-                  <p><span class="p">›</span> /remote</p>
-                  <p class="ok">✓ live on tamale-hub.com</p>
-                  <p><span class="p">›</span> scan the code on your phone<span class="caret"></span></p>
+            <!-- A factory's board with a ticket up for review, and the phone that has its verdict.
+                 The buttons on the phone work: hub.js moves the ticket on. -->
+            <div class="demo" id="demo" data-demo="review">
+              <div class="demo-glow" aria-hidden="true"></div>
+
+              <div class="m-win" aria-hidden="true">
+                <div class="m-chrome"><i></i><i></i><i></i><span>🫔 tamale factory</span><em>Claude Opus 5.5</em></div>
+                <div class="b-head">
+                  <span class="b-name">Board</span>
+                  <span class="b-chip mono">macbook.local</span>
+                  <span class="b-chip need" data-on="review ask"><i></i><b>1</b> to review</span>
+                  <span class="b-chip works"><i></i><b data-on="review ask">1</b><b data-on="shipping done back">2</b> in the works</span>
+                  <span class="b-add">+ Ticket</span>
                 </div>
-              </div>
 
-              <div class="phone">
-                <div class="phone-notch"></div>
-                <div class="phone-screen">
-                  <div class="ph-bar"><span class="dot busy"></span>checkout perf</div>
-                  <div class="ph-msg me">why is checkout slow on mobile?</div>
-                  <div class="ph-steps">▸ 14 steps · read 9 files, ran 2 commands</div>
-                  <div class="ph-msg">Three culprits, ranked by impact. Full breakdown below.</div>
-                  <div class="artifact">
-                    <div class="artifact-bar"><span class="spark">✦</span>Checkout latency<span class="artifact-act">Revise</span></div>
-                    <div class="artifact-body">
-                      <div class="chart">
-                        <div class="bar-row"><span>Cart API</span><b class="w90"></b><em>1.8s</em></div>
-                        <div class="bar-row"><span>Images</span><b class="w55 alt"></b><em>1.1s</em></div>
-                        <div class="bar-row"><span>Fonts</span><b class="w25 alt2"></b><em>0.5s</em></div>
-                      </div>
-                      <div class="pills"><span>N+1 query</span><span>no lazy-load</span><span>+2</span></div>
+                <div class="b-cols">
+                  <div class="b-col">
+                    <p class="b-col-h">Backlog <span>2</span></p>
+                    <div class="tk">
+                      <p class="tk-top"><span class="tk-id">T-5</span><span class="tk-chip">S</span><span class="tk-chip">web</span></p>
+                      <p class="tk-title">Export invoices as CSV</p>
+                      <p class="tk-foot"><span class="tk-when">3h ago</span><span class="tk-btn">Pick up ›</span></p>
+                    </div>
+                    <div class="tk">
+                      <p class="tk-top"><span class="tk-id">T-4</span><span class="tk-chip">M</span><span class="tk-chip">api</span></p>
+                      <p class="tk-title">Paginate the audit log</p>
+                      <p class="tk-foot"><span class="tk-when">3h ago</span><span class="tk-btn">Pick up ›</span></p>
                     </div>
                   </div>
-                  <div class="approve">
-                    <p>Run <code>cargo test -p cart</code>?</p>
-                    <div><span class="yes">Yes</span><span>Always</span><span>No</span></div>
+
+                  <div class="b-col">
+                    <p class="b-col-h">In progress <span data-on="review ask done">2</span><span data-on="shipping back">3</span></p>
+                    <div class="tk st-shipping" data-on="shipping">
+                      <p class="tk-top"><span class="tk-id">T-1</span><span class="tk-chip">M</span><span class="tk-chip">api</span><span class="tk-state">shipping</span></p>
+                      <p class="tk-title">Rate limits on search</p>
+                      <p class="tk-step"><i class="m-spin"></i>Merging into main</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span></p>
+                    </div>
+                    <div class="tk st-working" data-on="back">
+                      <p class="tk-top"><span class="tk-id">T-1</span><span class="tk-chip">api</span><span class="tk-state">working · round 2</span></p>
+                      <p class="tk-title">Rate limits on search</p>
+                      <p class="tk-step"><i class="m-spin"></i>Fresh worker, same branch</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span></p>
+                    </div>
+                    <div class="tk st-working">
+                      <p class="tk-top"><span class="tk-id">T-2</span><span class="tk-chip">L</span><span class="tk-chip">web</span><span class="tk-state">working</span></p>
+                      <p class="tk-title">Dashboard dark mode</p>
+                      <p class="tk-step"><i class="m-spin"></i>Worker on tamale/dark-mode</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>web</span><span class="tk-btn">Take back</span></p>
+                    </div>
+                    <div class="tk" data-on="review ask shipping back">
+                      <p class="tk-top"><span class="tk-id">T-3</span><span class="tk-chip">S</span><span class="tk-chip">api</span><span class="tk-queued">Queued · next</span></p>
+                      <p class="tk-title">Fix the flaky login test</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span></p>
+                    </div>
+                    <div class="tk st-working" data-on="done">
+                      <p class="tk-top"><span class="tk-id">T-3</span><span class="tk-chip">S</span><span class="tk-chip">api</span><span class="tk-state">working</span></p>
+                      <p class="tk-title">Fix the flaky login test</p>
+                      <p class="tk-step"><i class="m-spin"></i>Worker on tamale/flaky-login</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span><span class="tk-btn">Take back</span></p>
+                    </div>
+                  </div>
+
+                  <div class="b-col review">
+                    <p class="b-col-h">Review <span data-on="review ask">1</span><span data-on="shipping done back">0</span></p>
+                    <div class="tk st-review" data-on="review ask">
+                      <p class="tk-top"><span class="tk-id">T-1</span><span class="tk-chip">M</span><span class="tk-chip">api</span><span class="tk-state">your verdict</span></p>
+                      <p class="tk-title">Rate limits on search</p>
+                      <p class="tk-note">Rate limits on search, with tests</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span><span class="tk-btn solid">Review ›</span></p>
+                    </div>
+                    <p class="b-none" data-on="shipping done back">Nothing waits for you.</p>
+                  </div>
+
+                  <div class="b-col">
+                    <p class="b-col-h">Done <span data-on="review ask shipping back">1</span><span data-on="done">2</span></p>
+                    <div class="tk st-done landed" data-on="done">
+                      <p class="tk-top"><span class="tk-id">T-1</span><span class="tk-chip">M</span><span class="tk-chip">api</span></p>
+                      <p class="tk-title">Rate limits on search</p>
+                      <p class="tk-note">Merged into main and pushed (9f3c2e1).</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span><span class="tk-when">just now</span></p>
+                    </div>
+                    <div class="tk st-done">
+                      <p class="tk-top"><span class="tk-id">T-6</span><span class="tk-chip">S</span><span class="tk-chip">api</span></p>
+                      <p class="tk-title">Drop the legacy /v1 routes</p>
+                      <p class="tk-note">Merged into main and pushed (a1b2c3d).</p>
+                      <p class="tk-foot"><span class="tk-dev"><i></i>api</span><span class="tk-when">23h ago</span></p>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="b-devs">
+                  <p class="b-col-h">Devs <span>2</span>
+                    <span class="b-chip need" data-on="review ask"><i></i><b>1</b> needs you</span>
+                    <span class="b-chip works"><i></i><b data-on="review ask">1</b><b data-on="shipping done back">2</b> working</span>
+                  </p>
+                  <div class="dv-row">
+                    <div class="dv api">
+                      <p class="dv-top"><i></i><b>api</b>
+                        <span class="dv-state need" data-on="review ask">needs you</span>
+                        <span class="dv-state ship" data-on="shipping">shipping</span>
+                        <span class="dv-state work" data-on="done back">working</span>
+                        <span class="dv-place">~/dev/api</span></p>
+                      <p class="dv-on st-review" data-on="review ask"><span class="tk-id">T-1</span><em>your verdict</em><b>Rate limits on search</b></p>
+                      <p class="dv-on st-shipping" data-on="shipping"><span class="tk-id">T-1</span><em>shipping</em><b>Rate limits on search</b></p>
+                      <p class="dv-on st-working" data-on="back"><span class="tk-id">T-1</span><em>working</em><b>Rate limits on search</b></p>
+                      <p class="dv-on st-working" data-on="done"><span class="tk-id">T-3</span><em>working</em><b>Fix the flaky login test</b></p>
+                      <p class="dv-next">Up next</p>
+                      <p class="dq-row" data-on="review ask shipping back"><b class="dq-n">1</b><span class="tk-id">T-3</span>Fix the flaky login test</p>
+                      <p class="dq-row"><b class="dq-n"><span data-on="review ask shipping back">2</span><span data-on="done">1</span></b><span class="tk-id">T-9</span>Add a health check endpoint</p>
+                    </div>
+                    <div class="dv web">
+                      <p class="dv-top"><i></i><b>web</b><span class="dv-state work">working</span><span class="dv-place">~/dev/web</span></p>
+                      <p class="dv-on st-working"><span class="tk-id">T-2</span><em>working</em><b>Dashboard dark mode</b></p>
+                      <p class="dv-next">Up next</p>
+                      <p class="dq-row"><b class="dq-n">1</b><span class="tk-id">T-10</span>Tidy the README badges</p>
+                    </div>
                   </div>
                 </div>
               </div>
+
+              <div class="m-phone">
+                <div class="m-notch" aria-hidden="true"></div>
+                <div class="m-screen">
+                  <p class="p-bar" aria-hidden="true"><span class="p-chev">‹</span><b>api</b><span class="tk-id">T-1</span>
+                    <span class="p-pill need" data-on="review ask">your verdict</span>
+                    <span class="p-pill ship" data-on="shipping">shipping</span>
+                    <span class="p-pill done" data-on="done">done</span>
+                    <span class="p-pill work" data-on="back">working</span></p>
+                  <div class="p-body">
+                    <p class="p-kick">Up for review <code>tamale/rate-limits</code></p>
+                    <p class="p-lead"><b>Search is rate limited per client, with tests.</b> Requests past 10 a
+                      second get a <code>429</code> with a <code>Retry-After</code>.</p>
+                    <p class="p-sub">Against the acceptance criteria</p>
+                    <ul class="p-crit">
+                      <li><b>429 past 10 requests a second</b><span>tests/limit.rs: burst</span></li>
+                      <li><b>Retry-After says how long</b><span>tests/limit.rs: refill</span></li>
+                      <li><b>Clients don't share a bucket</b><span>tests/limit.rs: two_clients</span></li>
+                    </ul>
+                    <p class="p-ship"><b>A go will</b> merge into <code>main</code> and push.</p>
+                  </div>
+
+                  <div class="p-call" data-on="review">
+                    <span class="p-yours">Your call.</span>
+                    <button type="button" class="p-nogo" data-demo-do="ask">No go…</button>
+                    <button type="button" class="p-go" data-demo-do="go">Go</button>
+                  </div>
+                  <div class="p-call ask" data-on="ask">
+                    <p class="p-fb">Count per API key, not per IP.<span class="caret"></span></p>
+                    <button type="button" class="p-plain" data-demo-do="reset">Cancel</button>
+                    <button type="button" class="p-nogo solid" data-demo-do="nogo">Send no go</button>
+                  </div>
+                  <div class="p-call said" data-on="shipping">
+                    <p><i class="m-spin"></i>Merging <code>tamale/rate-limits</code> into <code>main</code>…</p>
+                  </div>
+                  <div class="p-call said ok" data-on="done">
+                    <p><b>Shipped.</b> T-1 is done, and api took T-3 from its queue.</p>
+                    <button type="button" class="p-plain" data-demo-do="reset">Again</button>
+                  </div>
+                  <div class="p-call said" data-on="back">
+                    <p><b>Sent back.</b> A fresh worker is on it, building on the first one's branch.</p>
+                    <button type="button" class="p-plain" data-demo-do="reset">Again</button>
+                  </div>
+                </div>
+              </div>
+              <p class="demo-hint" data-on="review" aria-hidden="true">This one works. Say go.</p>
             </div>
           </header>
 
-          <!-- ---------- logos-ish strip ---------- -->
-          <ul class="strip">
-            <li>Claude Code subscription</li>
-            <li>Codex sign-in</li>
+          <!-- ---------- what it runs on ---------- -->
+          <ul class="strip" aria-label="Where inference comes from">
+            <li class="strip-label">Runs on</li>
+            <li>Claude Code</li>
+            <li>Codex</li>
+            <li>Antigravity</li>
             <li>Anthropic API</li>
-            <li>DeepSeek · Kimi · Gemini · OpenRouter</li>
+            <li>DeepSeek</li>
+            <li>Kimi</li>
+            <li>Gemini</li>
+            <li>OpenRouter</li>
           </ul>
 
-          <!-- ---------- artifacts vs edits ---------- -->
+          <!-- ---------- why ---------- -->
+          <section class="block why reveal" id="why">
+            <p class="kicker">Why tamale</p>
+            <p class="manifesto">Agents can work for an hour on their own now. <span>The tools around them
+              still expect you to sit and watch.</span> tamale is built for the part that's still yours:
+              <em>deciding.</em></p>
+            <div class="shifts">
+              <article class="shift">
+                <p class="shift-from">A wall of tool calls</p>
+                <h3>A page you can read</h3>
+                <p>Long answers arrive as a designed artifact: diagrams, diffs, tables, steps. You read the
+                  answer, not the transcript.</p>
+              </article>
+              <article class="shift">
+                <p class="shift-from">Steering every step</p>
+                <h3>One verdict per ticket</h3>
+                <p>Work arrives as a review: each acceptance criterion, how it was checked, screenshots, the
+                  diff. Your part is go or no go.</p>
+              </article>
+              <article class="shift">
+                <p class="shift-from">One terminal, one desk</p>
+                <h3>Every machine, from anywhere</h3>
+                <p>All your sessions on all your machines, in a terminal, a browser, the Mac app or your
+                  phone. End-to-end encrypted.</p>
+              </article>
+            </div>
+          </section>
+
+          <!-- ---------- the factory ---------- -->
+          <section class="block reveal" id="factory">
+            <p class="kicker">The factory</p>
+            <h2 class="big-title wide"><span class="nb">Write the ticket.</span> <span class="nb">Read the review.</span> <span class="nb grad">Say go.</span></h2>
+            <p class="lede"><code>tamale factory</code> runs a board of tickets and the devs that work them.
+              A dev turns a ticket into a spec, has a worker make the change on a branch of its own, reads
+              the result, and puts it up for your verdict. Nothing ships until you say so.</p>
+
+            <ol class="life" aria-label="A ticket's life">
+              <li class="past"><b>Backlog</b><span>You write it</span></li>
+              <li class="past"><b>Ready</b><span>Start it, or queue it</span></li>
+              <li class="past"><b>Working</b><span>A worker, in its own worktree</span></li>
+              <li class="now"><b>Review</b><span>Your verdict</span></li>
+              <li><b>Shipping</b><span>The ship plan, as written</span></li>
+              <li><b>Done</b><span>Branches cleaned up</span></li>
+            </ol>
+            <p class="life-note"><b>No go</b> sends it round again with your feedback, to a fresh worker that
+              builds on the last one's branch.</p>
+
+            <div class="bento">
+              <article class="cell c7">
+                <div class="cell-art" aria-hidden="true">
+                  <div class="rv">
+                    <p class="rv-head"><span class="tk-id">T-1</span><b>Rate limits on search</b><span class="p-pill need">your verdict</span>
+                      <span class="rv-sw"><i>Review</i><i class="on">Both</i><i>Change</i></span></p>
+                    <div class="rv-body">
+                      <div class="rv-review">
+                        <p class="rv-h">Against the acceptance criteria</p>
+                        <div class="rv-table">
+                          <p class="rv-th"><span>Criterion</span><span>Status</span><span>Test</span></p>
+                          <p><span>429 past 10 a second</span><span class="met">Met</span><span>burst</span></p>
+                          <p><span>Retry-After says how long</span><span class="met">Met</span><span>refill</span></p>
+                          <p><span>One bucket per client</span><span class="met">Met</span><span>two_clients</span></p>
+                        </div>
+                        <p class="rv-h">Risks</p>
+                        <p class="rv-p">Buckets live in memory: a restart forgets them.</p>
+                        <p class="rv-h">A go will</p>
+                        <p class="rv-p">Merge into <code>main</code> and push.</p>
+                      </div>
+                      <div class="rv-code">
+                        <p class="rv-file">src/limit.rs <i class="a">+38</i> <i class="d">−0</i></p>
+                        <pre><span class="ln">12</span><span class="add">+ pub fn check(client: &amp;str) -&gt; Result&lt;(), Retry&gt; {</span>
+<span class="ln">13</span><span class="add">+     let b = buckets().entry(client).or_default();</span>
+<span class="ln">14</span><span class="add">+     b.refill(Instant::now());</span>
+<span class="ln">15</span><span class="add">+     b.take().ok_or(Retry::after(b.wait()))</span>
+<span class="ln">16</span><span class="add">+ }</span></pre>
+                        <p class="rv-file">src/search.rs <i class="a">+6</i> <i class="d">−1</i></p>
+                        <pre><span class="ln">41</span><span class="del">-     let hits = index.query(&amp;q)?;</span>
+<span class="ln">41</span><span class="add">+     limit::check(&amp;client)?;</span>
+<span class="ln">42</span><span class="add">+     let hits = index.query(&amp;q)?;</span></pre>
+                      </div>
+                    </div>
+                    <p class="rv-call"><b>Your call.</b><span class="p-nogo">No go…</span><span class="p-go">Go</span></p>
+                  </div>
+                </div>
+                <h3>A review, not a diff dump</h3>
+                <p>What changed, how it was verified, where it stands against each acceptance criterion, the
+                  risks, and exactly what a go will do. The change itself is beside it in an IDE-style code
+                  view. Say something to the dev right there, and it acts on it.</p>
+              </article>
+
+              <article class="cell c5">
+                <div class="cell-art" aria-hidden="true">
+                  <div class="qd">
+                    <p class="dv-top"><i></i><b>api</b><span class="dv-state work">working</span><span class="dv-place">~/dev/api</span></p>
+                    <p class="dv-on st-working"><span class="tk-id">T-1</span><em>working</em><b>Rate limits on search</b><span class="tk-step"><i class="m-spin"></i>Worker 4820 is working on tamale/rate-limits</span></p>
+                    <p class="dv-next">Up next <span>3</span><i>Pause</i></p>
+                    <p class="dq-row"><u></u><b class="dq-n">1</b><span class="tk-id">T-3</span>Fix the flaky login test</p>
+                    <p class="dq-row"><u></u><b class="dq-n">2</b><span class="tk-id">T-9</span>Add a health check endpoint</p>
+                    <p class="dq-row"><u></u><b class="dq-n">3</b><span class="tk-id">T-4</span>Paginate the audit log</p>
+                    <p class="dq-row drag"><u></u><span class="tk-id">T-5</span>Export invoices as CSV</p>
+                  </div>
+                </div>
+                <h3>Line up an afternoon</h3>
+                <p>Every dev has a queue. Drag tickets onto it, and the next one starts by itself when the
+                  last one ships. A ticket that fails puts the queue on hold, so nothing builds on a broken
+                  base.</p>
+              </article>
+
+              <article class="cell c5">
+                <div class="cell-art" aria-hidden="true">
+                  <div class="proof">
+                    <div class="shot before"><p>Before</p><div><i></i><i></i><i></i><i></i></div></div>
+                    <div class="shot after"><p>After</p><div><i></i><i></i><i></i><i></i></div></div>
+                    <p class="rec"><i></i>Recording · switching the theme · 0:12</p>
+                  </div>
+                </div>
+                <h3>Shown working, not said to work</h3>
+                <p>Where a change is something you can see, the worker takes screenshots or a recording of it
+                  working, and the review leads with them.</p>
+              </article>
+
+              <article class="cell c7">
+                <div class="cell-art" aria-hidden="true">
+                  <div class="pr">
+                    <p class="pr-flag"><i>!</i><span>GitHub will notify <b>@dana-ops</b>, who is mentioned in the description.</span></p>
+                    <p class="pr-title">Rate limit <code>/api/search</code> per client</p>
+                    <p class="pr-meta"><span class="pr-open">Open</span><span><b>you</b> wants to merge 3 commits into <code>main</code> from <code>tamale/rate-limits</code></span></p>
+                    <div class="pr-body">
+                      <p class="pr-h">What</p>
+                      <p>A token bucket per client key guards search. The 11th request in a second gets a
+                        <code>429</code> with a <code>Retry-After</code>.</p>
+                      <p class="pr-task"><i></i>Burst, refill and two-client tests</p>
+                      <p class="pr-task"><i></i>Limits documented in <code>docs/api.md</code></p>
+                      <p class="pr-note"><b>Note</b>cc <span>@dana-ops</span> for the dashboard alert.</p>
+                    </div>
+                    <p class="pr-acts"><span>Copy title</span><span>Copy description</span><span>Open GitHub's form</span></p>
+                  </div>
+                </div>
+                <h3>The pull request, before it exists</h3>
+                <p>A ticket that ships as a pull request shows it in the review, drawn as GitHub will draw
+                  it. tamale points out who it would notify and any line that credits a tool. A go opens
+                  exactly what you read, in your name.</p>
+              </article>
+            </div>
+
+            <ul class="mini-points">
+              <li><b>A branch of its own.</b> Each change is made in a git worktree apart from your checkout,
+                which isn't touched until a go.</li>
+              <li><b>Tickets from a sentence.</b> Type a note and Draft writes the description, acceptance
+                criteria and ship plan, reading the repo to name real files.</li>
+              <li><b>The ship plan is the contract.</b> “Merge and push”, “run <code>./deploy.sh</code>”,
+                “open a pull request”: a go does that and nothing else.</li>
+              <li><b>Ship when done.</b> Mark a ticket as not needing your review and a queue of them runs
+                unattended. The review is kept to read afterwards.</li>
+            </ul>
+          </section>
+
+          <!-- ---------- artifacts ---------- -->
           <section class="block reveal" id="artifacts">
-            <p class="kicker">Artifact-first</p>
-            <h2 class="big-title">Read the answer. Don't reverse-engineer it from diffs.</h2>
-            <p class="lede">Most agents show you their work as a firehose of tool calls. tamale folds that
-              into compact steps and gives you what you actually asked for.</p>
+            <p class="kicker">Artifacts</p>
+            <h2 class="big-title">Read the answer, not the transcript.</h2>
+            <p class="lede">Ask a question and a long answer comes back as a page: laid out for that
+              question, interactive where it helps. The tool calls fold into steps you can open if you
+              care.</p>
 
             <div class="versus">
               <figure class="vs-card vs-old">
@@ -170,6 +461,14 @@
                     <p><b>Bash</b> cargo test</p>
                     <p><b>Edit</b> src/cart/service.rs <i class="a">+3</i> <i class="d">−9</i></p>
                     <p><b>Read</b> Cargo.toml</p>
+                    <p><b>Edit</b> src/cart/query.rs <i class="a">+7</i> <i class="d">−7</i></p>
+                    <p><b>Bash</b> cargo check</p>
+                    <p><b>Read</b> web/cart.tsx</p>
+                    <p><b>Edit</b> web/cart.tsx <i class="a">+14</i> <i class="d">−2</i></p>
+                    <p><b>Grep</b> "lazy"</p>
+                    <p><b>Edit</b> web/img.tsx <i class="a">+1</i> <i class="d">−1</i></p>
+                    <p><b>Bash</b> cargo test</p>
+                    <p><b>Edit</b> src/cart/query.rs <i class="a">+3</i> <i class="d">−1</i></p>
                     <p><b>Edit</b> src/cart/service.rs <i class="a">+12</i> <i class="d">−3</i></p>
                     <p><b>Read</b> src/api/pay.rs</p>
                     <p><b>Edit</b> src/cart/service.rs <i class="a">+1</i> <i class="d">−1</i></p>
@@ -182,93 +481,235 @@
                     <p><b>Bash</b> cargo test</p>
                     <p><b>Edit</b> src/cart/service.rs <i class="a">+3</i> <i class="d">−9</i></p>
                     <p><b>Read</b> Cargo.toml</p>
+                    <p><b>Edit</b> src/cart/query.rs <i class="a">+7</i> <i class="d">−7</i></p>
+                    <p><b>Bash</b> cargo check</p>
+                    <p><b>Read</b> web/cart.tsx</p>
+                    <p><b>Edit</b> web/cart.tsx <i class="a">+14</i> <i class="d">−2</i></p>
+                    <p><b>Grep</b> "lazy"</p>
+                    <p><b>Edit</b> web/img.tsx <i class="a">+1</i> <i class="d">−1</i></p>
+                    <p><b>Bash</b> cargo test</p>
+                    <p><b>Edit</b> src/cart/query.rs <i class="a">+3</i> <i class="d">−1</i></p>
                   </div>
                 </div>
                 <p class="vs-note">…so what changed, and why?</p>
               </figure>
 
               <figure class="vs-card vs-new">
-                <figcaption><span class="tag-new">✦ tamale</span></figcaption>
-                <div class="doc" aria-hidden="true">
-                  <p class="doc-title">Cart query refactor</p>
-                  <p class="doc-sub">What changed, why, and what to check</p>
-                  <div class="flow">
-                    <span>Cart API</span><i></i><span class="hl">1 batched query</span><i></i><span>Postgres</span>
+                <figcaption><span class="tag-new">✦ tamale</span><span class="vs-steps">▸ 14 steps · read 9 files, ran 2 commands</span></figcaption>
+                <div class="art" aria-hidden="true">
+                  <p class="art-bar"><span class="spark">✦</span>Why checkout is slow on mobile<span class="art-act">Revise</span></p>
+                  <div class="art-body">
+                    <div class="art-tiles">
+                      <div><b>3.4s</b><span>p95 on mobile</span></div>
+                      <div><b>23</b><span>queries per cart</span></div>
+                      <div><b>1.8s</b><span>spent in the cart API</span></div>
+                    </div>
+                    <div class="chart">
+                      <div class="bar-row"><span>Cart API</span><b class="w90"></b><em>1.8s</em></div>
+                      <div class="bar-row"><span>Images</span><b class="w55 alt"></b><em>1.1s</em></div>
+                      <div class="bar-row"><span>Fonts</span><b class="w25 alt2"></b><em>0.5s</em></div>
+                    </div>
+                    <div class="flow">
+                      <span>Cart page</span><i></i><span class="hl">one query per item</span><i></i><span>Postgres</span>
+                    </div>
+                    <ol class="art-list">
+                      <li>Load the items in one <code>JOIN</code> in <code>src/cart/query.rs:88</code></li>
+                      <li>Lazy-load product images below the fold</li>
+                      <li>Preload the one font the page paints with</li>
+                    </ol>
+                    <div class="rv-code art-diff">
+                      <p class="rv-file">src/cart/query.rs <i class="a">+1</i> <i class="d">−3</i></p>
+                      <pre><span class="ln">88</span><span class="del">- for item in &amp;cart.items {</span>
+<span class="ln">89</span><span class="del">-     rows.push(fetch_item(item.id)?);</span>
+<span class="ln">90</span><span class="del">- }</span>
+<span class="ln">88</span><span class="add">+ let rows = fetch_items(&amp;cart.item_ids())?;</span></pre>
+                    </div>
                   </div>
-                  <div class="doc-grid">
-                    <div><b>−1.4s</b><span>p95 on mobile</span></div>
-                    <div><b>23 → 1</b><span>queries per cart</span></div>
-                    <div><b>4 files</b><span>tests pass</span></div>
-                  </div>
-                  <ol class="doc-list">
-                    <li>Items now load in one <code>JOIN</code>, not one query each</li>
-                    <li>Product images lazy-load below the fold</li>
-                    <li>Review: the new index in <code>0042_cart.sql</code></li>
-                  </ol>
                 </div>
-                <p class="vs-note good">Designed pages: diagrams, tables, tabs, step-throughs, charts.</p>
+                <p class="vs-note good">The answer first, then the evidence, then what to do about it.</p>
               </figure>
             </div>
 
+            <ul class="chips" aria-label="What an artifact can hold">
+              <li>Diagram</li><li>Sequence</li><li>Flow</li><li>Diff</li><li>Code</li><li>Chart</li>
+              <li>Table</li><li>Tabs</li><li>Steps</li><li>Screenshot</li><li>Recording</li><li>Pull request</li>
+            </ul>
+
             <ul class="mini-points">
-              <li><b>Revise in a sentence.</b> “Make the diagram vertical” rewrites the artifact in place.</li>
-              <li><b>Kept forever.</b> Every artifact is saved with the session, browsable in <code>/artifacts</code>.</li>
-              <li><b>One tap.</b> The ✦ button asks for an artifact for whatever you're looking at.</li>
-              <li><b>Still a real diff viewer.</b> When you do want the code, it's one click away, with go-to-definition.</li>
+              <li><b>Data, never script.</b> An artifact is a document the page draws with its own
+                components. Nothing a model writes runs in your browser.</li>
+              <li><b>Revise in a sentence.</b> “Make the diagram vertical” rewrites it in place.</li>
+              <li><b>Files are links.</b> A path in an artifact opens that file in the code view, at its
+                line.</li>
+              <li><b>Kept.</b> Every artifact is saved with its session and browsable in
+                <code>/artifacts</code>.</li>
+            </ul>
+
+            <div class="duo">
+              <article class="duo-card">
+                <p class="duo-cmd">/learn how this branch changes retries</p>
+                <div>
+                  <h3>A lesson, not an explanation</h3>
+                  <p>It starts from the simplest case and adds one piece at a time until the last part is
+                    the thing you asked about, with questions along the way that it checks.</p>
+                </div>
+                <ol class="lesson" aria-hidden="true">
+                  <li class="ok">One request, no retries</li>
+                  <li class="ok">Try again on a timeout</li>
+                  <li class="on">Wait longer each time</li>
+                  <li>What this branch changes</li>
+                </ol>
+              </article>
+              <article class="duo-card">
+                <p class="duo-cmd">/video how a hash map handles collisions</p>
+                <div>
+                  <h3>Or an animation</h3>
+                  <p>tamale writes a Manim scene, renders it, fixes it if rendering fails, and plays the
+                    video in the chat. Narrated, with a Gemini key.</p>
+                </div>
+                <div class="player" aria-hidden="true">
+                  <div class="buckets"><i></i><i class="hit"></i><i></i><i></i><i></i></div>
+                  <p><b></b><span></span><em>0:42</em></p>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- ---------- machines ---------- -->
+          <section class="block reveal split" id="machines">
+            <div>
+              <p class="kicker">Every machine</p>
+              <h2 class="big-title">One list for every machine you own.</h2>
+              <p class="lede">Put the same key on your laptop, the Mac mini in the closet and the build box.
+                Each is a card with everything that runs there, and work can be started on any of them from
+                any other.</p>
+              <ul class="checks">
+                <li><b>Start it there.</b> <code>+</code> on a machine's card starts a session in a folder on
+                  that machine. The board beside it starts its factory.</li>
+                <li><b>Ask the chef.</b> One agent that reads every session and every factory's board.
+                  “Which ones need me?” “Do the tests pass everywhere?”</li>
+                <li><b>See its screen.</b> In the Mac app, your other Macs are live on their cards. Click one
+                  and its keyboard and pointer are yours, straight over your network.</li>
+                <li><b>Wall one off.</b> Isolate a machine so it sees only its own sessions, or give it a
+                  key of its own.</li>
+              </ul>
+            </div>
+            <div class="rail-art" aria-hidden="true">
+              <div class="ra-row chef"><span class="ra-mark">🫔</span><span class="ra-t">Chef</span><span class="switch on">On</span><span class="ra-m">2 sessions need you</span></div>
+
+              <div class="ra-card">
+                <p class="ra-head"><i class="machine-dot"></i><b>MacBook</b><span class="ra-here">this machine</span><span class="machine-waiting">1</span><span class="ra-tools"><u>+</u><u class="fac"><svg viewBox="0 0 12 12"><rect x="1" y="1.5" width="2.6" height="9" rx=".7"/><rect x="4.7" y="1.5" width="2.6" height="5.5" rx=".7"/><rect x="8.4" y="1.5" width="2.6" height="7.5" rx=".7"/></svg></u></span></p>
+                <p class="ra-what">factory · 2 devs · 1 session</p>
+                <div class="ra-row fac"><span class="ra-mark"><svg viewBox="0 0 12 12"><rect x="1" y="1.5" width="2.6" height="9" rx=".7"/><rect x="4.7" y="1.5" width="2.6" height="5.5" rx=".7"/><rect x="8.4" y="1.5" width="2.6" height="7.5" rx=".7"/></svg></span><span class="ra-t">tamale factory</span><span class="ra-m">1 for your verdict · 1 working</span></div>
+                <div class="ra-row sel"><span class="dot approval"></span><span class="ra-t">Rate limits on search</span><span class="kind">dev</span><span class="ra-m approval">Your verdict · T-1</span></div>
+                <div class="ra-row"><span class="dot busy"></span><span class="ra-t">Dashboard dark mode</span><span class="kind">dev</span><span class="ra-m busy">T-2 · working</span></div>
+                <div class="ra-row nested"><span class="dot busy"></span><span class="ra-t">tamale/dark-mode</span><span class="kind">worker</span><span class="ra-m busy">Working · dev/web</span></div>
+              </div>
+
+              <div class="ra-card">
+                <p class="ra-head"><i class="machine-dot"></i><b>Mac mini</b><span class="machine-waiting">1</span><span class="ra-tools"><u class="on"><svg viewBox="0 0 12 12" class="line"><rect x="1" y="2" width="10" height="6.5" rx="1.2"/><path d="M4.2 10.5h3.6"/></svg></u><u>+</u><u><svg viewBox="0 0 12 12"><rect x="1" y="1.5" width="2.6" height="9" rx=".7"/><rect x="4.7" y="1.5" width="2.6" height="5.5" rx=".7"/><rect x="8.4" y="1.5" width="2.6" height="7.5" rx=".7"/></svg></u></span></p>
+                <p class="ra-what">1 dev · 1 session</p>
+                <div class="ra-screen"><i></i><i></i><i></i><span>live</span></div>
+                <div class="ra-row"><span class="dot approval"></span><span class="ra-t">nightly e2e triage</span><span class="ra-w">now</span><span class="ra-m approval">Needs approval</span></div>
+                <div class="ra-row"><span class="dot idle"></span><span class="ra-t">ios</span><span class="kind">dev</span><span class="ra-m">Free · shipped T-6</span></div>
+              </div>
+
+              <div class="ra-card quiet">
+                <p class="ra-head"><i class="machine-dot"></i><b>build-box</b><span class="ra-tools"><u>+</u><u><svg viewBox="0 0 12 12"><rect x="1" y="1.5" width="2.6" height="9" rx=".7"/><rect x="4.7" y="1.5" width="2.6" height="5.5" rx=".7"/><rect x="8.4" y="1.5" width="2.6" height="7.5" rx=".7"/></svg></u></span></p>
+                <p class="ra-what">Nothing runs here. Standing by.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- ---------- anywhere ---------- -->
+          <section class="block reveal" id="anywhere">
+            <p class="kicker">Anywhere</p>
+            <h2 class="big-title">Start it at your desk.<br>Give the go from the couch.</h2>
+            <p class="lede">Every tamale connects out to a small relay, so there's no port forwarding, VPN or
+              tunnel to keep alive. The same session, four ways in.</p>
+
+            <div class="surfaces">
+              <article class="surface">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M6.5 9.5 10 12l-3.5 2.5M12.5 15h5"/></svg>
+                <h3>Terminal</h3>
+                <p>A fast TUI, where any session can start. Close the terminal and the session keeps
+                  working.</p>
+              </article>
+              <article class="surface">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M2.5 8.5h19M12 8.5V20"/></svg>
+                <h3>Browser</h3>
+                <p><code>/web</code> moves the session to a page: the chat, its artifacts and the code side by
+                  side.</p>
+              </article>
+              <article class="surface">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M8.5 4v16M5 8h1M5 11h1"/></svg>
+                <h3>Mac app</h3>
+                <p>Tamale.app has every machine's sessions in one window, and tells you when one needs
+                  you.</p>
+              </article>
+              <article class="surface">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>
+                <h3>iPhone</h3>
+                <p>Approvals, prompts, artifacts and the factory's board. Built from source for now.</p>
+              </article>
+            </div>
+
+            <div class="wire">
+              <div class="wire-node">
+                <p class="wire-k">Your machine</p>
+                <p class="wire-t">tamale</p>
+                <p class="wire-d">Seals every message with the key</p>
+              </div>
+              <div class="wire-link" aria-hidden="true"><span>sealed</span></div>
+              <div class="wire-node hub">
+                <p class="wire-k">The relay</p>
+                <p class="wire-t">tamale-hub</p>
+                <p class="wire-d">Moves bytes it can't read</p>
+              </div>
+              <div class="wire-link" aria-hidden="true"><span>sealed</span></div>
+              <div class="wire-node">
+                <p class="wire-k">Your phone or browser</p>
+                <p class="wire-t">The key</p>
+                <p class="wire-d">Made here, and never sent to the hub</p>
+              </div>
+            </div>
+            <ul class="mini-points three">
+              <li><b>End-to-end encrypted.</b> The hub can't read your prompts, code, tool output or
+                artifacts, and can't send a command to your machines.</li>
+              <li><b>Honest about the rest.</b> It still serves this page and sees metadata.
+                <a href="#trust">How much to trust this hub</a> spells out the limits.</li>
+              <li><b>Or run your own.</b> The hub is one small binary behind Caddy, and the
+                <a href="https://github.com/bigmah/tamale/blob/main/docs/self-hosting.md" rel="noopener">guide</a>
+                is short.</li>
             </ul>
           </section>
 
-          <!-- ---------- three pillars ---------- -->
-          <section class="block reveal pillars">
-            <article class="pillar p-amber">
-              <div class="pillar-icon">✦</div>
-              <h3>Artifacts, not noise</h3>
-              <p>Long answers become a page you can read, share and revise. The tool calls fold away until you
-                want them.</p>
-            </article>
-            <article class="pillar p-violet">
-              <div class="pillar-icon">◆</div>
-              <h3>Your Claude Code plan</h3>
-              <p>Already on Claude Pro or Max? tamale runs on your Claude Code sign-in: no API key, no
-                per-token bill. Several accounts, one picker.</p>
-            </article>
-            <article class="pillar p-blue">
-              <div class="pillar-icon">◉</div>
-              <h3>Drive it from your phone</h3>
-              <p>Type <code>/remote</code>, scan a code, and the session is in your pocket: approve tool calls,
-                send prompts, read artifacts.</p>
-            </article>
-          </section>
-
-          <!-- ---------- phone ---------- -->
-          <section class="block reveal split" id="phone">
-            <div>
-              <p class="kicker">Remote, without the setup</p>
-              <h2 class="big-title">Kick it off at your desk.<br>Steer it from the couch.</h2>
-              <p class="lede">Every tamale connects out to the hub, so there's no port forwarding, no VPN and
-                no tunnel to babysit. Your sessions show up in any browser or the iOS app, each one live.</p>
-              <ul class="checks">
-                <li><b>Approve or deny</b> commands with Yes, Always or No</li>
-                <li><b>Send prompts</b> that queue while the agent works</li>
-                <li><b>See every session</b> across every machine, busy ones first</li>
-                <li><b>End-to-end encrypted.</b> The key is made in your browser; the hub only moves opaque bytes</li>
-              </ul>
-            </div>
-            <div class="sessions-art" aria-hidden="true">
-              <div class="sa-head">🫔 tamale-hub</div>
-              <div class="sa-row chef"><span class="sa-mark">🫔</span><span class="sa-t">Chef</span><span class="switch on">On</span><span class="sa-m">2 sessions need you</span></div>
-              <div class="sa-group">laptop</div>
-              <div class="sa-row sel"><span class="dot approval"></span><span class="sa-t">checkout perf</span><span class="sa-w">now</span><span class="sa-m approval">Waiting: run cargo test?</span></div>
-              <div class="sa-row"><span class="dot busy"></span><span class="sa-t">auth migration</span><span class="sa-w">2m</span><span class="sa-m busy">Working · editing 3 files</span></div>
-              <div class="sa-group">build-box</div>
-              <div class="sa-row"><span class="dot"></span><span class="sa-t">flaky e2e hunt</span><span class="sa-w">8m</span><span class="sa-m">✦ Artifact: root cause timeline</span></div>
-              <div class="sa-row"><span class="dot idle"></span><span class="sa-t">release notes</span><span class="sa-w">1h</span><span class="sa-m">Done</span></div>
-            </div>
+          <!-- ---------- underneath ---------- -->
+          <section class="block reveal" id="harness">
+            <p class="kicker">Underneath</p>
+            <h2 class="big-title">A full harness, on the plan you already pay for.</h2>
+            <ul class="features">
+              <li><strong>Your subscription, not a new bill</strong>Runs on your Claude Code, Codex or
+                Antigravity sign-in, an Anthropic key, or any OpenAI-compatible provider. Several accounts,
+                one picker, and switching mid-session keeps the conversation.</li>
+              <li><strong>Permissions that hold</strong>Read-only, ask, accept-edits or auto, with allow and
+                deny rules. Every tool call goes through tamale's rules, whichever backend makes it.</li>
+              <li><strong>Undo, to any turn</strong>Each turn checkpoints the files it changes.
+                <code>/undo</code> takes the last one back and <code>/rewind</code> goes to any before
+                it.</li>
+              <li><strong>A real code view</strong>Search, go to definition, find references, and any commit
+                or branch against another. Select code, hit Ask, and it's quoted into the prompt.</li>
+              <li><strong>Talk to it</strong>With a Gemini key, ask “is there a compile error?” out loud. It
+                sends the prompt, tells you how the turn went, and reads approvals out for your yes or
+                no.</li>
+              <li><strong>Open source Rust</strong>One binary, built on rig and ratatui. The web UI and the
+                Mac app are Rust too, compiled to WebAssembly and to native.</li>
+            </ul>
           </section>
 
           <!-- ---------- install ---------- -->
           <section class="block reveal" id="install">
-            <p class="kicker">Easy to use</p>
+            <p class="kicker">Install</p>
             <h2 class="big-title">Three steps. About a minute.</h2>
             <ol class="howto">
               <li>
@@ -276,7 +717,8 @@
                 <h3>Install</h3>
                 <p>One line on macOS or Linux. A single binary, nothing else to run.</p>
                 <div class="secret"><pre id="install-cmd-2">curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install.sh | sh</pre><button type="button" class="copy" data-copy="install-cmd-2">Copy</button></div>
-                <p class="hint">Or with <a href="https://rustup.rs" rel="noopener">Rust</a>: <code id="install-src">cargo install --git https://github.com/bigmah/tamale --locked</code></p>
+                <p class="hint">On a Mac, the app as well:</p>
+                <div class="secret"><pre id="install-app">curl -fsSL https://raw.githubusercontent.com/bigmah/tamale/main/install-app.sh | sh</pre><button type="button" class="copy" data-copy="install-app">Copy</button></div>
               </li>
               <li>
                 <span class="num">2</span>
@@ -284,7 +726,8 @@
                 <p>No API key? It asks which sign-in to use. Pick <b>Claude Code</b> and you're coding on
                   your subscription.</p>
                 <div class="secret"><pre id="run-cmd">tamale</pre><button type="button" class="copy" data-copy="run-cmd">Copy</button></div>
-                <p class="hint"><code>tamale update</code> keeps it current.</p>
+                <p class="hint"><code>tamale factory</code> opens the board. <code>tamale update</code> keeps
+                  it current.</p>
               </li>
               <li>
                 <span class="num">3</span>
@@ -297,29 +740,9 @@
             </ol>
           </section>
 
-          <!-- ---------- everything else ---------- -->
-          <section class="block reveal">
-            <p class="kicker">And a full harness underneath</p>
-            <h2 class="big-title">Everything you'd expect, done properly.</h2>
-            <ul class="features">
-              <li><strong>Permissions &amp; undo</strong>Ask, accept-edits or auto modes, allow/deny rules, and
-                <code>/undo</code> or <code>/rewind</code> back to any turn.</li>
-              <li><strong>Real code review</strong>An IDE-style diff viewer with search and go-to-definition.
-                Select code, hit Ask, and it's quoted into the prompt.</li>
-              <li><strong>The chef</strong>One agent that knows what all your sessions are doing, on every
-                machine. “Which ones need me?”</li>
-              <li><strong>Bring any model</strong>Claude Code, Codex, an Anthropic key, or any
-                OpenAI-compatible provider. Switch mid-session.</li>
-              <li><strong>Terminal, web and iOS</strong>Start in the terminal, move to a browser tab with
-                <code>/web</code>, pick it up on your phone.</li>
-              <li><strong>Open source Rust</strong>Built with rig and ratatui. Run your own hub: it's one
-                small binary behind Caddy.</li>
-            </ul>
-          </section>
-
           <!-- ---------- get started ---------- -->
           <section class="block reveal final" id="start">
-            <h2 class="big-title">Put your agent in your pocket.</h2>
+            <h2 class="big-title">Put the <span class="grad">go</span> button in your pocket.</h2>
             <p class="lede">Make a key right here. It's generated in your browser, and this hub never sees it.</p>
           </section>
         </section>
