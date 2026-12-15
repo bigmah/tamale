@@ -320,6 +320,8 @@ pub enum Layer {
     Devs,
     /// The factory's trash: tickets taken off the board.
     Trash,
+    /// A pull request, open over the inbox.
+    Pull,
 }
 
 /// The connection's own state, which nothing draws.
@@ -413,6 +415,11 @@ pub struct App {
     /// A factory's board, and whether this session is one.
     pub factory: Signal<Option<Factory>>,
     pub is_factory: Signal<bool>,
+    /// This machine's pull requests, whether this session keeps them, and what's open
+    /// over them.
+    pub prs: Signal<Option<wire::Prs>>,
+    pub is_prs: Signal<bool>,
+    pub inbox: Signal<crate::prs::InboxUi>,
     /// What's open over the board, and the tickets that just moved.
     pub board: Signal<BoardUi>,
     pub tickets_changed: Signal<HashSet<String>>,
@@ -553,6 +560,8 @@ pub fn remote_control(status: &Status, hub: Option<&str>, sid: &str) -> Option<R
             "A chef reaches your sessions through the hub, so it stays on it."
         } else if status.factory {
             "A factory reaches its devs on other machines through the hub, so it stays on it."
+        } else if status.prs {
+            "Your pull requests are there to be opened from your phone too, so they stay on your hub."
         } else if status.dev {
             "A dev's factory may reach it through the hub, so it stays on it."
         } else {
@@ -631,6 +640,9 @@ impl App {
             kitchen_changed: Signal::new(HashSet::new()),
             factory: Signal::new(None),
             is_factory: Signal::new(false),
+            prs: Signal::new(None),
+            is_prs: Signal::new(false),
+            inbox: Signal::new(Default::default()),
             board: Signal::new(BoardUi::default()),
             tickets_changed: Signal::new(HashSet::new()),
             dev: Signal::new(None),
@@ -704,10 +716,14 @@ impl App {
         *self.is_factory.peek()
     }
 
+    pub fn is_prs(&self) -> bool {
+        *self.is_prs.peek()
+    }
+
     /// Whether the session works in a repository, whose code the page can show: a chef
-    /// looks after sessions and a factory after tickets.
+    /// looks after sessions, a factory after tickets, and an inbox after pull requests.
     pub fn has_code(&self) -> bool {
-        !self.is_chef() && !self.is_factory()
+        !self.is_chef() && !self.is_factory() && !self.is_prs()
     }
 
     pub fn running(&self) -> bool {
@@ -749,6 +765,7 @@ impl App {
         let name = match status.as_ref() {
             Some(s) if s.chef => "chef".to_string(),
             Some(s) if s.factory => "factory".to_string(),
+            Some(s) if s.prs => "pull requests".to_string(),
             Some(s) => s.project.clone(),
             None => String::new(),
         };
@@ -839,6 +856,11 @@ impl App {
             "factory" => {
                 if let Some(factory) = wire::read_opt::<Factory>(m.get("factory")) {
                     self.apply_factory(factory);
+                }
+            }
+            "prs" => {
+                if let Some(prs) = wire::read_opt::<wire::Prs>(m.get("prs")) {
+                    self.apply_prs(prs);
                 }
             }
             "dev" => {
@@ -1003,6 +1025,9 @@ impl App {
         }
         if s.factory {
             self.set_up_factory();
+        }
+        if s.prs {
+            self.set_up_prs();
         }
         if s.dev {
             host::body_class("dev", true);
@@ -1478,6 +1503,7 @@ impl App {
             Some(Layer::RepoPicker) => self.close_repo_picker(),
             Some(Layer::Devs) => self.close_devs(),
             Some(Layer::Trash) => self.close_trash(),
+            Some(Layer::Pull) => self.close_pull(),
             None => {}
         }
     }

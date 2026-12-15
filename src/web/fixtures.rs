@@ -200,6 +200,7 @@ fn messages(dir: &std::path::Path) -> Vec<(&'static str, Value)> {
         asks: true,
         dev: false,
         factory: false,
+        prs: false,
         listed_as: String::new(),
         note: String::new(),
         needs: false,
@@ -464,6 +465,7 @@ fn factory_messages() -> (Value, Value) {
             ..Dev::default()
         }),
         factory: Some(board),
+        prs: None,
         ..view(&entries)
     });
     let id = mirror
@@ -496,6 +498,7 @@ fn view(entries: &[Entry]) -> View<'_> {
         kitchen: None,
         dev: None,
         factory: None,
+        prs: None,
         reviews: Vec::new(),
     }
 }

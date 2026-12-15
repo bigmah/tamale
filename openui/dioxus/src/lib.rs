@@ -17,6 +17,23 @@ mod lesson;
 mod md;
 mod pr;
 pub use lesson::Exchange;
+pub use pr::title_runs;
+
+/// Text in GitHub's markdown, drawn as GitHub does in the page's own colours: a pull
+/// request's description, say. `repo` (`owner/name`) is where its `#12`s lead. Its pictures
+/// are links to them: the page loads nothing from elsewhere, and whoever put one there
+/// would learn who looked.
+#[component]
+pub fn GitHubMarkdown(md: String, repo: String) -> Element {
+    let doc = use_memo(use_reactive!(|md, repo| {
+        let mut nodes = gfm::parse(&md, Some(&repo)).nodes;
+        gfm::without_pictures(&mut nodes, false);
+        nodes
+    }));
+    rsx! {
+        div { class: "oui", div { class: "gh plain", div { class: "gh-md", {gfm::view(&doc.read())} } } }
+    }
+}
 
 /// What the renderer asks of the page, through JavaScript so it's the same in a browser and
 /// in a desktop window.

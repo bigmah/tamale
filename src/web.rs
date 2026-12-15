@@ -214,6 +214,12 @@ pub enum WebEvent {
         seq: u64,
         request: Value,
     },
+    /// The same of the inbox of pull requests (see `crate::prs`).
+    PrsOp {
+        tab: u64,
+        seq: u64,
+        request: Value,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,6 +245,8 @@ pub struct View<'a> {
     pub dev: Option<wire::Dev>,
     /// A factory's board.
     pub factory: Option<wire::Factory>,
+    /// The inbox of pull requests.
+    pub prs: Option<wire::Prs>,
     /// The changes the code view reads instead of the workspace's.
     pub reviews: Vec<ReviewRoot>,
 }
@@ -250,6 +258,23 @@ pub struct Replier(Arc<Shared>);
 impl Replier {
     pub fn send(&self, tab: u64, message: String) {
         self.0.send_to(tab, message);
+    }
+
+    /// `page` with what its reviewer said drawn as a reply is, its artifacts kept to be
+    /// asked for.
+    pub fn drawn(&self, mut page: wire::PullPage) -> wire::PullPage {
+        let dir = self.0.artifact_dir.lock().unwrap().clone();
+        for told in page.thread.iter_mut().filter(|told| !told.user) {
+            let reply = mirror::wire_entry(
+                &Entry::Assistant(told.md.clone()),
+                &self.0.artifacts,
+                dir.as_deref(),
+            );
+            if let wire::Entry::Assistant { html, .. } = reply {
+                told.html = html;
+            }
+        }
+        page
     }
 }
 
@@ -735,6 +760,12 @@ impl Server {
     }
 }
 
+/// A change as the code view gets it, for the tests of what checks one out.
+#[cfg(test)]
+pub fn pullspace_change(root: &std::path::Path, base: &str) -> Value {
+    pullspace::snapshot_from(root, base)
+}
+
 impl Server {
     /// How many tabs are open.
     pub fn tabs(&self) -> usize {
@@ -1069,6 +1100,13 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 request: request.clone(),
             });
         }
+        "prs_op" => {
+            let _ = shared.events.send(WebEvent::PrsOp {
+                tab: id,
+                seq,
+                request: request.clone(),
+            });
+        }
         "diff" => reply(Box::new(diff::diff)),
         "diff_stat" => match shared.review(&str_field("ticket")) {
             Some(review) => reply(Box::new(move |_| {
@@ -1092,6 +1130,10 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 (Some(review), None) => reply(Box::new(move |_| {
                     pullspace::snapshot_from(&review.root, &review.base)
                 })),
+                // A pull request (`owner/name#12`), whose code is fetched when it's opened.
+                (None, None) if ticket.contains('#') => reply(Box::new(
+                    |_| json!({ "t": "ps_snapshot", "error": "This pull request's code isn't here yet." }),
+                )),
                 (None, None) if !ticket.is_empty() => reply(Box::new(
                     |_| json!({ "t": "ps_snapshot", "error": "That ticket's change isn't on this machine: its dev runs on another one. Open the dev's session to read it." }),
                 )),

@@ -116,6 +116,8 @@
   [The factory](factory.md)), starting it if it isn't running. `/dev [dir]` starts a dev
   here, or in `dir`, and goes to it. In a dev with work up for review, `/go` ships it and
   `/nogo <feedback>` sends it back for another round
+- `/prs` goes to your pull requests on GitHub, an inbox that only reads (see
+  [Pull requests](prs.md)), starting it if it isn't running
 - `/resume [n|id]` continues a saved session (see [Sessions](sessions.md#sessions))
 - `/undo` and `/rewind` restore files and rewind the conversation (see [Checkpoints](sessions.md#checkpoints-and-undo))
 - `/diff [args]` opens the diff viewer (see [Diff viewer](diff-viewer.md))

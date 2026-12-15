@@ -99,7 +99,9 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--border);
 .session.offline .kind { color: var(--fg-faint); background: var(--bg-3); }
 /* The factory, which hands tickets to the devs under it: in the teal its own page wears. */
 .session.factory .title { color: #3cc4ae; font-weight: 600; }
-.session.factory.offline .title { color: var(--fg-faint); }
+/* And the pull requests, in violet. */
+.session.prs .title { color: #a78bfa; font-weight: 600; }
+.session.factory.offline .title, .session.prs.offline .title { color: var(--fg-faint); }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; justify-self: center; background: var(--added); }
 .dot.idle { background: var(--fg-faint); opacity: 0.6; }
 .dot.busy { background: var(--violet); animation: pulse 1.4s ease-in-out infinite; }

@@ -130,6 +130,12 @@ pub struct TurnCtx {
     /// In a tamale factory's turns, the board and the devs its tools work on (see
     /// [`crate::factory`]).
     pub factory: Option<Arc<crate::factory::Shop>>,
+    /// In the turns of this machine's pull requests, the inbox its tools work on (see
+    /// [`crate::prs`]).
+    pub prs: Option<Arc<crate::prs::Desk>>,
+    /// In a pull request's reviewer, the only tools it has and the only place they reach
+    /// (see [`crate::prs::reviewer`]).
+    pub fence: Option<crate::prs::reviewer::Fence>,
 }
 
 /// Messages queued by the user during a turn, shared between the UI and the running turn.
@@ -163,6 +169,8 @@ impl TurnCtx {
             workers: false,
             dev: false,
             factory: None,
+            prs: None,
+            fence: None,
         }
     }
 
@@ -175,6 +183,18 @@ impl TurnCtx {
     /// Makes the turn a factory's: its tools work on the board in `shop`.
     pub fn with_factory(mut self, shop: Arc<crate::factory::Shop>) -> Self {
         self.factory = Some(shop);
+        self
+    }
+
+    /// Makes the turn this machine's pull requests': its tools work on the inbox in `desk`.
+    pub fn with_prs(mut self, desk: Arc<crate::prs::Desk>) -> Self {
+        self.prs = Some(desk);
+        self
+    }
+
+    /// Holds the turn to what `fence` allows, whatever the model calls.
+    pub fn fenced(mut self, fence: crate::prs::reviewer::Fence) -> Self {
+        self.fence = Some(fence);
         self
     }
 
@@ -298,6 +318,20 @@ the user how to proceed."
         workspace: &Workspace,
         tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> (String, bool) {
+        // Before anything else, so that no tool is a way around it.
+        if let Some(fence) = self.fence.clone() {
+            let args = match fence.confine(name, args) {
+                Ok(args) => args,
+                Err(why) => return (why, true),
+            };
+            if let Err(denied) = self.authorize(name, &args, tx).await {
+                return (denied, true);
+            }
+            return match tools::execute(name, args).await {
+                Ok(out) => (fence.shown(out), false),
+                Err(e) => (fence.shown(format!("Error: {e:#}")), true),
+            };
+        }
         if name == tools::AGENT {
             return self.run_subagent(args, workspace, tx).await;
         }
@@ -350,6 +384,31 @@ the user how to proceed."
             (None, true) => {
                 return (
                     format!("Error: {name} is only available to the tamale factory."),
+                    true,
+                );
+            }
+            (None, false) => {}
+        }
+        // So has the session that keeps this machine's pull requests.
+        match (&self.prs, crate::prs::is_tool(name)) {
+            (Some(desk), true) => {
+                let desk = desk.clone();
+                return match self.authorize(name, &args, tx).await {
+                    Err(denied) => (denied, true),
+                    Ok(()) => desk.call(name, &args).await,
+                };
+            }
+            (Some(_), false) => {
+                return (
+                    format!(
+                        "Error: {name} isn't available here. A pull request's code is read by its reviewer: ask_reviewer."
+                    ),
+                    true,
+                );
+            }
+            (None, true) => {
+                return (
+                    format!("Error: {name} is only available to tamale prs."),
                     true,
                 );
             }
@@ -414,6 +473,8 @@ the user how to proceed."
             workers: false,
             dev: false,
             factory: None,
+            prs: None,
+            fence: None,
         };
         subagent.run(&args, ctx, workspace, tx).await
     }
@@ -551,13 +612,21 @@ pub enum Role {
     /// The tamale factory, which hands tickets to devs (see [`crate::factory`]): it has
     /// only its own tools.
     Factory,
+    /// This machine's pull requests (see [`crate::prs`]): it has only its own tools.
+    Prs,
+    /// A pull request's reviewer (see [`crate::prs::reviewer`]): it can only read, and only
+    /// that pull request's code.
+    Reviewer,
 }
 
 impl Role {
     /// Whether the role comes with tools of its own in place of a coding agent's, so the
     /// tools of a CLI backend's own MCP servers have no place in it either.
     pub fn own_tools_only(self) -> bool {
-        matches!(self, Self::Chef | Self::Factory)
+        matches!(
+            self,
+            Self::Chef | Self::Factory | Self::Prs | Self::Reviewer
+        )
     }
 }
 
@@ -568,6 +637,8 @@ pub fn instructions(workspace: &Workspace, config: &TurnConfig) -> String {
         Role::Worker => crate::worker::system_prompt(workspace),
         Role::Dev => crate::dev::system_prompt(workspace, config.web_ui),
         Role::Factory => crate::factory::system_prompt(workspace, config.web_ui),
+        Role::Prs => crate::prs::system_prompt(workspace, config.web_ui),
+        Role::Reviewer => crate::prs::reviewer::system_prompt(config.web_ui),
         Role::Coder => system_prompt(workspace, config.web_ui),
     }
 }
@@ -938,6 +1009,22 @@ fn append_continuation(
         // When no assistant content survived, merge into the last user message.
         // Tool results must stay first in that message for Anthropic's API.
         push_user_text(history, prompt.into());
+    }
+}
+
+/// The text of the last reply in `history`.
+pub fn final_text(history: &[Message]) -> String {
+    match history.last() {
+        Some(Message::Assistant { content, .. }) => content
+            .iter()
+            .filter_map(|c| match c {
+                AssistantContent::Text(t) => Some(t.text.trim()),
+                _ => None,
+            })
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => String::new(),
     }
 }
 

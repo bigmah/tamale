@@ -228,6 +228,7 @@ have it next time."
             asks: true,
             dev: self.is_dev(),
             factory: self.is_factory(),
+            prs: self.is_prs(),
             remote: self.remote_view(),
         };
         let approval = self.approval.as_ref().map(|p| web::Approval {
@@ -243,10 +244,11 @@ have it next time."
         let mut roots = vec![self.workspace.cwd.clone()];
         roots.extend(self.workspace.additional_dirs.iter().cloned());
         // The changes the code view reads instead of the workspace's: a dev's own, while
-        // it's on a ticket, and for a factory each ticket's in review.
+        // it's on a ticket, for a factory each ticket's in review, and each pull request's.
         let mut reviews: Vec<web::ReviewRoot> = self
             .factory_reviews()
             .into_iter()
+            .chain(self.prs_reviews())
             .map(|(ticket, root, base)| web::ReviewRoot { ticket, root, base })
             .collect();
         if let Some((root, base)) = self.dev_review_root() {
@@ -266,6 +268,7 @@ have it next time."
             kitchen: self.kitchen_view(),
             dev: self.dev_view(),
             factory: self.factory_view(),
+            prs: self.prs_view(),
             reviews,
         }
     }
@@ -362,6 +365,7 @@ have it next time."
             chef: self.is_chef(),
             dev: self.is_dev(),
             factory: self.is_factory(),
+            prs: self.is_prs(),
             worker: self.is_worker(),
             parent: self.worker_parent(),
             standby: self.is_standby(),

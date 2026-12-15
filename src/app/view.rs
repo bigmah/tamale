@@ -61,11 +61,14 @@ impl App {
         let (chat_area, board_area) = self.factory_panel_split(chat_area, area.width);
         let banner = self
             .chef_banner_height(chat_area)
-            .max(self.factory_banner_height(chat_area));
+            .max(self.factory_banner_height(chat_area))
+            .max(self.prs_banner_height(chat_area));
         let [banner_area, transcript_area] =
             Layout::vertical([Constraint::Length(banner), Constraint::Min(1)]).areas(chat_area);
         if banner > 0 && self.is_factory() {
             self.draw_factory_banner(frame, banner_area);
+        } else if banner > 0 && self.is_prs() {
+            self.draw_prs_banner(frame, banner_area);
         } else if banner > 0 {
             self.draw_chef_banner(frame, banner_area);
         }
@@ -74,7 +77,10 @@ impl App {
             self.draw_kitchen(frame, kitchen_area);
         }
         if let Some(board_area) = board_area {
-            self.draw_board(frame, board_area);
+            match self.is_prs() {
+                true => self.draw_inbox(frame, board_area),
+                false => self.draw_board(frame, board_area),
+            }
         }
         self.draw_dev_line(frame, dev_area);
         self.draw_goal(frame, goal_area);
@@ -675,6 +681,8 @@ impl App {
             super::chef::CHEF
         } else if self.is_factory() {
             super::factory::FACTORY
+        } else if self.is_prs() {
+            super::prs::PRS
         } else if self.is_dev() {
             super::dev::DEV
         } else {
@@ -694,6 +702,7 @@ impl App {
         if let Some(title) = self
             .chef_input_title()
             .or_else(|| self.factory_input_title())
+            .or_else(|| self.prs_input_title())
             .or_else(|| self.dev_input_title())
         {
             block = block.title(title);

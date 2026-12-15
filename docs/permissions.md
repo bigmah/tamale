@@ -12,7 +12,9 @@ The permission mode decides which tool calls wait for your approval:
 The chef's `message_session` asks where `bash` does. So do the [factory](factory.md)'s tools
 that make a dev act: `start_dev`, `start_ticket`, `queue_ticket`, `hold_queue`,
 `send_verdict` and `message_dev`. In
-`read-only` mode a factory can look at its board and devs but not change either.
+`read-only` mode a factory can look at its board and devs but not change either. The tools for
+[pull requests](prs.md) never ask, since they only read from GitHub; `read-only` mode keeps
+the agent from marking or following, which are kept on this machine.
 
 Reading, searching and web tools never ask. In `read-only` mode the agent can look around
 and explain or plan a change, but allow rules can't let it edit files or run commands. `Shift+Tab` cycles the modes, the status bar

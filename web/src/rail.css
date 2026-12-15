@@ -108,6 +108,9 @@
 .rail .machine-tool[aria-busy="true"] { animation: rail-pulse 1.2s ease-in-out infinite; }
 .rail .machine-tool.on { color: var(--accent); }
 .rail .machine-tool.factory.on { color: #3cc4ae; }
+.rail .machine-tool.prs.on { color: #a78bfa; }
+/* This machine's has the most of them, and its name needs the room. */
+.rail .machine-card.this .machine-tool { width: 24px; }
 .rail .machine-tool.screen.on { background: var(--accent-soft); }
 .rail .machine-tool.lock.on { color: var(--modified); background: rgba(226, 179, 76, 0.14); }
 /* On the small screen: whether its Mac is connected. */
@@ -167,7 +170,8 @@
 .rail .session.offline .kind { color: var(--fg-faint); background: var(--bg-3); }
 /* The factory, which hands tickets to the devs under it: in the teal its own page wears. */
 .rail .session.factory .title { color: #3cc4ae; font-weight: 600; }
-.rail .session.factory.offline .title { color: var(--fg-faint); }
+.rail .session.prs .title { color: #a78bfa; font-weight: 600; }
+.rail .session.factory.offline .title, .rail .session.prs.offline .title { color: var(--fg-faint); }
 .rail .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; justify-self: center; background: var(--added); }
 .rail .dot.idle { background: var(--fg-faint); opacity: 0.6; }
 .rail .dot.busy { background: var(--violet); animation: rail-pulse 1.4s ease-in-out infinite; }

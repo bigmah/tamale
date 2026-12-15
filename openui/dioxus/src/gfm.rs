@@ -648,6 +648,31 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// Puts a link to each picture in its place, or its name where it's in a link already
+/// (`linked`), as a badge is.
+pub fn without_pictures(nodes: &mut [Md], linked: bool) {
+    for node in nodes {
+        let Md::El(e) = node else { continue };
+        if e.tag != "img" {
+            without_pictures(&mut e.kids, linked || e.tag == "a");
+            continue;
+        }
+        let name = match e.alt.trim() {
+            "" => "Picture".to_string(),
+            alt => alt.to_string(),
+        };
+        *node = match (&e.src, linked) {
+            (Some(src), false) => Md::El(El {
+                href: Some(src.clone()),
+                title: Some("Open the picture".into()),
+                kids: vec![Md::Text(format!("{name} ↗"))],
+                ..el("a")
+            }),
+            _ => Md::Text(name),
+        };
+    }
+}
+
 // ---------------------------------------------------------------- drawing
 
 /// The description's elements, drawn.
@@ -791,6 +816,20 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_picture_can_be_a_link_to_itself() {
+        let mut nodes = parse(
+            "![The graph](https://x.dev/a.png) [![ci](https://x.dev/b.svg)](https://x.dev)",
+            None,
+        )
+        .nodes;
+        without_pictures(&mut nodes, false);
+        assert_eq!(
+            show(&nodes),
+            "<p><a href=https://x.dev/a.png>The graph ↗</a> <a href=https://x.dev>ci</a></p>"
+        );
     }
 
     fn drawn(md: &str) -> String {

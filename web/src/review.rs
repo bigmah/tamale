@@ -405,8 +405,9 @@ impl App {
             view = View::Chat;
         }
         let stick = self.near_bottom();
-        // A factory has its board where a session has its code, and starts on it.
-        let factory = self.is_factory();
+        // A factory has its board where a session has its code, and starts on it. So it is
+        // with the inbox of pull requests.
+        let factory = self.is_factory() || self.is_prs();
         if !factory {
             host::store_set("view", &json!(view.name()));
         }
@@ -532,6 +533,17 @@ impl App {
                     let tight = self.media.peek().tight;
                     self.show_of_ticket(if tight { Show::Change } else { Show::Both });
                 }
+                self.review_link().open(Open {
+                    path: path.to_string(),
+                    line: line.map(|l| l as usize),
+                    diff,
+                });
+            }
+            return;
+        }
+        if self.is_prs() {
+            // As it is here, where the only code is the open pull request's.
+            if self.pull_code() {
                 self.review_link().open(Open {
                     path: path.to_string(),
                     line: line.map(|l| l as usize),
@@ -864,6 +876,10 @@ impl App {
         // dev: it goes in the box under the review, not the factory's own prompt.
         if self.is_factory() {
             self.write_to_dev(&quote);
+            return;
+        }
+        if self.is_prs() {
+            self.write_to_reviewer(&quote);
             return;
         }
         // The prompt has to be on screen to be typed into.

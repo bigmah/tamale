@@ -18,6 +18,7 @@ mod input;
 mod markdown;
 mod mcp;
 mod prompts;
+mod prs;
 mod question;
 #[cfg(unix)]
 mod remote;
@@ -114,7 +115,9 @@ pub enum AppEvent {
     ChefStopped(Result<Option<String>, String>),
     /// A factory's board changed (`None`), or has something to say.
     Factory(Option<Result<String, String>>),
-    /// The session `/factory` or `/dev` started (its server's id), or why it couldn't.
+    /// The inbox of pull requests changed (`None`), or has something to say.
+    Prs(Option<Result<String, String>>),
+    /// The session `/factory`, `/prs` or `/dev` started (its server's id), or why it couldn't.
     #[cfg(unix)]
     Started(Result<u32, String>),
 }
@@ -393,6 +396,8 @@ pub struct App {
     dev: Option<dev::DevState>,
     /// Set when this session is the tamale factory (see `crate::factory`).
     factory: Option<factory::FactoryState>,
+    /// Set when this session keeps the machine's pull requests (see `crate::prs`).
+    prs: Option<std::sync::Arc<crate::prs::Desk>>,
     /// Whether `/chef` is starting one, or looking for one first.
     chef_starting: bool,
     /// Whether the key's chef is running (here or elsewhere), as last looked; `None` until
@@ -529,6 +534,7 @@ impl App {
             worker_job: None,
             dev: None,
             factory: None,
+            prs: None,
             chef_starting: false,
             chef_running: None,
             chef_checking: false,
@@ -661,9 +667,10 @@ impl App {
         if let Some(standing) = self.dev_standing() {
             return standing;
         }
-        match &self.factory_tools() {
-            Some(shop) => shop.standing(),
-            None => (String::new(), false),
+        match (&self.factory_tools(), &self.prs) {
+            (Some(shop), _) => shop.standing(),
+            (None, Some(desk)) => desk.standing(),
+            (None, None) => (String::new(), false),
         }
     }
 
@@ -783,6 +790,8 @@ impl App {
             agent::Role::Chef
         } else if self.is_factory() {
             agent::Role::Factory
+        } else if self.is_prs() {
+            agent::Role::Prs
         } else if self.is_worker() {
             agent::Role::Worker
         } else if self.is_dev() {
@@ -839,6 +848,9 @@ impl App {
         }
         if let Some(shop) = self.factory_tools() {
             return ctx.with_factory(shop).interactive();
+        }
+        if let Some(desk) = self.prs_tools() {
+            return ctx.with_prs(desk).interactive();
         }
         match self.role() {
             // No one is there to answer a worker's questions, and workers don't nest.
@@ -960,6 +972,7 @@ impl App {
             #[cfg(unix)]
             AppEvent::ChefStopped(result) => self.on_chef_stopped(result),
             AppEvent::Factory(said) => self.on_factory(said),
+            AppEvent::Prs(said) => self.on_prs(said),
             #[cfg(unix)]
             AppEvent::Started(started) => self.on_started(started),
             AppEvent::ClipboardPasted(Ok(text)) => self.on_paste(&text),

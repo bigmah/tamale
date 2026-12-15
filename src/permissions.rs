@@ -46,6 +46,11 @@ const READ_ONLY_TOOLS: &[&str] = &[
     crate::factory::DEVS,
     crate::factory::ASK_DEV,
     crate::factory::READ_DEV,
+    // The inbox of pull requests: looking at it, and asking a reviewer, which can only
+    // read (see `crate::prs`).
+    crate::prs::LIST,
+    crate::prs::READ,
+    crate::prs::ASK,
     // Any session's look at this machine's board (see `crate::tickets`).
     crate::tickets::READ,
     // A dev's notes on where its ticket stands, which change nothing themselves: what
@@ -159,6 +164,7 @@ impl Rule {
             && !crate::tickets::is_tool(tool)
             && !crate::chef::is_tool(tool)
             && !crate::factory::is_tool(tool)
+            && !crate::prs::is_tool(tool)
         {
             bail!("unknown tool {tool:?} in permission rule {text:?}");
         }

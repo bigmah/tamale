@@ -67,6 +67,9 @@ pub struct Status {
     /// board).
     #[serde(skip_serializing_if = "is_false")]
     pub factory: bool,
+    /// Whether it's this machine's pull requests (`tamale prs`): its [`Prs`] is the inbox.
+    #[serde(skip_serializing_if = "is_false")]
+    pub prs: bool,
     /// What a list of sessions calls this one, where that isn't what it was first asked: a
     /// dev is called by its ticket.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -642,6 +645,150 @@ pub struct FactoryDev {
     /// Whether it's the user who paused it (so only they set it going again).
     #[serde(skip_serializing_if = "is_false")]
     pub paused: bool,
+}
+
+/// The pull requests a `tamale prs` session keeps an eye on (see tamale's `docs/prs.md`),
+/// as a list shows them. What's said on one, and its reviewer's thread, is asked for when
+/// it's opened ([`PullPage`]), and again when its `rev` changes.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Prs {
+    /// Who `gh` is signed in as.
+    pub me: String,
+    pub pulls: Vec<Pull>,
+    /// The repositories followed, as `owner/name`: each new pull request there comes in.
+    pub repos: Vec<String>,
+    /// Why GitHub couldn't be asked, if the last look failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// When GitHub last answered, in Unix seconds; 0 until it has.
+    pub checked: u64,
+    pub checking: bool,
+}
+
+/// A pull request in the list.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Pull {
+    /// What it's called by: `owner/name#12`.
+    pub id: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub author: String,
+    /// `open`, `draft`, `merged` or `closed`.
+    pub state: String,
+    /// What the user marked it: `watch`, `ignore`, or nothing yet.
+    pub mark: String,
+    /// Where the list has it: `needs`, `new`, `watching`, `open`, `closed` or `ignored`.
+    pub place: String,
+    pub base: String,
+    pub head: String,
+    pub added: u64,
+    pub removed: u64,
+    pub files: u64,
+    pub commits: u64,
+    /// `passing`, `failing`, `pending`, or nothing where it has no checks.
+    pub checks: String,
+    /// `approved`, `changes` (asked for) or `required`, or nothing.
+    pub decision: String,
+    pub labels: Vec<String>,
+    /// Whether the user's review is asked for, and whether the pull request is theirs.
+    pub requested: bool,
+    pub mine: bool,
+    /// Whether it's never been opened here.
+    pub unread: bool,
+    /// What happened since it was last looked at, oldest first.
+    pub news: Vec<News>,
+    /// Unix seconds.
+    pub created: u64,
+    pub updated: u64,
+    /// `fetching`, `ready` or `failed`: its code, which is fetched when it's opened.
+    pub code: String,
+    /// How its reviewer stands: `working`, `done`, `failed`, or nothing with none started;
+    /// and what it's doing now.
+    pub reviewer: String,
+    pub step: String,
+    /// Changes whenever its page ([`PullPage`]) does.
+    pub rev: u64,
+}
+
+/// Something that happened on a pull request.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct News {
+    /// `tagged`, `reply` (in a thread the user is in), `comment`, `approved`, `changes`,
+    /// `push`, `merged`, `closed`, or `reviewed` (its reviewer here answered).
+    pub kind: String,
+    pub who: String,
+    /// The start of what was said, in a line.
+    pub text: String,
+    pub at: u64,
+}
+
+/// A pull request, opened: what its list entry doesn't carry.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct PullPage {
+    pub id: String,
+    pub rev: u64,
+    /// The description, in GitHub's markdown.
+    pub body: String,
+    /// What was said and done on it, oldest first.
+    pub talk: Vec<Said>,
+    /// Whose review is asked for: people, and teams as `org/team`.
+    pub reviewers: Vec<String>,
+    /// When it was last looked at before this: what's after it is new. 0 the first time.
+    pub since: u64,
+    pub head_sha: String,
+    /// Why its code couldn't be fetched, if it couldn't.
+    pub code_problem: String,
+    pub thread: Vec<Told>,
+}
+
+/// A comment, a review, a thread on a line, or a commit.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Said {
+    /// `comment`, `review`, `thread` or `commit`.
+    pub kind: String,
+    pub who: String,
+    pub at: u64,
+    pub md: String,
+    pub url: String,
+    /// A review's: `approved`, `changes`, `commented` or `dismissed`.
+    pub verdict: String,
+    /// A thread's: where it is, and whether it's been resolved.
+    pub path: String,
+    pub line: u64,
+    pub resolved: bool,
+    pub replies: Vec<Said>,
+    /// The line of it that tags the user, or a team of theirs. Empty when none does.
+    pub tag: String,
+    /// Whether the user wrote it.
+    pub mine: bool,
+}
+
+impl Said {
+    pub fn tagged(&self) -> bool {
+        !self.tag.is_empty()
+    }
+}
+
+/// What was asked of a pull request's reviewer, or what it said.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Told {
+    /// Whether the user said it.
+    pub user: bool,
+    pub md: String,
+    /// As a page shows it, its artifacts to ask this session for.
+    pub html: String,
+    pub error: bool,
+    pub at: u64,
+    /// The commit the pull request was at.
+    pub sha: String,
 }
 
 /// A model a picker lists.

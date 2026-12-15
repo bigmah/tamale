@@ -16,6 +16,7 @@ mod dirs;
 mod factory;
 mod isolation;
 mod permissions;
+mod prs;
 #[cfg(unix)]
 mod remote;
 mod screen;
@@ -143,7 +144,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
         return tickets_command(command).await;
     }
     #[cfg(unix)]
-    let (host, chef_lock, factory_lock, standby_lock) = {
+    let (host, chef_lock, factory_lock, prs_lock, standby_lock) = {
         if let Some(command) = &cli.command {
             return background::client::run_command(command).await;
         }
@@ -167,6 +168,10 @@ async fn start(cli: cli::Cli) -> Result<()> {
         let factory_lock = (cli.factory && (cli.server || cli.foreground))
             .then(background::hold_factory_lock)
             .transpose()?;
+        // And one that keeps its pull requests, the only writer of the inbox.
+        let prs_lock = (cli.prs && (cli.server || cli.foreground))
+            .then(background::hold_prs_lock)
+            .transpose()?;
         // And one standby: one is all a machine needs to be asked.
         let standby_lock = cli
             .standby
@@ -177,6 +182,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
             chef: cli.chef,
             dev: cli.dev,
             factory: cli.factory,
+            prs: cli.prs,
             worker: cli.worker.is_some(),
             standby: cli.standby,
         };
@@ -190,12 +196,12 @@ async fn start(cli: cli::Cli) -> Result<()> {
         {
             host.set_parent(job.parent);
         }
-        (host, chef_lock, factory_lock, standby_lock)
+        (host, chef_lock, factory_lock, prs_lock, standby_lock)
     };
     #[cfg(unix)]
-    let (_factory_lock, _standby_lock) = (factory_lock, standby_lock);
+    let (_factory_lock, _prs_lock, _standby_lock) = (factory_lock, prs_lock, standby_lock);
     #[cfg(not(unix))]
-    if cli.command.is_some() || cli.chef_off || cli.factory || cli.dev || cli.standby {
+    if cli.command.is_some() || cli.chef_off || cli.factory || cli.prs || cli.dev || cli.standby {
         bail!("Background sessions aren't available on this platform.");
     }
     let mut workspace = workspace::Workspace::current()?;
@@ -289,6 +295,7 @@ async fn start(cli: cli::Cli) -> Result<()> {
             chef: cli.chef,
             dev: cli.dev,
             factory: cli.factory,
+            prs: cli.prs,
             worker: cli.worker.is_some(),
             standby: false,
         };
@@ -337,11 +344,14 @@ async fn start(cli: cli::Cli) -> Result<()> {
     if cli.factory {
         app.set_factory().map_err(|e| anyhow::anyhow!(e))?;
     }
+    if cli.prs {
+        app.set_prs().map_err(|e| anyhow::anyhow!(e))?;
+    }
     if let Some(dir) = &cli.worker {
         app.start_worker(dir)?;
     }
     #[cfg(unix)]
-    if !cli.chef && !cli.factory && cli.worker.is_none() && !cli.standby {
+    if !cli.chef && !cli.factory && !cli.prs && cli.worker.is_none() && !cli.standby {
         app.mention_open_sessions();
     }
     if choose_backend {
@@ -603,12 +613,13 @@ async fn connect_hub_on_start(app: &mut App, web: &mut Option<web::Server>) {
         return;
     }
     // A chef is reachable from the start, so a phone can talk to it too. So are a factory,
-    // for its board, and a dev, which a factory on another machine reaches this way.
+    // for its board, the machine's pull requests, for the inbox, and a dev, which a factory on another machine reaches this way.
     // And one that was asked to be (`--remote`): started for another machine to open, or
     // a worker of a session that's there itself.
     // And a machine's standby, which is there to be reached and for nothing else.
     let from_start = app.is_chef()
         || app.is_factory()
+        || app.is_prs()
         || app.is_dev()
         || app.remote_from_start()
         || app.is_standby();
@@ -800,6 +811,8 @@ async fn run(
                         }
                         #[cfg(unix)]
                         ScreenEvent::Factory(reply) => app.start_factory_for(reply),
+                        #[cfg(unix)]
+                        ScreenEvent::Prs(reply) => app.start_prs_for(reply),
                         ScreenEvent::Quit => app.should_quit = true,
                     }
                     dirty = true;
@@ -807,8 +820,10 @@ async fn run(
                 _ = expiry.tick() => {
                     let watched = web.as_ref().is_some_and(|w| w.tabs() > 0)
                         || browser.as_ref().is_some_and(|b| b.terminal.is_some());
-                    // A standby is there for when it's asked, however long that takes.
-                    if screen.expired(app.is_running() || watched || app.is_standby()) {
+                    // A standby is there for when it's asked, however long that takes, and
+                    // the inbox for when something comes in.
+                    let stays = app.is_standby() || app.is_prs();
+                    if screen.expired(app.is_running() || watched || stays) {
                         app.should_quit = true;
                     }
                 }
@@ -923,6 +938,15 @@ async fn run(
                             if let Some(web) = &web {
                                 let replier = web.replier();
                                 let reply = app.factory_op(seq, request);
+                                tokio::spawn(async move {
+                                    replier.send(tab, reply.await.to_string());
+                                });
+                            }
+                        }
+                        web::WebEvent::PrsOp { tab, seq, request } => {
+                            if let Some(web) = &web {
+                                let replier = web.replier();
+                                let reply = app.prs_op(seq, request, replier.clone());
                                 tokio::spawn(async move {
                                     replier.send(tab, reply.await.to_string());
                                 });

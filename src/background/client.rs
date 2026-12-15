@@ -73,9 +73,17 @@ pub async fn run_command(command: &Command) -> Result<()> {
                 // asked to start it starts on its own backend.
                 Web::Factory(from) => match super::running_factory() {
                     Some(id) => id,
-                    None => match factory_from(*from).await? {
+                    None => match started_by(*from, ToServer::Factory).await? {
                         Some(id) => id,
                         None => start_factory(["factory"], &[]).await?,
+                    },
+                },
+                // And so it is with its pull requests.
+                Web::Prs(from) => match super::running_prs() {
+                    Some(id) => id,
+                    None => match started_by(*from, ToServer::Prs).await? {
+                        Some(id) => id,
+                        None => start_prs(["prs"], &[]).await?,
                     },
                 },
             };
@@ -150,12 +158,15 @@ async fn standby() -> Result<()> {
 /// this directory.
 pub fn session_to_rejoin(cli: &Cli) -> Result<Option<u32>> {
     // There's one chef: `tamale chef` goes back to it wherever it was started. The same
-    // goes for the factory.
+    // goes for the factory, and for the machine's pull requests.
     if cli.chef {
         return Ok(super::running_chef());
     }
     if cli.factory {
         return Ok(super::running_factory());
+    }
+    if cli.prs {
+        return Ok(super::running_prs());
     }
     if cli.resume != Some(Resume::Latest) {
         return Ok(None);
@@ -270,16 +281,16 @@ pub async fn web_address(id: u32) -> Result<String> {
     }
 }
 
-/// Asks session `from` to start the factory, which then runs on that session's backend,
-/// and gives the factory's id. `None` with no session to ask, or one that can't be asked:
+/// Asks session `from` to start the factory or the pull requests (`what`), which then run
+/// on that session's backend, and gives their session's id. `None` with no session to ask, or one that can't be asked:
 /// it has ended, or it's an older tamale, which doesn't know the question.
-async fn factory_from(from: Option<u32>) -> Result<Option<u32>> {
+async fn started_by(from: Option<u32>, what: ToServer) -> Result<Option<u32>> {
     let Some(from) = from else { return Ok(None) };
     let path = socket_path(&super::dir()?, from);
     let Ok(mut stream) = UnixStream::connect(&path).await else {
         return Ok(None);
     };
-    write_message(&mut stream, &ToServer::Factory).await?;
+    write_message(&mut stream, &what).await?;
     match read_message::<ToClient>(&mut stream).await {
         Ok(Some(ToClient::Started(factory))) => Ok(Some(factory)),
         Ok(Some(ToClient::Refused(why))) => bail!(why),
@@ -295,6 +306,8 @@ pub async fn start_and_attach(kind: super::Kind) -> Result<()> {
         start_chef(args).await?
     } else if kind.factory {
         start_factory(args, &[]).await?
+    } else if kind.prs {
+        start_prs(args, &[]).await?
     } else {
         start_server(args).await?
     };
@@ -319,6 +332,15 @@ where
     S: AsRef<std::ffi::OsStr>,
 {
     start_only(args, None, envs, super::running_factory).await
+}
+
+/// And for the machine's pull requests (see [`super::hold_prs_lock`]).
+pub async fn start_prs<I, S>(args: I, envs: &[(&str, std::ffi::OsString)]) -> Result<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    start_only(args, None, envs, super::running_prs).await
 }
 
 /// Starts a server (in `cwd`, or this directory) that's to be the machine's only one of
@@ -621,6 +643,7 @@ mod tests {
             chef: false,
             dev: false,
             factory: false,
+            prs: false,
             worker: false,
             note: String::new(),
             needs: false,

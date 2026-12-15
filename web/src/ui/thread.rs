@@ -169,6 +169,25 @@ fn Hero() -> Element {
             }
         };
     }
+    if *app.is_prs.read() {
+        let chips = [
+            "What needs me?",
+            "What came in since yesterday?",
+            "Which of these should I look at first, and why?",
+        ];
+        return rsx! {
+            div { class: "hero", id: "hero",
+                div { class: "hero-mark", "🫔" }
+                h1 { "Your pull requests" }
+                p { class: "hero-lede", "Ask about any of them, or tell me which to watch, ignore or have reviewed. I only read from GitHub." }
+                div { class: "hero-chips",
+                    for ask in chips {
+                        button { class: "chip", onclick: move |_| app.ask(ask), "{ask}" }
+                    }
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "hero", id: "hero",
             div { class: "hero-mark", "🫔" }
@@ -286,17 +305,22 @@ fn CodeBlock(inner: String) -> Element {
     }
 }
 
-/// Given to what's drawn inside a factory's open ticket: what's said from there is for the
-/// ticket's dev, who wrote it, not for the session the page is on.
+/// Given to what's drawn inside something that's open over the page: what's said from there
+/// is for whoever wrote it, not for the session the page is on.
 #[derive(Clone, Copy, PartialEq)]
-pub struct ForDev;
+pub enum Aside {
+    /// In a factory's open ticket: the ticket's dev.
+    Dev,
+    /// In an open pull request: its reviewer.
+    Reviewer,
+}
 
 /// An artifact, drawn in place (see `openui`), with a bar to talk about, revise, save,
 /// open or enlarge it. While it streams in, it's drawn as far as it has come.
 #[component]
 pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> Element {
     let app = use_context::<App>();
-    let for_dev = try_use_context::<ForDev>().is_some();
+    let aside = try_use_context::<Aside>();
     let key = use_hook(|| format!("f{}", html::hash(&format!("{}", host::now_ms()))));
     let full = app.full.read().as_deref() == Some(key.as_str());
     let toggle = {
@@ -325,9 +349,12 @@ pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> El
     };
     let send = Callback::new(move |text: String| {
         // A review's artifact is its dev's: what it sends goes to that dev's conversation.
-        if for_dev {
+        if let Some(whose) = aside {
             app.close_full();
-            app.tell_dev(&text);
+            match whose {
+                Aside::Dev => app.tell_dev(&text),
+                Aside::Reviewer => app.ask_reviewer(&text),
+            }
             return;
         }
         let from_lesson = openui::lesson::parse(&text).is_some();
@@ -383,10 +410,10 @@ pub fn ArtifactBox(src: String, title: String, source: String, done: bool) -> El
                         onclick: move |_| {
                             app.close_full();
                             let ask = format!("Revise the \"{t2}\" artifact: ");
-                            if for_dev {
-                                app.write_to_dev(&ask);
-                            } else {
-                                app.set_input(ask);
+                            match aside {
+                                Some(Aside::Dev) => app.write_to_dev(&ask),
+                                Some(Aside::Reviewer) => app.write_to_reviewer(&ask),
+                                None => app.set_input(ask),
                             }
                         },
                         {icon(I::Edit)}

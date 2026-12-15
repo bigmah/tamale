@@ -15,6 +15,7 @@ mod html;
 mod icons;
 #[cfg(target_os = "macos")]
 mod macs;
+mod prs;
 #[cfg(not(target_arch = "wasm32"))]
 mod rail;
 mod review;

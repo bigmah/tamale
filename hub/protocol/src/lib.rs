@@ -182,6 +182,9 @@ pub struct Label {
     pub dev: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub factory: bool,
+    /// Whether it's its machine's pull requests (see tamale's `docs/prs.md`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prs: bool,
     /// Whether it's a worker: a session another one started to carry out a spec in a git
     /// worktree of its own.
     #[serde(default, skip_serializing_if = "is_false")]

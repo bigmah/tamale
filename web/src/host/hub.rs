@@ -271,8 +271,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(45);
 const ASKED: u64 = 1;
 
 /// Asks the machine session `sid` runs on for a session of its own: a new one in folder
-/// `dir` there (`what` is `session`), or its factory (`factory`), as `tamale web new` and
-/// `tamale web factory` would start one there. Asked of a session that's connected, over
+/// `dir` there (`what` is `session`), its factory (`factory`) or its pull requests (`prs`),
+/// as `tamale web new`, `tamale web factory` and `tamale web prs` would start one there. Asked of a session that's connected, over
 /// its own encrypted channel, since that's what there is of the machine to ask; what it
 /// starts is on the hub from the start. The answer is the new session's id on the hub.
 pub async fn start_through(sid: &str, what: &str, dir: &str) -> Result<String, String> {

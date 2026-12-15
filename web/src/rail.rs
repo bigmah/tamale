@@ -90,7 +90,10 @@ enum Doing {
 enum Kind {
     /// Looks after every other session: first, above the machines.
     Chef,
-    /// Hands tickets to devs: first on its machine, its devs after it.
+    /// Keeps its machine's pull requests: first there, so that what calls for the user in
+    /// them is seen.
+    Prs,
+    /// Hands tickets to devs: before its devs.
     Factory,
     Dev,
     /// One another session started to carry out a spec: among its machine's.
@@ -103,6 +106,7 @@ impl Kind {
     fn class(self) -> &'static str {
         match self {
             Kind::Chef => "chef",
+            Kind::Prs => "prs",
             Kind::Factory => "factory",
             Kind::Dev => "dev",
             Kind::Worker => "worker",
@@ -110,12 +114,14 @@ impl Kind {
         }
     }
 
-    /// Where it goes among its machine's: the factory, its devs, then the rest.
+    /// Where it goes among its machine's: the pull requests, the factory, its devs, then
+    /// the rest.
     fn rank(self) -> u8 {
         match self {
-            Kind::Chef | Kind::Factory => 0,
-            Kind::Dev => 1,
-            Kind::Worker | Kind::Session => 2,
+            Kind::Chef | Kind::Prs => 0,
+            Kind::Factory => 1,
+            Kind::Dev => 2,
+            Kind::Worker | Kind::Session => 3,
         }
     }
 }
@@ -129,6 +135,7 @@ struct Group {
     this: bool,
     /// Whether any of its sessions is connected (this machine always is).
     online: bool,
+    prs: bool,
     factory: bool,
     devs: usize,
     /// Its other sessions, workers among them.
@@ -146,6 +153,7 @@ impl Group {
             n => Some(format!("{n} {many}")),
         };
         [
+            self.prs.then(|| "pull requests".to_string()),
             self.factory.then(|| "factory".to_string()),
             count(self.devs, "dev", "devs"),
             count(self.sessions, "session", "sessions"),
@@ -339,6 +347,7 @@ fn machines(rows: &[Listed], this: &str, screens: &[Screen], there: &[HubSession
                     name: this.to_string(),
                     this: true,
                     online: true,
+                    prs: false,
                     factory: false,
                     devs: 0,
                     sessions: 0,
@@ -376,6 +385,7 @@ fn machines(rows: &[Listed], this: &str, screens: &[Screen], there: &[HubSession
                     name: host.to_string(),
                     this: false,
                     online: true,
+                    prs: false,
                     factory: false,
                     devs: 0,
                     sessions: 0,
@@ -420,6 +430,7 @@ fn machines(rows: &[Listed], this: &str, screens: &[Screen], there: &[HubSession
                 name: screen.name.clone(),
                 this: false,
                 online: screen.state == "live",
+                prs: false,
                 factory: false,
                 devs: 0,
                 sessions: 0,
@@ -486,12 +497,14 @@ impl Listed {
     }
 
     fn kind(&self) -> Kind {
-        let (chef, factory, dev, worker) = match self {
-            Listed::Here(s) => (s.chef, s.factory, s.dev, s.worker),
-            Listed::There(s) => (s.chef, s.factory, s.dev, s.worker),
+        let (chef, prs, factory, dev, worker) = match self {
+            Listed::Here(s) => (s.chef, s.prs, s.factory, s.dev, s.worker),
+            Listed::There(s) => (s.chef, s.prs, s.factory, s.dev, s.worker),
         };
         if chef {
             Kind::Chef
+        } else if prs {
+            Kind::Prs
         } else if factory {
             Kind::Factory
         } else if dev {
@@ -559,7 +572,7 @@ impl Listed {
         }
     }
 
-    /// What it's called: a chef and the factory by what they are, any other by what it
+    /// What it's called: a chef, the factory and the pull requests by what they are, any other by what it
     /// was first asked (a dev, the ticket it has), or else its folder.
     fn title(&self) -> String {
         let title = match self {
@@ -569,6 +582,7 @@ impl Listed {
         match self.kind() {
             Kind::Chef => return "tamale chef".into(),
             Kind::Factory => return "tamale factory".into(),
+            Kind::Prs => return "Pull requests".into(),
             _ => {}
         }
         if !title.is_empty() {
@@ -583,14 +597,14 @@ impl Listed {
     /// The line under its title: what it's doing or where it stands, then where it is. It's
     /// under its machine's name, so that isn't said again. A dev is called by its ticket, so
     /// the line says which project it's in; one with no ticket is called by its project
-    /// already, and the factory by what it is.
+    /// already, and the factory and the pull requests by what they are.
     fn meta(&self) -> String {
         let line = |parts: &[&str]| {
             let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
             said.join(" · ")
         };
         let kind = self.kind();
-        let under = matches!(kind, Kind::Factory | Kind::Dev);
+        let under = matches!(kind, Kind::Prs | Kind::Factory | Kind::Dev);
         let path = short_path(&self.cwd());
         let ticket = match self {
             Listed::Here(session) => !session.title.is_empty(),
@@ -614,6 +628,7 @@ impl Listed {
                 };
                 line(&[what, &place])
             }
+            _ if kind == Kind::Prs && doing == Doing::Idle => "None need you".into(),
             _ if doing == Doing::Busy => line(&["Working", &place]),
             // What one on another machine runs, as the hub's page says.
             Listed::There(there) => line(&[&place, &there.model]),
@@ -706,8 +721,9 @@ pub struct Rail {
     ending: Signal<HashSet<Which>>,
     asking: Signal<Option<Ask>>,
     new: Signal<New>,
-    /// Whether this machine's factory is being started.
-    starting_factory: Signal<bool>,
+    /// Whether this machine's factory, or the session that keeps its pull requests, is
+    /// being started.
+    starting_here: Signal<Option<Kind>>,
     /// The list's width, if it was dragged, and whether it's put away.
     width: Signal<Option<f64>>,
     off: Signal<bool>,
@@ -744,7 +760,7 @@ impl Rail {
             ending: Signal::new(HashSet::new()),
             asking: Signal::new(None),
             new: Signal::new(New::default()),
-            starting_factory: Signal::new(false),
+            starting_here: Signal::new(None),
             width: Signal::new(host::store_get("rail").and_then(|v| v.as_f64())),
             off: Signal::new(host::store_get("railOff").and_then(|v| v.as_bool()) == Some(true)),
             drag: Signal::new(None),
@@ -1180,8 +1196,11 @@ impl Rail {
                 for session in self.there.peek().iter().flatten() {
                     // A worker's is a worktree of its own, and a factory's is the board's;
                     // a standby's is the home folder it waits in, which is no project.
-                    let project =
-                        !(session.chef || session.worker || session.factory || session.standby);
+                    let project = !(session.chef
+                        || session.worker
+                        || session.factory
+                        || session.prs
+                        || session.standby);
                     let whole = session.cwd.starts_with(['~', '/']);
                     if session.host == host && project && whole && !folders.contains(&session.cwd) {
                         folders.push(session.cwd.clone());
@@ -1422,8 +1441,8 @@ impl Rail {
         asked_among(self.there.peek().as_deref().unwrap_or_default(), host)
     }
 
-    /// Starts a session on another machine (`what` is `session`, in `dir` there) or its
-    /// factory (`factory`), and goes to it once the hub lists it.
+    /// Starts a session on another machine (`what` is `session`, in `dir` there), its
+    /// factory (`factory`) or the one with its pull requests (`prs`), and goes to it once the hub lists it.
     fn start_there(mut self, host: String, what: &'static str, dir: String) {
         // What went wrong is said where it was asked: in the box, or over the list.
         let mut say = move |why: String| {
@@ -1489,19 +1508,21 @@ impl Rail {
         });
     }
 
-    /// Goes to another machine's factory, having it started if it isn't running.
-    fn open_factory_on(mut self, host: String) {
+    /// Goes to another machine's factory, or to its pull requests (`kind`), having the
+    /// session started if it isn't running.
+    fn open_only_on(mut self, host: String, kind: Kind) {
         self.menu.set(None);
         let running = self
             .there
             .peek()
             .iter()
             .flatten()
-            .find(|session| session.host == host && session.factory && session.online)
-            .cloned();
+            .filter(|session| session.host == host && session.online)
+            .map(|session| Listed::There(session.clone()))
+            .find(|session| session.kind() == kind);
         match running {
-            Some(factory) => self.open(Listed::There(factory)),
-            None => self.start_there(host, "factory", String::new()),
+            Some(session) => self.open(session),
+            None => self.start_there(host, kind.class(), String::new()),
         }
     }
 
@@ -1626,40 +1647,45 @@ impl Rail {
         }
     }
 
-    // ------------------------------------------------------------ the factory
+    // ------------------------------------------------------------ the factory, the pull requests
 
-    /// This machine's factory, if the list has it.
-    fn factory(self) -> Option<Session> {
-        self.sessions
+    pub fn open_factory(self) {
+        self.open_only(Kind::Factory);
+    }
+
+    pub fn open_prs(self) {
+        self.open_only(Kind::Prs);
+    }
+
+    /// Goes to the one session of its `kind` this machine has (its factory, its pull
+    /// requests), starting it if it isn't running: the menu's, and the buttons on its card.
+    fn open_only(mut self, kind: Kind) {
+        self.menu.set(None);
+        if self.starting_here.peek().is_some() {
+            return;
+        }
+        let running = self
+            .sessions
             .peek()
             .iter()
             .flatten()
-            .find(|s| s.factory)
-            .cloned()
-    }
-
-    /// Goes to this machine's factory, starting it if it isn't running: the menu's, and
-    /// the button under the list.
-    pub fn open_factory(mut self) {
-        self.menu.set(None);
-        if *self.starting_factory.peek() {
-            return;
-        }
-        if let Some(factory) = self.factory() {
-            return self.open(Listed::Here(factory));
+            .map(|session| Listed::Here(session.clone()))
+            .find(|session| session.kind() == kind);
+        if let Some(session) = running {
+            return self.open(session);
         }
         self.problem.set(None);
-        self.starting_factory.set(true);
+        self.starting_here.set(Some(kind));
         // Started from a session of this machine's, it runs on that session's backend.
         let from = match self.on_screen() {
             Some(Which::Here(id)) => Some(id),
             _ => None,
         };
         self.run(async move {
-            let started = host::start_factory(from).await;
+            let started = host::start_only(kind.class(), from).await;
             // Listed before the button says it's running.
             self.list().await;
-            self.starting_factory.set(false);
+            self.starting_here.set(None);
             if let Err(why) = started {
                 self.problem.set(Some(why));
             }
@@ -1817,7 +1843,7 @@ fn order(sessions: &mut [Session]) {
 
 /// The list, in the hub page's order: chefs, which stand above the machines; then this
 /// machine's sessions; then each of the key's other machines', by name. On each machine its
-/// factory comes first, then its devs, then the rest by folder, those that are gone last.
+/// pull requests come first, then its factory, its devs, then the rest by folder, those that are gone last.
 /// One of this machine's that the hub lists too is reached directly, so it's listed once,
 /// as this machine's; what this machine runs that tamale doesn't list (a session kept to
 /// its terminal) goes with the rest of this machine's.
@@ -2026,6 +2052,7 @@ fn groups(rows: &[Listed], this: &str) -> Vec<Option<Group>> {
             Some(Group {
                 this: host == this,
                 online: host == this || on.iter().any(|r| r.doing() != Doing::Offline),
+                prs: kinds(&[Kind::Prs]) > 0,
                 factory: kinds(&[Kind::Factory]) > 0,
                 devs: kinds(&[Kind::Dev]),
                 sessions: kinds(&[Kind::Worker, Kind::Session]),
@@ -2349,6 +2376,8 @@ fn macs_asked() -> Element {
 #[derive(Clone, PartialEq, Debug)]
 enum Chosen {
     Name,
+    /// Another machine's pull requests: this one's have a button.
+    Prs,
     Isolate,
     ClearOffline,
     #[cfg(target_os = "macos")]
@@ -2386,12 +2415,14 @@ fn MachineCard(
     let isolated = *rail.isolated.read();
     let stage = *rail.stage.read();
     let starting = !card.host.is_empty() && rail.starting.read().contains(&card.host);
-    let starting_factory = this && *rail.starting_factory.read();
+    let starting_here = rail.starting_here.read().filter(|_| this);
+    let starting_factory = starting_here == Some(Kind::Factory);
+    let starting_prs = starting_here == Some(Kind::Prs);
     // Read here so what can be asked of it follows the hub's list.
     let _ = rail.there.read();
     // Something there is connected to ask for a session: always so here.
     let reach = this || (!card.host.is_empty() && rail.asked_on(&card.host).is_some());
-    let has_factory = group.factory;
+    let (has_factory, has_prs) = (group.factory, group.prs);
     let summary = group.summary();
     // Under its name: what its sessions call it, where that isn't what it's called here,
     // and what runs there.
@@ -2440,7 +2471,8 @@ fn MachineCard(
         "tamale on {name} isn't on your hub to ask. Open the app there, with the same hub key (or run `tamale standby` on it, or put a session of its on your hub), and this starts things there"
     );
     let (fold_key, name_key, menu_key) = (key.clone(), key.clone(), key.clone());
-    let (new_host, factory_host) = (card.host.clone(), card.host.clone());
+    let (new_host, factory_host, prs_host) =
+        (card.host.clone(), card.host.clone(), card.host.clone());
     let (new_name, shown_name) = (name.clone(), name.clone());
     let screen_id = screen.as_ref().map(|screen| screen.id.clone());
     let named_screen = screen_id.clone();
@@ -2453,6 +2485,7 @@ fn MachineCard(
         rail.menu.set(None);
         match chosen {
             Chosen::Name => rail.name(&chosen_key, &chosen_name),
+            Chosen::Prs => rail.open_only_on(prs_host.clone(), Kind::Prs),
             Chosen::Isolate => rail.ask_isolate(),
             Chosen::ClearOffline => {
                 rail.asking.set(Some(Ask::Clear(chosen_offline.clone())));
@@ -2593,12 +2626,23 @@ fn MachineCard(
                             if this {
                                 rail.open_factory();
                             } else {
-                                rail.open_factory_on(factory_host.clone());
+                                rail.open_only_on(factory_host.clone(), Kind::Factory);
                             }
                         },
                         {icon(I::Board)}
                     }
                     if this {
+                        button {
+                            r#type: "button",
+                            class: if has_prs { "machine-tool prs on" } else { "machine-tool prs" },
+                            id: "start-prs",
+                            disabled: starting_here.is_some(),
+                            "aria-busy": if starting_prs { "true" } else { "false" },
+                            title: if starting_prs { "Starting…" } else { "Your pull requests: what needs you, what's new, and a reviewer for each  ⇧⌘P" },
+                            "aria-label": "Your pull requests",
+                            onclick: move |_| rail.open_prs(),
+                            {icon(I::Pull)}
+                        }
                         button {
                             r#type: "button",
                             class: if isolated { "machine-tool lock on" } else { "machine-tool lock" },
@@ -2628,6 +2672,9 @@ fn MachineCard(
                 if menu {
                     div { class: "machine-menu", role: "menu", "aria-label": "{name}",
                         MenuRow { label: "Rename…", onchoose: { let mut choose = choose.clone(); move |_| choose(Chosen::Name) } }
+                        if !this && reach {
+                            MenuRow { label: "Its pull requests", onchoose: { let mut choose = choose.clone(); move |_| choose(Chosen::Prs) } }
+                        }
                         {screen_rows(&card, isolated, choose.clone())}
                         if this {
                             MenuRow {
@@ -3288,6 +3335,7 @@ mod tests {
             chef,
             dev: false,
             factory: false,
+            prs: false,
             worker: false,
             note: String::new(),
             needs: false,
@@ -3622,6 +3670,25 @@ mod tests {
             Listed::There(there("x", "laptop", "~/dev/x", change)).meta()
         };
         assert_eq!(meta_of(&|s| s.factory = true), "The board and its devs");
+        // The pull requests a machine keeps come before its factory, and say what needs you.
+        assert_eq!(meta_of(&|s| s.prs = true), "None need you");
+        let mut with = sessions.to_vec();
+        with.push(there("p1", "laptop", "~", &|s| {
+            s.prs = true;
+            s.title = "what needs me?".into();
+            s.note = "2 need you · 1 new".into();
+            s.needs = true;
+        }));
+        let with = listed(&[], &with, "desk");
+        let kinds: Vec<&str> = with[..3].iter().map(|row| row.kind().class()).collect();
+        assert_eq!(kinds, ["chef", "prs", "factory"]);
+        let pulls = (with[1].title(), with[1].meta(), with[1].doing());
+        let said = ("Pull requests".into(), "2 need you · 1 new".into());
+        assert_eq!(pulls, (said.0, said.1, Doing::Approval));
+        assert_eq!(
+            groups(&with, "desk")[1].as_ref().unwrap().summary(),
+            "pull requests · factory · 1 dev · 3 sessions"
+        );
         assert_eq!(
             meta_of(&|s| {
                 s.approval = true;

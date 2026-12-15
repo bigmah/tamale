@@ -936,6 +936,8 @@ fn Composer() -> Element {
         "Ask the chef about your sessions…"
     } else if factory {
         "Ask the factory…"
+    } else if *app.is_prs.read() {
+        "Ask about these…"
     } else {
         "Ask tamale anything…"
     };

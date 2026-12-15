@@ -67,8 +67,8 @@ app gave the machine) is carried over to the new one.
 
 ## Starting sessions on another machine
 
-[The desktop app](web.md#starting-on-another-machine) starts a session, or the factory, on
-any machine that's on your hub: **+** and the board on that machine's card. The request
+[The desktop app](web.md#starting-on-another-machine) starts a session, the factory or
+your [pull requests](prs.md) on any machine that's on your hub, from that machine's card. The request
 goes to that machine over an encrypted channel of its own, as a prompt typed there would,
 so the hub can't make one up or read where it's for; the tamale there starts the session in
 the folder asked for, connected to the hub, and says which one it is. Whoever holds the key

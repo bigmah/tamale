@@ -29,6 +29,9 @@ pub enum ScreenEvent {
     /// Someone wants this session to start the factory (`tamale web factory <id>`).
     #[cfg(unix)]
     Factory(crate::background::FactoryReply),
+    /// The same for this machine's pull requests (`tamale web prs <id>`).
+    #[cfg(unix)]
+    Prs(crate::background::FactoryReply),
     Quit,
 }
 
@@ -127,6 +130,7 @@ impl Screen {
                 HostEvent::Changed => ScreenEvent::Changed,
                 HostEvent::Web(reply) => ScreenEvent::Web(reply),
                 HostEvent::Factory(reply) => ScreenEvent::Factory(reply),
+                HostEvent::Prs(reply) => ScreenEvent::Prs(reply),
                 HostEvent::Quit => ScreenEvent::Quit,
             }),
         }

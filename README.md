@@ -96,6 +96,7 @@ Want your own hub? See the [self-hosting guide](docs/self-hosting.md).
 | [Remote access](docs/remote-access.md) | Using tamale-hub, and what its encryption covers |
 | [The chef](docs/chef.md) | One agent that knows what all your sessions are doing |
 | [The factory](docs/factory.md) | A board of tickets, and devs that work them and ship on your go |
+| [Pull requests](docs/prs.md) | An inbox of the ones on GitHub that need you, and a reviewer to ask about each. Read only |
 | [Self-hosting](docs/self-hosting.md) | Running your own tamale-hub |
 | [iOS app](docs/ios.md) | The iPhone app |
 | [Development](docs/development.md) | Building, testing, benchmarks and the code layout |

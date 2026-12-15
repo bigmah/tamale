@@ -65,6 +65,9 @@ pub enum ToServer {
     /// factory then runs on that session's backend: for `tamale web factory <id>`, which
     /// the desktop app runs with the session it has on screen.
     Factory,
+    /// The same for this machine's pull requests, as `/prs` would, for `tamale web prs
+    /// <id>`. Last, so that an older session still reads the others.
+    Prs,
 }
 
 /// From server to client. `Refused` stays the first variant; see [`ToServer`].
@@ -124,6 +127,8 @@ pub struct Kind {
     pub chef: bool,
     pub dev: bool,
     pub factory: bool,
+    /// This machine's pull requests (`tamale prs`).
+    pub prs: bool,
     pub worker: bool,
     /// This machine's standby: no session to show, but what answers when another machine
     /// asks this one to start something (see [`running_standby`]).
@@ -142,12 +147,17 @@ pub fn hold_factory_lock() -> Result<std::fs::File> {
     hold_lock_in(&dir()?, "factory")
 }
 
+/// And for its pull requests: the only writer of the inbox.
+pub fn hold_prs_lock() -> Result<std::fs::File> {
+    hold_lock_in(&dir()?, "prs")
+}
+
 /// And for its standby: one is all it takes to be asked.
 pub fn hold_standby_lock() -> Result<std::fs::File> {
     hold_lock_in(&dir()?, "standby")
 }
 
-/// Takes the lock that makes a machine's `what` (`chef`, `factory` or `standby`) its only
+/// Takes the lock that makes a machine's `what` (`chef`, `factory`, `prs` or `standby`) its only
 /// one.
 fn hold_lock_in(dir: &Path, what: &str) -> Result<std::fs::File> {
     let path = dir.join(format!("{what}.lock"));
@@ -162,6 +172,9 @@ fn hold_lock_in(dir: &Path, what: &str) -> Result<std::fs::File> {
         // The standby isn't somewhere to go: asking for it again finds it running.
         Err(std::fs::TryLockError::WouldBlock) if what == "standby" => {
             bail!("a tamale standby is already running on this machine")
+        }
+        Err(std::fs::TryLockError::WouldBlock) if what == "prs" => {
+            bail!("your pull requests are already open on this machine; `tamale prs` goes to them")
         }
         Err(std::fs::TryLockError::WouldBlock) => {
             bail!("a tamale {what} is already running on this machine; `tamale {what}` goes to it")
@@ -185,6 +198,14 @@ pub fn running_factory() -> Option<u32> {
     list()
         .into_iter()
         .find(|s| s.factory && s.id != std::process::id())
+        .map(|s| s.id)
+}
+
+/// The session that keeps this machine's pull requests, other than this process.
+pub fn running_prs() -> Option<u32> {
+    list()
+        .into_iter()
+        .find(|s| s.prs && s.id != std::process::id())
         .map(|s| s.id)
 }
 

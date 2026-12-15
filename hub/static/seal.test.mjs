@@ -52,7 +52,7 @@ const shown = withLabels(
   { host: 'h', cwd: '~/x', model: 'label-model', sid: 'forged', open: 'javascript:alert(1)' },
   { title: 't', online: false, approval: true, encrypted: false },
 );
-const plain = { chef: false, factory: false, dev: false, worker: false, standby: false, note: '', needs: false, encrypted: true };
+const plain = { chef: false, factory: false, prs: false, dev: false, worker: false, standby: false, note: '', needs: false, encrypted: true };
 assert.deepEqual(shown, {
   sid: 'real', open: '/open/real', online: true, approval: false,
   host: 'h', cwd: '~/x', title: 't', model: 'label-model', ...plain,
@@ -122,6 +122,12 @@ assert.equal(metaOf(on('f', 'laptop', '~', { factory: true })), 'The board and i
 assert.equal(metaOf(on('s', 'laptop', '~/dev/x', { approval: true, busy: true })), 'Needs approval');
 assert.equal(metaOf(on('s', 'laptop', '~/dev/x', { note: 'Needs sign-in', needs: true })), 'Needs sign-in · dev/x');
 assert.equal(groupOf(on('s', '', '~')), 'Another machine');
+// The pull requests a machine keeps come before its factory, and say what needs the user.
+const pulls = on('p1', 'laptop', '~', { prs: true, title: 'what needs me?', note: '2 need you · 1 new', needs: true });
+assert.deepEqual(ordered([...list, pulls]).slice(0, 3).map(kindOf), ['chef', 'prs', 'factory']);
+assert.deepEqual([titleOf(pulls), metaOf(pulls), stateOf(pulls)], ['Pull requests', '2 need you · 1 new', 'approval']);
+assert.equal(machineOf('laptop', [...list, pulls]).what, 'pull requests · factory · 1 dev · 3 sessions');
+assert.equal(metaOf(on('p', 'laptop', '~', { prs: true })), 'None need you');
 
 // A session gets a key's secret only if the hub let it in with that key. Its `mid` isn't enough.
 const held = { mid: v.mid, id: v.id };

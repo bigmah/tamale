@@ -287,6 +287,20 @@ impl App {
                     }
                     .boxed()
                 }
+                "prs" => {
+                    if let Some(prs) = crate::background::running_prs() {
+                        return futures::future::ready(started(Ok(prs))).boxed();
+                    }
+                    let (args, env) = self.prs_start();
+                    async move {
+                        started(
+                            crate::background::client::start_prs(args, &env)
+                                .await
+                                .map_err(|e| format!("Couldn't open the pull requests: {e:#}")),
+                        )
+                    }
+                    .boxed()
+                }
                 "session" => {
                     let dir = match start_folder(dir) {
                         Ok(dir) => dir,
@@ -443,9 +457,9 @@ impl App {
         frame.render_widget(Paragraph::new(lines), area);
     }
 
-    /// Splits the chat's area for the board panel, on a terminal wide enough for it.
+    /// Splits the chat's area for the board panel (or the inbox's, see `prs`), on a terminal wide enough for it.
     pub(super) fn factory_panel_split(&self, area: Rect, full_width: u16) -> (Rect, Option<Rect>) {
-        if self.factory.is_none() || full_width < PANEL_MIN_TERMINAL {
+        if (self.factory.is_none() && !self.is_prs()) || full_width < PANEL_MIN_TERMINAL {
             return (area, None);
         }
         let [chat, _gap, panel] = Layout::horizontal([

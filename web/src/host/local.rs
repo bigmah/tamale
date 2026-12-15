@@ -381,27 +381,29 @@ pub async fn start_session(typed: &str, remote: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts this machine's factory on screen, starting it first if it isn't running: a
-/// machine has one, and `tamale web factory` finds it or starts it. Started with a session
-/// of this machine's on screen (`from`), it's that session that starts it, so the factory
-/// runs on the backend that session has.
-pub async fn start_factory(from: Option<u32>) -> Result<(), String> {
+/// Puts this machine's factory (`what` is `factory`) or its pull requests (`prs`) on
+/// screen, starting the session first if it isn't running: a machine has one of each, and
+/// `tamale web factory` or `tamale web prs` finds it or starts it. Started with a session
+/// of this machine's on screen (`from`), it's that session that starts it, so it runs on
+/// the backend that session has.
+pub async fn start_only(what: &str, from: Option<u32>) -> Result<(), String> {
     let home = home_dir().filter(|home| home.is_dir());
     let from = from.map(|id| id.to_string());
-    let mut args = vec!["web", "factory"];
+    let mut args = vec!["web", what];
     args.extend(from.as_deref());
     let url = tamale(&args, home.clone()).await?;
-    let factory = sessions()
-        .await
-        .ok()
-        .and_then(|listed| listed.into_iter().find(|s| s.factory));
-    let cwd = factory
+    let started = sessions().await.ok().and_then(|listed| {
+        listed
+            .into_iter()
+            .find(|s| if what == "prs" { s.prs } else { s.factory })
+    });
+    let cwd = started
         .as_ref()
         .map(|s| s.cwd.clone())
         .or(home)
         .unwrap_or_default();
     let mut place = place_at(&url, &cwd).ok_or_else(|| unread(&url))?;
-    place.session = factory.map(|s| s.id);
+    place.session = started.map(|s| s.id);
     super::show(place);
     Ok(())
 }

@@ -13,9 +13,10 @@ mod tests;
 pub const HELP: &str = "usage: tamale [--backend <kind>] [--add-dir <path>] [--config <path>] [--model <id>] [--effort <level>] [--thinking <mode>] [-c | -r] [--foreground] [--remote] [-p <prompt> [--yes]]
        tamale chef [off]
        tamale factory
+       tamale prs
        tamale dev
        tamale ls [--json] | attach [<id>] | kill <id>
-       tamale web <id> | web new [--remote] | web factory [<id>] | web standby
+       tamale web <id> | web new [--remote] | web factory [<id>] | web prs [<id>] | web standby
        tamale standby [off]
        tamale tickets add < tickets.json | tickets list [<status>] | tickets show <id>
        tamale tickets edit <id> < fields.json | tickets rm <id>
@@ -27,6 +28,9 @@ chef              Talk to the tamale chef, which looks after all your sessions, 
 chef off          Stop the chef, wherever it runs (it stays saved).
 factory           Run the tamale factory: a board of tickets and the devs that work them
                   (or go back to it if it's running).
+prs               Open your pull requests: an inbox of the ones on GitHub that have to do
+                  with you, each with its change to read and a reviewer to ask about it.
+                  It reads through the gh CLI and never writes to GitHub.
 dev               Start a dev here: a session that takes a ticket, has a worker do it in a
                   git worktree, and ships it on your go.
 ls                List the sessions running in the background.
@@ -37,6 +41,7 @@ web new           Start a session in the background here and print its page's ad
                   With --remote it's on your hub from the start.
 web factory       Print the factory's page's address, starting the factory if it isn't
                   running: on session <id>'s backend, given one.
+web prs           The same for your pull requests.
 standby           Keep this machine on your hub (TAMALE_HUB_KEY) so that your other
                   machines can start sessions and the factory here, whether or not any
                   session is running: starts the standby if it isn't running. The desktop
@@ -104,6 +109,8 @@ pub enum Web {
     /// The machine's factory, started if it isn't running: by this session, given one,
     /// so that it runs on that session's backend.
     Factory(Option<u32>),
+    /// The same for the machine's pull requests.
+    Prs(Option<u32>),
     /// Not a page at all: the machine's standby, started if it isn't running. It's under
     /// `web` with the rest of what the desktop app runs.
     Standby,
@@ -169,6 +176,8 @@ pub struct Cli {
     pub chef_off: bool,
     /// Be (or go back to) the tamale factory, which hands tickets to devs.
     pub factory: bool,
+    /// Be (or go back to) this machine's pull requests (see `prs`).
+    pub prs: bool,
     /// Be a dev, which takes tickets and sees them through.
     pub dev: bool,
     /// Be this machine's standby (`--standby`, which `tamale standby` starts a server
@@ -215,7 +224,7 @@ impl Cli {
             Some("web") => {
                 args.next();
                 let target = args.next().context(
-                    "web needs a session id (`tamale ls` lists them), new, factory or standby",
+                    "web needs a session id (`tamale ls` lists them), new, factory, prs or standby",
                 )?;
                 let web = match target.as_str() {
                     "new" => Web::New {
@@ -224,6 +233,10 @@ impl Cli {
                     "factory" => {
                         let from = args.next_if(|arg| arg.parse::<u32>().is_ok());
                         Web::Factory(from.and_then(|id| id.parse().ok()))
+                    }
+                    "prs" => {
+                        let from = args.next_if(|arg| arg.parse::<u32>().is_ok());
+                        Web::Prs(from.and_then(|id| id.parse().ok()))
                     }
                     "standby" => Web::Standby,
                     id => Web::Session(session_id(id)?),
@@ -271,6 +284,10 @@ impl Cli {
             Some("factory") => {
                 args.next();
                 cli.factory = true;
+            }
+            Some("prs" | "pr") => {
+                args.next();
+                cli.prs = true;
             }
             Some("dev") => {
                 args.next();

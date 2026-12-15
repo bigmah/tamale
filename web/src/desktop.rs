@@ -67,10 +67,11 @@ fn index() -> String {
     )
 }
 
-/// The menu items that start a session, go to the factory (starting it if need be), show
-/// the list of them or put it away, and ask for the list again now.
+/// The menu items that start a session, go to the factory or the pull requests (starting
+/// either if need be), show the list of them or put it away, and ask for the list again now.
 const NEW: &str = "new";
 const FACTORY: &str = "factory";
+const PRS: &str = "prs";
 const SESSIONS: &str = "sessions";
 const REFRESH: &str = "refresh";
 #[cfg(target_os = "macos")]
@@ -106,6 +107,12 @@ fn menu() -> Menu {
                 "Open Factory",
                 true,
                 "CmdOrCtrl+Shift+F".parse::<Accelerator>().ok(),
+            ),
+            &MenuItem::with_id(
+                PRS,
+                "Open Pull Requests",
+                true,
+                "CmdOrCtrl+Shift+P".parse::<Accelerator>().ok(),
             ),
             #[cfg(target_os = "macos")]
             &MenuItem::with_id(
@@ -223,6 +230,7 @@ fn Window() -> Element {
     use_muda_event_handler(move |event| match event.id().0.as_str() {
         NEW => rail.ask_new(),
         FACTORY => rail.open_factory(),
+        PRS => rail.open_prs(),
         #[cfg(target_os = "macos")]
         MACS => rail.open_macs(),
         SESSIONS => rail.toggle(),

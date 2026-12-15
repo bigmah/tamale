@@ -25,6 +25,8 @@ pub struct Session {
     /// A dev, which takes tickets, or the factory that hands them out.
     pub dev: bool,
     pub factory: bool,
+    /// Its machine's pull requests (`tamale prs`).
+    pub prs: bool,
     /// A worker, which another session started to carry out a spec, and that session's
     /// `sid` where the worker says (one from before it did says nothing).
     pub worker: bool,
@@ -154,6 +156,7 @@ pub fn sessions(list: &Value, keys: &Keys) -> Vec<Session> {
                 session.chef = label["chef"].as_bool().unwrap_or(false);
                 session.dev = label["dev"].as_bool().unwrap_or(false);
                 session.factory = label["factory"].as_bool().unwrap_or(false);
+                session.prs = label["prs"].as_bool().unwrap_or(false);
                 session.worker = label["worker"].as_bool().unwrap_or(false);
                 session.parent = text(&label, "parent");
                 // Either says so: the hub, which a standby told in the clear, or its label.

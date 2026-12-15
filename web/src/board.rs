@@ -1085,6 +1085,13 @@ impl App {
                 None => json!({}),
             };
         }
+        if self.is_prs() {
+            // A pull request's change is found as a ticket's is, by its id.
+            return match self.inbox.peek().open.clone() {
+                Some(id) => json!({ "ticket": id }),
+                None => json!({}),
+            };
+        }
         self.review.peek().picked.target.scope()
     }
 

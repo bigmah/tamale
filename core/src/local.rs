@@ -51,6 +51,9 @@ pub struct Status {
     /// Whether it's the tamale factory (`tamale factory`), which `/factory` goes to.
     #[serde(default)]
     pub factory: bool,
+    /// Whether it's this machine's pull requests (`tamale prs`), which `/prs` goes to.
+    #[serde(default)]
+    pub prs: bool,
     /// Whether it's a worker: a session another one started to carry out a spec.
     #[serde(default)]
     pub worker: bool,
@@ -91,6 +94,7 @@ mod tests {
             chef: false,
             dev: true,
             factory: false,
+            prs: false,
             worker: false,
             note: "Your verdict · T-3".into(),
             needs: true,

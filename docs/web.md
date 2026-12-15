@@ -352,11 +352,11 @@ for each **machine**. A machine is where the work of one place gets done, with a
 | Part | What's in it |
 | --- | --- |
 | *(no heading)* | A **chef**, which looks after the others: first, in amber. |
-| **A machine's name** | That machine's sessions: its [factory](factory.md) first, in teal; then its **devs**, each called by the ticket it has (its folder when it has none) and tagged `DEV`; then its other sessions, a [worker](tools.md#workers) among them, tagged `WORKER`. This machine's comes first in the app, marked *this machine*, then each of your other machines', by name. |
+| **A machine's name** | That machine's sessions: its [pull requests](prs.md) first, in violet; its [factory](factory.md), in teal; then its **devs**, each called by the ticket it has (its folder when it has none) and tagged `DEV`; then its other sessions, a [worker](tools.md#workers) among them, tagged `WORKER`. This machine's comes first in the app, marked *this machine*, then each of your other machines', by name. |
 
 A machine's heading says whether it's connected (a green square; hollow, and *offline*,
 when none of its sessions is), how many of its sessions wait for you (an amber count), and
-what runs there: `factory · 2 devs · 3 sessions`. Since every row is under its machine's
+what runs there: `pull requests · factory · 2 devs · 3 sessions`. Since every row is under its machine's
 name, a row's line doesn't say the machine again.
 
 A [worker](tools.md#workers) is listed under the session that started it, indented, for as
@@ -377,6 +377,7 @@ what can be done *there*:
 | A small screen | That machine's screen, if it's a Mac you've [added](#remote-macs): its picture on the card, live, and away again. A click on the picture opens it up beside the list to work on. Its dot is green while connected. |
 | **+** | A new session on that machine (⌘N for this one). Dim on a machine whose tamale isn't on your hub to ask; it says what that takes. |
 | The board | That machine's [factory](factory.md): starts it, or goes to it (teal while it runs). ⇧⌘F for this one. Dim where **+** is. |
+| The pull request | On this machine's card: your [pull requests](prs.md) (violet while it runs). ⇧⌘P. For another machine's, **Its pull requests** under ⋯. |
 | A lock | On this machine's card: [isolates it](remote-access.md#an-isolated-machine) from your others. |
 | ⋯ | **Rename…**, what's to do with its screen (**Add its screen…** on one that has none yet, else open, connect, disconnect, forget), **Clear offline** for one with sessions that are gone, and on this machine **Share this Mac's screen…**. |
 
@@ -400,6 +401,7 @@ where it is:
 | `T-3 · working`, `T-3 · shipping`, `T-3 · failed` | Where a dev is with its ticket. |
 | `Free`, `Free · shipped T-3` | A dev with nothing in hand. |
 | `1 for your verdict · 2 working · 1 failed` | The factory's board. `2 to start` or `Nothing to do` when nothing is under way. |
+| `2 need you · 1 new` | Your pull requests. `12 open` or `Nothing open` when none do, `Can't reach GitHub` when it can't be read. |
 | `Needs sign-in` | Its backend's login ran out (see [Backends](backends.md#when-a-sign-in-runs-out)). |
 | `Needs a backend` | It has none yet: choose one on its page. |
 | `Working · dev/api` | It's in the middle of a turn. |

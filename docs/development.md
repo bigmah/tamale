@@ -146,6 +146,11 @@ The agent:
   (`reach.rs`), a ticket drafted from a note (`draft.rs`: what's asked of a look-only run,
   and reading its answer), and a factory with made-up devs for looking at its page
   (`stand_in.rs`, with `fake_factory_page` and `fake_dev_page` in `src/web/tests.rs`)
+- `src/prs.rs`, `src/prs/`, `src/app/prs.rs` – pull requests: the desk that looks at GitHub and
+  answers the page and the agent, the only place `gh` runs (`gh.rs`, which can't write), what's
+  new and where it goes (`inbox.rs`), a pull request's code (`code.rs`), its reviewer and what
+  it may read (`reviewer.rs`), and a made-up GitHub for the tests and for looking at the page
+  (`stand_in.rs`, with `fake_prs_page` in `src/web/tests.rs`)
 
 In a browser:
 
@@ -158,7 +163,7 @@ In a browser:
 - `web/` – the `/web` app (Rust and Dioxus, with pullspace, the code view, drawn by it from
   the `pullspace` crate). A factory's board is `web/src/board.rs` (its state and what it
   asks of the factory) and `web/src/ui/factory.rs` (the columns, the dialogs, and a dev's
-  verdict card). One crate, two targets: compiled to WebAssembly by `build.rs` it's
+  verdict card), and the pull requests are `web/src/prs.rs` and `web/src/ui/prs.rs`. One crate, two targets: compiled to WebAssembly by `build.rs` it's
   the page; compiled for this machine (`cd web && cargo run --release`, or
   `web/bundle-desktop.sh`) it's the desktop app, the same components in a window, with the
   list of sessions a hub's page has beside them (`web/src/rail.rs`, with the hub's rules in

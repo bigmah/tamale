@@ -119,6 +119,7 @@ export function withLabels(session, label, status) {
     // What kind of session it is besides one in a project, and where it stands in a few
     // words ("T-3 · working"): what the list files it under and says of it.
     factory: label.factory === true,
+    prs: label.prs === true,
     dev: label.dev === true,
     worker: label.worker === true,
     // A machine's standby, which is there to be asked for sessions and isn't one: the list
@@ -145,7 +146,7 @@ export const listable = (sessions) => sessions.filter((s) => s.standby !== true)
 export const stateOf = (s) => (!s.online ? 'offline' : s.approval || s.needs ? 'approval' : s.busy ? 'busy' : 'idle');
 
 /** What kind of session it is: '' for an ordinary one, in a project. */
-export const kindOf = (s) => (s.chef ? 'chef' : s.factory ? 'factory' : s.dev ? 'dev' : s.worker ? 'worker' : '');
+export const kindOf = (s) => (s.chef ? 'chef' : s.prs ? 'prs' : s.factory ? 'factory' : s.dev ? 'dev' : s.worker ? 'worker' : '');
 
 /** The last two parts of a path: enough to tell projects apart in a narrow list. */
 export function shortPath(path) {
@@ -159,6 +160,7 @@ const folderOf = (path) => shortPath(path).split('/').pop() || '';
 export function titleOf(s) {
   if (s.chef) return 'tamale chef';
   if (s.factory) return 'tamale factory';
+  if (s.prs) return 'Pull requests';
   return s.title || folderOf(s.cwd) || 'New session';
 }
 
@@ -166,11 +168,11 @@ export function titleOf(s) {
  * The list's order, which only depends on what sessions are and where: rows that move when
  * one gets busy would be under the pointer one moment and gone the next, and would change
  * what Alt+1 means. The dots say what's going on. A chef, which looks after all the others,
- * comes first; then each machine, by name, with its factory first, then its devs, then its
- * other sessions. Gone ones sink, each to the end of its own machine's.
+ * comes first; then each machine, by name, with its pull requests first, then its factory,
+ * its devs, and its other sessions. Gone ones sink, each to the end of its own machine's.
  */
 export function ordered(sessions) {
-  const rank = (s) => (s.factory ? 0 : s.dev ? 1 : 2);
+  const rank = (s) => (s.prs ? 0 : s.factory ? 1 : s.dev ? 2 : 3);
   const by = (s) => (s.chef
     ? [0, '', 0, 0, '', s.sid]
     : [1, s.host || '', rank(s), s.online ? 0 : 1, s.cwd || '', s.sid]);
@@ -198,9 +200,10 @@ export function machineOf(name, sessions) {
   const on = sessions.filter((s) => groupOf(s) === name);
   const count = (n, one, many) => (n === 0 ? '' : n === 1 ? `1 ${one}` : `${n} ${many}`);
   const what = [
+    on.some((s) => s.prs) ? 'pull requests' : '',
     on.some((s) => s.factory) ? 'factory' : '',
     count(on.filter((s) => s.dev).length, 'dev', 'devs'),
-    count(on.filter((s) => !s.factory && !s.dev).length, 'session', 'sessions'),
+    count(on.filter((s) => !s.prs && !s.factory && !s.dev).length, 'session', 'sessions'),
   ];
   return {
     online: on.some((s) => s.online),
@@ -213,17 +216,18 @@ export function machineOf(name, sessions) {
  * The line under a session's title: what it's doing or where it stands, then where it is.
  * It's under its machine's name, so that isn't said again. A dev is called by its ticket,
  * so the line says which project it's in; one with no ticket is called by its project
- * already, and the factory by what it is.
+ * already, and the factory and the pull requests by what they are.
  */
 export function metaOf(s) {
   const state = stateOf(s);
-  const under = s.factory || s.dev;
+  const under = s.prs || s.factory || s.dev;
   const where = under ? (s.dev && s.title ? folderOf(s.cwd) : '') : shortPath(s.cwd);
   const line = (...parts) => parts.filter(Boolean).join(' · ');
   if (state === 'offline') return line('Offline', where);
   if (s.approval) return line('Needs approval', under ? where : '');
   if (s.note) return line(s.note, where);
   if (s.factory) return line(state === 'busy' ? 'Working' : 'The board and its devs', where);
+  if (s.prs && state !== 'busy') return 'None need you';
   if (state === 'busy') return line('Working', where);
   return line(where, s.model);
 }

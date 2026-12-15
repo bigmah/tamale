@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use serde_json::json;
 
 use super::panels::{Seam, Which};
-use super::thread::{ForDev, Prose};
+use super::thread::{Aside, Prose};
 use crate::app::{App, ago, spawn_session};
 use crate::board::{
     COLUMNS, Draft, Line, RepoPicker, SAY, Show, Step, Wanted, by_machine, column, dev_ticket,
@@ -1085,7 +1085,7 @@ fn DevCard(
 pub fn TicketDialog() -> Element {
     let mut app = use_context::<App>();
     // What's said from in here (an artifact's buttons, its Revise) is for the ticket's dev.
-    use_context_provider(|| ForDev);
+    use_context_provider(|| Aside::Dev);
     let open = app.board.read().open.clone();
     let mut feedback = use_signal(String::new);
     let mut refusing = use_signal(|| false);

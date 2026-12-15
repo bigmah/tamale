@@ -595,6 +595,7 @@ impl App {
                     .push(Entry::Error("Usage: /chef [on|off]".into())),
             },
             "/factory" => self.factory_command(),
+            "/prs" => self.prs_command(),
             "/dev" => self.dev_command(cmd["/dev".len()..].trim()),
             "/go" => self.verdict_command(true, ""),
             "/nogo" => self.verdict_command(false, cmd["/nogo".len()..].trim()),

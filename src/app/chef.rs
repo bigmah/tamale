@@ -488,7 +488,7 @@ impl App {
                 }
             };
             tokio::join!(run, collect);
-            let answer = last.as_deref().map(final_text).unwrap_or_default();
+            let answer = last.as_deref().map(agent::final_text).unwrap_or_default();
             match (answer.is_empty(), errors.is_empty()) {
                 (false, _) => (answer, false),
                 (true, false) => (errors.join("; "), true),
@@ -877,22 +877,6 @@ fn settle(history: &mut Vec<Message>) {
     }
 }
 
-/// The text of the last reply in `history`.
-fn final_text(history: &[Message]) -> String {
-    match history.last() {
-        Some(Message::Assistant { content, .. }) => content
-            .iter()
-            .filter_map(|c| match c {
-                AssistantContent::Text(t) => Some(t.text.trim()),
-                _ => None,
-            })
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-        _ => String::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,7 +900,7 @@ mod tests {
         ];
         settle(&mut history);
         assert_eq!(history.len(), 2);
-        assert_eq!(final_text(&history), "Looking.");
+        assert_eq!(agent::final_text(&history), "Looking.");
     }
 
     #[test]

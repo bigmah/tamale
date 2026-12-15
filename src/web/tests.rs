@@ -13,6 +13,7 @@ fn view(entries: &[Entry]) -> View<'_> {
         kitchen: None,
         dev: None,
         factory: None,
+        prs: None,
         reviews: Vec::new(),
     }
 }
@@ -1573,6 +1574,7 @@ async fn fake_chef_page() {
             kitchen: Some(kitchen.clone()),
             dev: None,
             factory: None,
+            prs: None,
             reviews: Vec::new(),
         }
     }
@@ -2022,6 +2024,127 @@ async fn fake_factory_page() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// The page of this machine's pull requests, over a made-up GitHub (see
+/// `prs::stand_in`): one in every place the inbox has, two more after TAMALE_FAKE_ARRIVE
+/// seconds (default 30), and a reviewer that answers without a model. Nothing is asked of
+/// the real GitHub. Prints `URL=<url>` and `OP=…` for what the page asks, and serves for
+/// TAMALE_FAKE_SECONDS (default 120). TAMALE_FAKE_EMPTY has none, and TAMALE_FAKE_DOWN
+/// can't reach GitHub once they're here.
+/// `cargo test --bin tamale fake_prs_page -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn fake_prs_page() {
+    use crate::prs::stand_in;
+    use std::time::Duration;
+    let setting = |name: &str, default: u64| -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let seconds = setting("TAMALE_FAKE_SECONDS", 120);
+    let empty = std::env::var_os("TAMALE_FAKE_EMPTY").is_some();
+    let github = stand_in::GitHub::new();
+    let (changed, mut changes) = mpsc::unbounded_channel();
+    let desk = github.desk(move |_| {
+        let _ = changed.send(());
+    });
+    desk.set_run(stand_in::reviewer(Duration::from_millis(1500)));
+    if !empty {
+        stand_in::fill(&github);
+        // What's in a followed repository when it's followed isn't new.
+        let follow = json!({ "op": "follow", "repo": "acme/api" });
+        desk.op(&follow).await.unwrap();
+    }
+    desk.check().await;
+    if std::env::var_os("TAMALE_FAKE_DOWN").is_some() {
+        *github.down.lock().unwrap() =
+            Some("gh isn't signed in. Run `gh auth login` on this machine.".into());
+        desk.check().await;
+    }
+    let lan = std::env::var_os("TAMALE_FAKE_LAN").is_some();
+    let mut server = Server::start(lan).await.unwrap();
+    let entries = vec![Entry::Info(
+        "Welcome! Type a request and press Enter. /help for commands.".into(),
+    )];
+    fn inbox<'a>(entries: &'a [Entry], desk: &crate::prs::Desk) -> View<'a> {
+        View {
+            status: Status {
+                project: "prs".into(),
+                cwd: "~".into(),
+                model: "Claude Opus 5.5".into(),
+                backend: "Anthropic API".into(),
+                signed_in: true,
+                mode: "auto".into(),
+                thinking: "adaptive".into(),
+                window: 200_000,
+                context: 9_000,
+                cost: 0.08,
+                prs: true,
+                asks: true,
+                ..Status::default()
+            },
+            prs: Some(desk.view()),
+            reviews: desk
+                .reviews()
+                .into_iter()
+                .map(|(ticket, root, base)| ReviewRoot { ticket, root, base })
+                .collect(),
+            ..view(entries)
+        }
+    }
+    server.sync(inbox(&entries, &desk));
+    fake_on_hub(
+        &mut server,
+        Label {
+            host: "fake-host".into(),
+            cwd: "~".into(),
+            model: "fake-model".into(),
+            prs: true,
+            ..Default::default()
+        },
+    );
+    println!("URL={}", server.url);
+    let end = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let arrive = tokio::time::sleep(Duration::from_secs(setting("TAMALE_FAKE_ARRIVE", 30)));
+    tokio::pin!(arrive);
+    let mut arrived = empty;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(end) => break,
+            _ = &mut arrive, if !arrived => {
+                arrived = true;
+                stand_in::arrive(&github);
+                desk.check().await;
+                println!("ARRIVED");
+            }
+            Some(()) = changes.recv() => server.sync(inbox(&entries, &desk)),
+            Some(event) = server.events.recv() => match event {
+                WebEvent::Connected(id) => {
+                    server.sync(inbox(&entries, &desk));
+                    server.welcome(id);
+                }
+                WebEvent::PrsOp { tab, seq, request } => {
+                    println!("OP={request}");
+                    let (desk, replier) = (desk.clone(), server.replier());
+                    tokio::spawn(async move {
+                        let reply = match desk.op(&request).await {
+                            Ok((message, page)) => {
+                                let page = page.map(|page| replier.drawn(page));
+                                json!({ "t": "prs_op", "seq": seq, "ok": true, "message": message, "page": page })
+                            }
+                            Err(error) => json!({ "t": "prs_op", "seq": seq, "ok": false, "error": error }),
+                        };
+                        replier.send(tab, reply.to_string());
+                    });
+                }
+                WebEvent::Send(text) => println!("SEND={text:?}"),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// A dev's page with work up for review: its ticket in the top bar, the review as its last

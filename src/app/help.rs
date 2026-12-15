@@ -125,6 +125,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "Go to the tamale factory, starting it if it isn't running: a board of tickets, and devs that work them (`tamale factory` does the same). Ask it to write tickets, take on devs and start work; its board is in /web",
     ),
     (
+        "/prs",
+        "Go to your pull requests, opening them if they aren't (`tamale prs` does the same): an inbox of the ones on GitHub that tag you, want your review or are yours, and of every new one in a repository you follow. Open one in /web to read its change and ask its reviewer. It reads through the gh CLI and never writes to GitHub",
+    ),
+    (
         "/dev [dir]",
         "Start a dev here, or in dir, and go to it (`tamale dev` does the same): a session that takes a ticket, has a worker do it in a git worktree, puts the result up for review, and ships it on your go",
     ),

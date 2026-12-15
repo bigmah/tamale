@@ -41,6 +41,16 @@ pub fn definitions_for(role: crate::agent::Role) -> Vec<ToolDefinition> {
             defs.push(ask::definition());
             with_descriptions(defs)
         }
+        Role::Prs => {
+            let mut defs = crate::prs::definitions();
+            defs.push(ask::definition());
+            with_descriptions(defs)
+        }
+        Role::Reviewer => {
+            let mut defs = definitions();
+            defs.retain(|d| crate::prs::reviewer::TOOLS.contains(&d.name.as_str()));
+            defs
+        }
         Role::Worker => {
             let mut defs = definitions();
             // A worker does its spec: it doesn't ask, start workers, or write tickets.
@@ -191,6 +201,7 @@ pub fn describe(name: &str, args: &Value) -> String {
     }
     if let Some(label) = crate::chef::describe(name, args)
         .or_else(|| crate::factory::describe(name, args))
+        .or_else(|| crate::prs::describe(name, args))
         .or_else(|| crate::dev::describe(name))
     {
         return label;
@@ -228,6 +239,7 @@ pub fn summarize(name: &str, args: &Value) -> String {
     };
     if let Some(summary) = crate::chef::summarize(name, args)
         .or_else(|| crate::factory::summarize(name, args))
+        .or_else(|| crate::prs::summarize(name, args))
         .or_else(|| crate::dev::summarize(name, args))
     {
         return summary;

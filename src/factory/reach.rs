@@ -384,6 +384,7 @@ mod tests {
             chef: false,
             dev: true,
             factory: false,
+            prs: false,
             worker: false,
             note: String::new(),
             needs: false,

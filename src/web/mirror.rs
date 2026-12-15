@@ -33,6 +33,8 @@ pub(super) struct Mirror {
     /// is only done again when one of them changed.
     factory_given: String,
     factory: String,
+    /// The inbox of pull requests, as it was sent.
+    prs: String,
     pub(super) artifacts: Arc<Mutex<Artifacts>>,
 }
 
@@ -108,6 +110,16 @@ impl Mirror {
             }
             self.factory_given = given;
         }
+        let prs = match &view.prs {
+            Some(prs) => json!({ "t": "prs", "prs": prs }).to_string(),
+            None => String::new(),
+        };
+        if prs != self.prs {
+            if !prs.is_empty() {
+                out.push(prs.clone());
+            }
+            self.prs = prs;
+        }
         let listed_as = &view.status.listed_as;
         self.hub_status = relay::HubStatus {
             busy: view.status.running || view.status.compacting,
@@ -148,6 +160,7 @@ impl Mirror {
                 self.kitchen.clone(),
                 self.dev.clone(),
                 self.factory.clone(),
+                self.prs.clone(),
             ])
             .filter(|m| !m.is_empty())
             .collect()

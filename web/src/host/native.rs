@@ -196,7 +196,7 @@ pub use super::hub::{
 };
 pub use super::local::{
     choose_folder, end_session, go_to, keep_standby, latest, open_address, open_session, place_at,
-    sessions, start_factory, start_session, tilde,
+    sessions, start_only, start_session, tilde,
 };
 pub use super::notify::{keep_listening, notify};
 

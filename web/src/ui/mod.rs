@@ -5,6 +5,7 @@ mod codebar;
 mod dock;
 pub(crate) mod factory;
 mod panels;
+mod prs;
 mod thread;
 mod voice;
 
@@ -143,7 +144,8 @@ fn on_key(app: App, key: &Key) -> bool {
         || app.mcp.peek().open
         || board.open.is_some()
         || board.draft.is_some()
-        || board.devs;
+        || board.devs
+        || app.inbox.peek().open.is_some();
     // A box open under the top bar has the keys first: Esc shuts it, and the effort
     // levels take the arrows, Enter and the digits.
     if app.pop.peek().is_some() {
@@ -179,6 +181,8 @@ fn on_key(app: App, key: &Key) -> bool {
             app.close_devs();
         } else if board.open.is_some() {
             app.close_ticket();
+        } else if app.inbox.peek().open.is_some() {
+            app.close_pull();
         } else if app.running() {
             app.send(json!({ "t": "interrupt" }), false);
             return true;
@@ -188,8 +192,8 @@ fn on_key(app: App, key: &Key) -> bool {
     if approval_key(app, key) || question_key(app, key) {
         return true;
     }
-    // A ticket that's open takes a few keys of its own, outside its fields.
-    if !key.in_field && !mod_ && !key.alt && app.ticket_key(&key.key) {
+    // A ticket that's open, or a pull request, takes a few keys of its own, outside its fields.
+    if !key.in_field && !mod_ && !key.alt && (app.ticket_key(&key.key) || app.pull_key(&key.key)) {
         return true;
     }
     // Typing anywhere that isn't a field goes to the prompt.
@@ -251,6 +255,7 @@ fn Page() -> Element {
     let view = *app.view.read();
     let chef = *app.chef.read();
     let factory = *app.is_factory.read();
+    let prs = *app.is_prs.read();
     let kitchen_open = *app.kitchen_open.read();
     let drawer = *app.kitchen_drawer.read();
     let main_class = match view {
@@ -313,6 +318,11 @@ fn Page() -> Element {
                     section { class: "board", id: "board", "aria-label": "Board", hidden: view == View::Chat,
                         factory::Board {}
                     }
+                } else if prs {
+                    // And the pull requests have their inbox there.
+                    section { class: "board inbox", id: "board", "aria-label": "Pull requests", hidden: view == View::Chat,
+                        prs::Inbox {}
+                    }
                 } else {
                     section {
                         class: if review.shown { "review shown" } else { "review" },
@@ -350,6 +360,7 @@ fn Page() -> Element {
                 factory::DevsDialog {}
                 factory::TrashDialog {}
             }
+            if prs { prs::PullDialog {} }
             // A ticket's repositories in a factory, and in any session the directory
             // `/add-dir` adds.
             factory::RepoPickerDialog {}
@@ -381,6 +392,15 @@ fn Topbar() -> Element {
     let status = app.status.read().clone().unwrap_or_default();
     let chef = *app.chef.read();
     let factory = *app.is_factory.read();
+    let prs = *app.is_prs.read();
+    // What's where a session has its code.
+    let beside = if factory {
+        "board"
+    } else if prs {
+        "pull requests"
+    } else {
+        "code"
+    };
     // A dev's ticket, while it has one.
     let ticket = app
         .dev
@@ -439,6 +459,8 @@ fn Topbar() -> Element {
     );
     let code_title = if factory {
         "Board  ⌘B".to_string()
+    } else if prs {
+        "Pull requests  ⌘B".to_string()
     } else if changes.files > 0 {
         format!(
             "Code · {} file{} changed, +{} −{}  ⌘B",
@@ -474,6 +496,7 @@ fn Topbar() -> Element {
                     "tamale"
                     if chef { " " span { class: "brand-chef", "chef" } }
                     if factory { " " span { class: "brand-chef", "factory" } }
+                    if prs { " " span { class: "brand-chef", "pull requests" } }
                     if status.dev { " " span { class: "brand-dev", "dev" } }
                 }
             }
@@ -496,10 +519,10 @@ fn Topbar() -> Element {
             // board is where the code would be.
             div { class: "viewsw", id: "viewsw", role: "group", "aria-label": "Layout",
                 button { id: "view-chat", class: if view == View::Chat { "on" }, title: "Chat", "aria-label": "Chat", "aria-pressed": "{view == View::Chat}", onclick: switch(View::Chat), {icon(I::Chat)} }
-                button { id: "view-split", class: if view == View::Split { "on" }, title: if factory { "Chat and board, side by side" } else { "Chat and code, side by side" }, "aria-label": if factory { "Chat and board, side by side" } else { "Chat and code, side by side" }, "aria-pressed": "{view == View::Split}", onclick: switch(View::Split), {icon(I::Split)} }
-                button { id: "view-code", class: if view == View::Code { "on" }, title: "{code_title}", "aria-label": if factory { "Board" } else { "Code" }, "aria-pressed": "{view == View::Code}", onclick: switch(View::Code),
-                    if factory { {icon(I::Board)} } else { {icon(I::Code)} }
-                    span { class: "viewsw-n", id: "changes-n", hidden: changes.files == 0 || factory, "{count}" }
+                button { id: "view-split", class: if view == View::Split { "on" }, title: "Chat and {beside}, side by side", "aria-label": "Chat and {beside}, side by side", "aria-pressed": "{view == View::Split}", onclick: switch(View::Split), {icon(I::Split)} }
+                button { id: "view-code", class: if view == View::Code { "on" }, title: "{code_title}", "aria-label": if factory { "Board" } else if prs { "Pull requests" } else { "Code" }, "aria-pressed": "{view == View::Code}", onclick: switch(View::Code),
+                    if factory { {icon(I::Board)} } else if prs { {icon(I::Pull)} } else { {icon(I::Code)} }
+                    span { class: "viewsw-n", id: "changes-n", hidden: changes.files == 0 || factory || prs, "{count}" }
                 }
             }
             div { class: "spacer" }
@@ -589,8 +612,8 @@ fn Topbar() -> Element {
             button {
                 class: "iconbtn endbtn",
                 id: "end-session",
-                title: if chef { "Stop the chef  /quit" } else if factory { "Stop the factory  /quit" } else { "Close this session  /quit" },
-                "aria-label": if chef { "Stop the chef" } else if factory { "Stop the factory" } else { "Close this session" },
+                title: if chef { "Stop the chef  /quit" } else if factory { "Stop the factory  /quit" } else if prs { "Stop watching your pull requests  /quit" } else { "Close this session  /quit" },
+                "aria-label": if chef { "Stop the chef" } else if factory { "Stop the factory" } else if prs { "Stop watching your pull requests" } else { "Close this session" },
                 disabled: ending.sent,
                 onclick: move |_| app.open_end_dialog(),
                 {icon(I::Power)}

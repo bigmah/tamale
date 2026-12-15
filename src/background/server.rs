@@ -57,6 +57,8 @@ pub enum HostEvent {
     Web(WebReply),
     /// Someone asked this session to start the factory ([`ToServer::Factory`]).
     Factory(FactoryReply),
+    /// Or its pull requests ([`ToServer::Prs`]).
+    Prs(FactoryReply),
     Quit,
 }
 
@@ -73,6 +75,7 @@ enum Incoming {
     Disconnected(u64),
     Web(WebReply),
     Factory(FactoryReply),
+    Prs(FactoryReply),
     Quit,
 }
 
@@ -121,6 +124,7 @@ impl Host {
             self.status.chef = kind.chef;
             self.status.dev = kind.dev;
             self.status.factory = kind.factory;
+            self.status.prs = kind.prs;
             self.status.worker = kind.worker;
             self.status.standby = kind.standby;
             self.write_status();
@@ -172,6 +176,7 @@ impl Host {
                 chef: false,
                 dev: false,
                 factory: false,
+                prs: false,
                 worker: false,
                 note: String::new(),
                 needs: false,
@@ -241,6 +246,7 @@ impl Host {
             }
             Incoming::Web(reply) => HostEvent::Web(reply),
             Incoming::Factory(reply) => HostEvent::Factory(reply),
+            Incoming::Prs(reply) => HostEvent::Prs(reply),
             Incoming::Quit => {
                 self.quit = true;
                 HostEvent::Quit
@@ -326,6 +332,7 @@ impl Host {
             chef: self.status.chef,
             dev: self.status.dev,
             factory: self.status.factory,
+            prs: self.status.prs,
             worker: self.status.worker,
             note,
             needs,
@@ -471,9 +478,13 @@ async fn connection(stream: UnixStream, id: u64, host: mpsc::UnboundedSender<Inc
             let _ = write_message(&mut writer, &message).await;
             return;
         }
-        Ok(Some(ToServer::Factory)) => {
+        Ok(Some(asked @ (ToServer::Factory | ToServer::Prs))) => {
             let (reply, answer) = tokio::sync::oneshot::channel();
-            let answer = match host.send(Incoming::Factory(reply)) {
+            let incoming = match asked {
+                ToServer::Prs => Incoming::Prs(reply),
+                _ => Incoming::Factory(reply),
+            };
+            let answer = match host.send(incoming) {
                 Ok(()) => tokio::time::timeout(FACTORY_TIMEOUT, answer).await,
                 Err(_) => return,
             };
@@ -481,7 +492,7 @@ async fn connection(stream: UnixStream, id: u64, host: mpsc::UnboundedSender<Inc
                 Ok(Ok(Ok(id))) => ToClient::Started(id),
                 Ok(Ok(Err(why))) => ToClient::Refused(why),
                 Ok(Err(_)) => ToClient::Refused("The session ended.".into()),
-                Err(_) => ToClient::Refused("The factory didn't start in time.".into()),
+                Err(_) => ToClient::Refused("It didn't start in time.".into()),
             };
             let _ = write_message(&mut writer, &message).await;
             return;
