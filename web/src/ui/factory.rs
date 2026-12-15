@@ -11,11 +11,12 @@ use super::thread::{ForDev, Prose};
 use crate::app::{App, ago, spawn_session};
 use crate::board::{
     COLUMNS, Draft, Line, RepoPicker, SAY, Show, Step, Wanted, by_machine, column, dev_ticket,
-    life, line_of, neighbors, ordinal, set_aside, standing, start_of, up_next, visible_dirs, watch,
+    life, line_of, neighbors, ordinal, picks_up, set_aside, standing, start_of, up_next,
+    visible_dirs, watch,
 };
 use crate::host;
 use crate::icons::{I, icon};
-use crate::wire::{Factory, FactoryDev, Ticket};
+use crate::wire::{Factory, FactoryDev, Left, Ticket};
 
 /// What each status is called on a card.
 fn status_label(status: &str) -> &'static str {
@@ -293,6 +294,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
     let starting = app.board_busy(&format!("start {id}"));
     let queueing = app.board_busy(&format!("queue {id}"));
     let start = start_of(&ticket);
+    let again = picks_up(&ticket);
     // Whether it's started, or lined up behind what its dev is on.
     let line = line_of(&factory, &ticket);
     let op = {
@@ -412,8 +414,8 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                                     disabled: start.blocked || starting,
                                     title: "{start.hint}",
                                     onclick: op("start"),
-                                    {icon(I::Play)}
-                                    span { if starting { "Starting…" } else { "Start" } }
+                                    {icon(if again { I::Reload } else { I::Play })}
+                                    span { if starting { "Starting…" } else { "{start.verb}" } }
                                 }
                             },
                         }
@@ -435,7 +437,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                         if let Line::Queue { dev, on, ahead } = &line {
                             button { class: "btn primary sm tk-queue", disabled: queueing, title: "{queue_hint(dev, on, *ahead)}", onclick: op("queue"), {icon(I::Queue)} span { if queueing { "Queueing…" } else { "Queue again" } } }
                         } else {
-                            button { class: "btn primary sm", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                            button { class: "btn primary sm", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "{start.verb}" } } }
                         }
                     },
                     "working" | "shipping" => rsx! {
@@ -1088,6 +1090,8 @@ pub fn TicketDialog() -> Element {
     let mut feedback = use_signal(String::new);
     let mut refusing = use_signal(|| false);
     let mut going = use_signal(|| false);
+    let mut again = use_signal(String::new);
+    let mut again_of = use_signal(|| None::<(String, Option<Left>)>);
     // Another ticket starts with nothing typed.
     let mut last = use_signal(|| None::<String>);
     if *last.peek() != open {
@@ -1122,6 +1126,14 @@ pub fn TicketDialog() -> Element {
     let Some(ticket) = factory.tickets.iter().find(|t| t.id == id).cloned() else {
         return rsx! {};
     };
+    // What's said to whoever picks it back up starts as what's kept for them already, and
+    // afresh once there's another run to pick up from.
+    let of = Some((id.clone(), ticket.left.clone()));
+    if *again_of.peek() != of {
+        let kept = ticket.left.as_ref().map(|left| left.say.clone());
+        again.set(kept.unwrap_or_default());
+        again_of.set(of);
+    }
     let dev = factory.devs.iter().find(|d| d.id == ticket.dev).cloned();
     let review = ticket.review.clone();
     let in_review = ticket.status == "review";
@@ -1134,6 +1146,7 @@ pub fn TicketDialog() -> Element {
     // Made the first time a change can be read.
     let link = code.then(|| app.review_link());
     let status = ticket.status.clone();
+    let again_here = picks_up(&ticket) && status != "backlog";
     // Without a review there's the ticket to read and nothing beside it: a sheet.
     let sheet = review.is_none();
     let (before, after) = neighbors(&factory, &id);
@@ -1201,11 +1214,13 @@ pub fn TicketDialog() -> Element {
                             if sheet {
                                 Facts { ticket: ticket.clone(), dev: dev.clone() }
                                 Latest { ticket: ticket.clone(), dev: dev.clone() }
+                                if again_here { PickUp { ticket: ticket.clone(), say: again } }
                                 TicketText { ticket: ticket.clone() }
                             } else {
                                 // Beside a review the ticket folds away, to leave the
                                 // review the room: a line of it, and the rest a click in.
                                 Latest { ticket: ticket.clone(), dev: dev.clone() }
+                                if again_here { PickUp { ticket: ticket.clone(), say: again } }
                                 details { class: "rv-ticket", id: "rv-ticket",
                                     summary {
                                         span { class: "rv-ticket-label", "The ticket" }
@@ -1223,7 +1238,7 @@ pub fn TicketDialog() -> Element {
                                 }
                             }
                             // Read, it's given to someone: who, right above Start.
-                            if status == "ready" {
+                            if matches!(status.as_str(), "ready" | "failed") {
                                 DevChooser { ticket: ticket.clone(), devs: factory.devs.clone() }
                             }
                             match &review {
@@ -1347,7 +1362,7 @@ pub fn TicketDialog() -> Element {
                             }
                         }
                         if !in_review {
-                            TicketActions { ticket: ticket.clone() }
+                            TicketActions { ticket: ticket.clone(), say: again }
                         }
                     }
                     if code {
@@ -1498,11 +1513,57 @@ fn Latest(ticket: Ticket, dev: Option<FactoryDev>) -> Element {
     }
     rsx! {
         div { class: "tv-latest st-{ticket.status}", id: "tv-latest",
-            span { class: "tv-label", "Latest" }
+            span { class: "tv-label", if ticket.status == "failed" { "Why it failed" } else { "Latest" } }
             if !ticket.note.trim().is_empty() { div { class: "tv-note", "{ticket.note}" } }
             if !seen.step.is_empty() { div { class: "tk-step", span { class: "tk-spin" } span { "{seen.step}" } } }
             for warning in warnings {
                 div { class: "tk-warn", "{warning}" }
+            }
+        }
+    }
+}
+
+/// What picking a ticket back up goes on from, and the user's word to whoever does.
+#[component]
+fn PickUp(ticket: Ticket, say: Signal<String>) -> Element {
+    let app = use_context::<App>();
+    let mut say = say;
+    let left = ticket.left.clone().unwrap_or_default();
+    let board = app.factory.read().clone().unwrap_or_default();
+    let queued = matches!(line_of(&board, &ticket), Line::Queued { .. });
+    let sent_back = ticket
+        .review
+        .as_ref()
+        .is_some_and(|r| !r.feedback.is_empty());
+    let told = if sent_back {
+        "how the last run ended and the feedback it's had"
+    } else {
+        "how the last run ended"
+    };
+    rsx! {
+        div { class: "tv-again", id: "tv-again",
+            span { class: "tv-label", "Picking it back up" }
+            p { class: "tv-dim",
+                if left.branch.is_empty() {
+                    "Its dev is told {told}, and looks for what work there is."
+                } else {
+                    "Its dev goes on from "
+                    code { "{left.branch}" }
+                    if left.round > 1 { " (round {left.round})" }
+                    ", and is told {told}."
+                }
+            }
+            if !queued {
+                textarea {
+                    id: "tv-say",
+                    rows: "2",
+                    placeholder: "What have you fixed, or what should it do differently? (optional)",
+                    "aria-label": "What to tell its dev",
+                    value: "{say}",
+                    oninput: move |ev| say.set(ev.value()),
+                }
+            } else if !left.say.is_empty() {
+                p { class: "tv-again-say", "{left.say}" }
             }
         }
     }
@@ -1627,9 +1688,10 @@ fn TicketText(ticket: Ticket) -> Element {
 /// What can be done with a ticket where it is, along the bottom of its view: the same
 /// moves its card has, and its form while it can still be written.
 #[component]
-fn TicketActions(ticket: Ticket) -> Element {
+fn TicketActions(ticket: Ticket, say: Signal<String>) -> Element {
     let app = use_context::<App>();
     let id = ticket.id.clone();
+    let again = picks_up(&ticket);
     let status = ticket.status.clone();
     let start = start_of(&ticket);
     let starting = app.board_busy(&format!("start {id}"));
@@ -1639,7 +1701,13 @@ fn TicketActions(ticket: Ticket) -> Element {
         let id = id.clone();
         move |op: &'static str| {
             let id = id.clone();
-            move |_| app.board_op(json!({ "op": op, "ticket": id }), op != "start")
+            move |_| {
+                let mut request = json!({ "op": op, "ticket": id });
+                if again && matches!(op, "start" | "queue") {
+                    request["say"] = json!(say.peek().trim());
+                }
+                app.board_op(request, op != "start")
+            }
         }
     };
     let mv = {
@@ -1689,7 +1757,7 @@ fn TicketActions(ticket: Ticket) -> Element {
                             button { class: "btn primary", id: "tv-queue", disabled: queueing, title: "{queue_hint(dev, on, *ahead)}", onclick: op("queue"), {icon(I::Queue)} span { if queueing { "Queueing…" } else { "Queue for {dev}" } } }
                         },
                         Line::Start => rsx! {
-                            button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Play)} span { if starting { "Starting…" } else { "Start" } } }
+                            button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(if again { I::Reload } else { I::Play })} span { if starting { "Starting…" } else { "{start.verb}" } } }
                         },
                     }
                 },
@@ -1702,10 +1770,11 @@ fn TicketActions(ticket: Ticket) -> Element {
                     {trash}
                     span { class: "spacer" }
                     button { class: "btn", id: "tv-backlog", onclick: mv("backlog"), span { "To backlog" } }
+                    {edit}
                     if let Line::Queue { dev, on, ahead } = &line {
                         button { class: "btn primary", id: "tv-queue", disabled: queueing, title: "{queue_hint(dev, on, *ahead)}", onclick: op("queue"), {icon(I::Queue)} span { if queueing { "Queueing…" } else { "Queue again for {dev}" } } }
                     } else {
-                        button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                        button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "{start.verb}" } } }
                     }
                 },
                 _ => rsx! {

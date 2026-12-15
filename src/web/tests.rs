@@ -1730,7 +1730,7 @@ async fn a_dev_takes_tickets_and_verdicts_and_a_factory_what_its_board_asks() {
     handle(&server.shared, id, ticket);
     assert!(matches!(
         server.events.recv().await,
-        Some(WebEvent::Ticket { id, title, text, skip_review: false })
+        Some(WebEvent::Ticket { id, title, text, skip_review: false, left: None })
             if id == "T-3" && title == "Rate limits" && text == "# Ticket T-3"
     ));
     // One that ships without review says so, as a boolean and nothing else.
@@ -1742,6 +1742,16 @@ async fn a_dev_takes_tickets_and_verdicts_and_a_factory_what_its_board_asks() {
             Some(WebEvent::Ticket { skip_review, .. }) if skip_review == skips
         ));
     }
+    // One that's picked up again comes with what its last run left.
+    let left = json!({ "why": "A conflict", "during": "shipping", "round": 2,
+                       "branch": "tamale/x", "worktree": "/r/.tamale/worktrees/x", "base": "abc" });
+    let ticket = json!({ "t": "ticket", "id": "T-5", "text": "# T-5", "left": left });
+    handle(&server.shared, id, ticket);
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::Ticket { left: Some(left), .. })
+            if left.round == 2 && left.branch == "tamale/x" && left.base == "abc"
+    ));
     // Its factory took the ticket back.
     handle(
         &server.shared,

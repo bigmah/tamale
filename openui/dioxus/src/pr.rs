@@ -36,7 +36,7 @@ fn title_runs(title: &str) -> Vec<(bool, String)> {
 #[component]
 pub fn PullRequest(node: Node) -> Element {
     let title = node.str("title").trim().to_string();
-    let body = node.str("body");
+    let body = openui::text::unescaped(&node.str("body")).into_owned();
     let trimmed = |name: &str| {
         node.opt(name)
             .map(|v| v.trim().to_string())

@@ -423,7 +423,13 @@ pub fn neighbors(factory: &Factory, id: &str) -> (Option<String>, Option<String>
 
 /// Whether a ticket can still be written: a dev hasn't been given it yet.
 pub fn can_edit(status: &str) -> bool {
-    matches!(status, "backlog" | "ready")
+    matches!(status, "backlog" | "ready" | "failed")
+}
+
+/// Whether starting a ticket goes on from where an earlier run left it, rather than from
+/// nothing: it failed, or was taken back, and no dev has it now.
+pub fn picks_up(ticket: &Ticket) -> bool {
+    ticket.left.is_some() && matches!(ticket.status.as_str(), "backlog" | "ready" | "failed")
 }
 
 /// How Start stands for a ticket that could be started: whether there's anyone, or
@@ -436,6 +442,8 @@ pub struct Start {
     pub nobody: String,
     /// What Start will do.
     pub hint: String,
+    /// What its button says.
+    pub verb: &'static str,
 }
 
 /// With no dev, Start finds it one: the dev in the repository it's for, or a new one
@@ -456,10 +464,16 @@ pub fn start_of(ticket: &Ticket) -> Start {
             "Give it to a dev first, or say which repository it's for".to_string(),
         ),
     };
+    let again = picks_up(ticket);
     Start {
         blocked: ticket.dev.is_empty() && repo.is_none(),
         nobody,
-        hint,
+        hint: if again {
+            format!("{hint}. It goes on from where it was left")
+        } else {
+            hint
+        },
+        verb: if again { "Pick back up" } else { "Start" },
     }
 }
 
@@ -532,8 +546,9 @@ pub enum Step {
 }
 
 /// A ticket's life, a step at a time: `(status, what it's called, where the ticket is with
-/// it)`. A ticket that failed did so at work, or, if a review was put up, in shipping;
-/// failed isn't a step of its own, it's where the line stops.
+/// it)`. Failed isn't a step of its own, it's where the line stops: where the ticket's last
+/// run got to, or, from a factory that doesn't say, in shipping if a review was put up and
+/// at work if none was.
 pub fn life(ticket: &Ticket) -> Vec<(&'static str, &'static str, Step)> {
     const LIFE: [(&str, &str); 6] = [
         ("backlog", "Backlog"),
@@ -544,8 +559,10 @@ pub fn life(ticket: &Ticket) -> Vec<(&'static str, &'static str, Step)> {
         ("done", "Done"),
     ];
     let failed = ticket.status == "failed";
+    let during = ticket.left.as_ref().map(|left| left.during.as_str());
     let at = match ticket.status.as_str() {
-        "failed" if ticket.review.is_some() => "shipping",
+        "failed" if during == Some("working") => "working",
+        "failed" if during.is_some() || ticket.review.is_some() => "shipping",
         "failed" => "working",
         status => status,
     };
@@ -1490,6 +1507,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::Left;
 
     fn ticket(id: &str, status: &str, created: u64, updated: u64) -> Ticket {
         Ticket {
@@ -1767,6 +1785,15 @@ mod tests {
             [Past, Past, Past, Past, Failed, Ahead]
         );
         assert_eq!(life(&shipped_badly)[4].1, "Shipping");
+        // Sent back once and then failed, it has a review and never got to shipping.
+        let second_round = Ticket {
+            left: Some(Left {
+                during: "working".into(),
+                ..Left::default()
+            }),
+            ..shipped_badly
+        };
+        assert_eq!(steps(&second_round)[2], Failed);
     }
 
     #[test]
@@ -1779,7 +1806,8 @@ mod tests {
             ("review", false),
             ("shipping", false),
             ("done", false),
-            ("failed", false),
+            // What stopped it may be the ticket itself.
+            ("failed", true),
         ] {
             assert_eq!(can_edit(status), edit, "{status}");
         }
@@ -1795,6 +1823,17 @@ mod tests {
         assert_eq!(found.nobody, "A dev in ~/dev/api");
         assert!(found.hint.contains("starting one there"));
         assert!(!start_of(&of("dev-1", &[])).blocked);
+        // One whose last run didn't ship goes on from there, wherever it waits now.
+        assert_eq!(start_of(&of("dev-1", &[])).verb, "Start");
+        let left = |status: &str| Ticket {
+            left: Some(Left::default()),
+            ..ticket("T-1", status, 1, 1)
+        };
+        for status in ["backlog", "ready", "failed"] {
+            assert!(picks_up(&left(status)), "{status}");
+            assert_eq!(start_of(&left(status)).verb, "Pick back up");
+        }
+        assert!(!picks_up(&left("working")) && !picks_up(&ticket("T-1", "failed", 1, 1)));
         // What its dev says of it: the step while it works on this ticket, and what's wrong.
         let dev = |state: &str, on: &str| FactoryDev {
             id: "dev-1".into(),

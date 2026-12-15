@@ -151,6 +151,9 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
     GitHub's own form filled in. Ask for one ("show me the pull request before you open
     it"), put the text right, then have it opened. A dev's review has one whenever its
     ticket ships as a pull request: see [Pull requests](factory.md#pull-requests).
+  - *Markdown is drawn.* A code block of markdown shows what it makes, the way GitHub draws
+    it, with **Source** beside it for the text as it's written. Tables, task lists and the
+    rest are drawn in an artifact's prose too.
   - <a id="pictures-and-recordings"></a>*Pictures and recordings.* `Image` and `Video`
     show a file on the session's machine by its absolute path (a `.png`, `.jpg`, `.webp`
     or `.gif`; an `.mp4`, `.mov` or `.webm`), in the project or the temporary directory

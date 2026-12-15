@@ -31,6 +31,41 @@ const WORKTREES: &str = ".tamale/worktrees";
 const BRANCH_PREFIX: &str = "tamale/";
 const MAX_NAME: usize = 40;
 
+/// The repository a worker's worktree is in, by where worktrees are put. It doesn't have to
+/// be there still.
+pub fn repository_of(worktree: &Path) -> Option<&Path> {
+    let dir = worktree.parent()?;
+    dir.ends_with(WORKTREES)
+        .then(|| {
+            dir.ancestors()
+                .nth(Path::new(WORKTREES).components().count())
+        })
+        .flatten()
+}
+
+/// Where the change in `worktree` begins now, if that's later than `base`, the commit its
+/// work began at: what `repo` has checked out has moved on since, and the worktree's branch
+/// has that in it (merged in, rebased onto it, or started over from it). Counted from
+/// `base`, everything that came in that way would read as part of the change.
+pub fn begins_at(repo: &Path, worktree: &Path, base: &str) -> Option<String> {
+    let git = |dir: &Path, args: &[&str]| {
+        let output = crate::diff::git_command(dir).args(args).output().ok()?;
+        (output.status.success())
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    if base.is_empty() {
+        return None;
+    }
+    let head = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let tip = git(worktree, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let met = git(worktree, &["merge-base", &head, &tip])?;
+    // Where it has all been merged already, there's no change to count from there.
+    (met != base
+        && met != tip
+        && git(worktree, &["merge-base", "--is-ancestor", base, &met]).is_some())
+    .then_some(met)
+}
+
 /// What a worker is started with: `job.json` in its job directory.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Job {
@@ -530,6 +565,70 @@ mod tests {
         assert_eq!(slug("", "!!!"), "worker");
         assert!(slug("", &"word ".repeat(40)).len() <= MAX_NAME);
         assert!(!slug("", &"ab ".repeat(40)).ends_with('-'));
+    }
+
+    #[test]
+    fn a_worktree_says_which_repository_its_in() {
+        let of = |path: &str| repository_of(Path::new(path)).map(|p| p.display().to_string());
+        assert_eq!(
+            of("/home/me/api/.tamale/worktrees/rate-limits").as_deref(),
+            Some("/home/me/api")
+        );
+        assert_eq!(of("/home/me/api"), None);
+        assert_eq!(of(""), None);
+    }
+
+    #[test]
+    fn a_change_begins_where_it_last_met_what_the_repository_is_on() {
+        let repo = std::env::temp_dir().join(format!("tamale-begins-{}", crate::session::new_id()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {done:?}");
+            String::from_utf8_lossy(&done.stdout).trim().to_string()
+        };
+        let commit = |dir: &Path, name: &str| {
+            std::fs::write(dir.join(name), name).unwrap();
+            git(dir, &["add", "."]);
+            git(dir, &["commit", "-qm", name]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let base = commit(&repo, "one");
+        let worktree = repo.join(WORKTREES).join("work");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "tamale/work",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        commit(&worktree, "work");
+        // Nothing else has happened; and then it has, but not to this branch.
+        assert_eq!(begins_at(&repo, &worktree, &base), None);
+        let moved = commit(&repo, "two");
+        assert_eq!(begins_at(&repo, &worktree, &base), None);
+        // Merged in, it's no part of the change.
+        git(&worktree, &["merge", "-q", "--no-edit", "main"]);
+        assert_eq!(begins_at(&repo, &worktree, &base), Some(moved.clone()));
+        assert_eq!(begins_at(&repo, &worktree, &moved), None);
+        // Once the change itself is merged, it's still counted from where it began.
+        git(&repo, &["merge", "-q", "--ff-only", "tamale/work"]);
+        assert_eq!(begins_at(&repo, &worktree, &base), None);
+        assert_eq!(begins_at(&repo, Path::new("/nowhere"), &base), None);
+        assert_eq!(begins_at(&repo, &worktree, ""), None);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]

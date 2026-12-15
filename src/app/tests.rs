@@ -1797,7 +1797,13 @@ async fn a_ticket_sent_to_a_dev_without_a_backend_starts_once_one_is_chosen() {
     assert!(!needed.waiting);
 
     // The factory's ticket can't start, but isn't lost.
-    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into(), false);
+    app.take_ticket(
+        "T-1".into(),
+        "Say hi".into(),
+        "# Ticket T-1".into(),
+        false,
+        None,
+    );
     assert!(!app.is_running());
     assert!(app.history.is_empty());
     assert!(app.backend_needed_view().unwrap().waiting);
@@ -4358,6 +4364,7 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
         "Rate limits".into(),
         "# Ticket T-7: Rate limits".into(),
         false,
+        None,
     );
     let dev = app.dev_view().unwrap();
     assert_eq!(
@@ -4376,6 +4383,7 @@ async fn a_dev_follows_its_ticket_from_a_worker_to_the_verdict() {
         "Dark mode".into(),
         "# Ticket T-8".into(),
         false,
+        None,
     );
     assert!(matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("still on T-7")));
     assert_eq!(app.dev_view().unwrap().ticket, "T-7");
@@ -4530,6 +4538,7 @@ async fn a_ticket_that_skips_review_ships_when_its_review_is_written() {
         "Bump the year".into(),
         "# Ticket T-9".into(),
         true,
+        None,
     );
     app.queued.lock().unwrap().clear();
     assert!(app.dev_view().unwrap().skip_review);
@@ -4600,6 +4609,7 @@ async fn a_ticket_that_skips_review_ships_when_its_review_is_written() {
         "Rate limits".into(),
         "# Ticket T-10".into(),
         false,
+        None,
     );
     app.queued.lock().unwrap().clear();
     put_up(&mut app, "## Review\n\nA bucket.");
@@ -4629,7 +4639,13 @@ async fn a_dev_whose_ticket_is_taken_back_is_free_for_another() {
     app.set_dev();
     let running = || Some(tokio::spawn(std::future::pending()));
     app.task = running();
-    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into(), false);
+    app.take_ticket(
+        "T-1".into(),
+        "Say hi".into(),
+        "# Ticket T-1".into(),
+        false,
+        None,
+    );
     app.queued.lock().unwrap().clear();
     app.entries.push(Entry::User("# Ticket T-1".into()));
     app.history = vec![Message::user("# Ticket T-1")];
@@ -4654,6 +4670,7 @@ async fn a_dev_whose_ticket_is_taken_back_is_free_for_another() {
         "Say hi".into(),
         "# Ticket T-1 again".into(),
         false,
+        None,
     );
     assert_eq!(app.session_id, first);
     assert_eq!(app.queued_messages(), ["# Ticket T-1 again"]);
@@ -4663,7 +4680,13 @@ async fn a_dev_whose_ticket_is_taken_back_is_free_for_another() {
     app.queued.lock().unwrap().clear();
     app.interrupt();
     app.ticket_taken_back("T-1");
-    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2".into(), false);
+    app.take_ticket(
+        "T-2".into(),
+        "Say bye".into(),
+        "# Ticket T-2".into(),
+        false,
+        None,
+    );
     assert_ne!(app.session_id, first);
     assert!(
         matches!(app.entries.first(), Some(Entry::Info(t)) if t.contains("T-1 “Say hi” was taken back") && t.contains("/resume"))
@@ -4673,6 +4696,87 @@ async fn a_dev_whose_ticket_is_taken_back_is_free_for_another() {
         (dev.ticket.as_str(), dev.phase.as_str()),
         ("T-2", "working")
     );
+    app.interrupt();
+    app.finish_saves().await;
+    unsafe { std::env::remove_var("TAMALE_SESSIONS_DIR") };
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_dev_picks_a_failed_ticket_up_with_its_rounds_and_where_the_work_began() {
+    use crate::dev::Note;
+    let _env = SESSIONS_ENV.lock().await;
+    let dir = std::env::temp_dir().join(format!("tamale-dev-again-test-{}", session::new_id()));
+    unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", &dir) };
+    let (mut app, _rx) = App::new_with_channel(
+        compat_backend("http://127.0.0.1:9/v1"),
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    app.task = Some(tokio::spawn(std::future::pending()));
+    let worktree = app.workspace.cwd.join(".tamale/worktrees/rate-limits");
+    let left = |worktree: &std::path::Path| crate::web::wire::Left {
+        round: 2,
+        branch: "tamale/rate-limits".into(),
+        worktree: worktree.display().to_string(),
+        base: "abc123".into(),
+        ..Default::default()
+    };
+    let take = |app: &mut App, left| {
+        app.take_ticket(
+            "T-7".into(),
+            "Rate limits".into(),
+            "# T-7".into(),
+            false,
+            Some(left),
+        );
+        app.queued.lock().unwrap().clear();
+    };
+    let worker = |app: &mut App, branch: &str, base: &str| {
+        app.on_agent(
+            app.turn,
+            AgentEvent::WorkerStarted {
+                branch: branch.into(),
+                worktree: worktree.clone(),
+                base: base.into(),
+            },
+        );
+    };
+    let at = |app: &App| {
+        let dev = app.dev_view().unwrap();
+        (dev.ticket, dev.phase, dev.round, dev.branch, dev.base)
+    };
+    let is = |phase: &str, round: u32, branch: &str, base: &str| {
+        let of = |s: &str| s.to_string();
+        (of("T-7"), of(phase), round, of(branch), of(base))
+    };
+    take(&mut app, left(&worktree));
+    assert_eq!(at(&app), is("working", 2, "tamale/rate-limits", "abc123"));
+    worker(&mut app, "tamale/rate-limits-2", "def456");
+    assert_eq!(at(&app), is("working", 3, "tamale/rate-limits-2", "abc123"));
+
+    // It fails again, and is told in here to have another go: that's still the ticket.
+    app.on_agent(
+        app.turn,
+        AgentEvent::Dev(Note::Finished {
+            shipped: false,
+            notes: "A conflict".into(),
+        }),
+    );
+    assert_eq!(app.dev_view().unwrap().phase, "failed");
+    app.entries.push(Entry::User("Try that again".into()));
+    worker(&mut app, "tamale/rate-limits-3", "fed789");
+    assert_eq!(at(&app), is("working", 4, "tamale/rate-limits-3", "abc123"));
+
+    // Left in another repository, the work isn't here to go on from: it begins where this
+    // dev's worker does.
+    app.set_dev();
+    let elsewhere = std::path::Path::new("/nowhere/.tamale/worktrees/rate-limits");
+    take(&mut app, left(elsewhere));
+    assert_eq!(at(&app), is("working", 2, "", ""));
+    worker(&mut app, "tamale/rate-limits", "def456");
+    assert_eq!(at(&app), is("working", 3, "tamale/rate-limits", "def456"));
     app.interrupt();
     app.finish_saves().await;
     unsafe { std::env::remove_var("TAMALE_SESSIONS_DIR") };
@@ -4707,13 +4811,25 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     };
 
     app.task = running();
-    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into(), false);
+    app.take_ticket(
+        "T-1".into(),
+        "Say hi".into(),
+        "# Ticket T-1".into(),
+        false,
+        None,
+    );
     talk(&mut app, "T-1");
     let first = app.session_id.clone();
     finish(&mut app, true, "Merged into main.");
     // While it's still saying how that went, the conversation is all there, and the next
     // ticket waits rather than joining it.
-    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2".into(), false);
+    app.take_ticket(
+        "T-2".into(),
+        "Say bye".into(),
+        "# Ticket T-2".into(),
+        false,
+        None,
+    );
     assert_eq!(app.dev_view().unwrap().ticket, "T-1");
     assert!(app.queued_messages().is_empty() && app.history.len() == 1);
 
@@ -4752,6 +4868,7 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
         "Say bye".into(),
         "# Ticket T-2 again".into(),
         false,
+        None,
     );
     assert_eq!(app.session_id, second);
     assert_eq!(app.queued_messages(), ["# Ticket T-2 again"]);
@@ -4762,7 +4879,13 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     app.interrupt();
     talk(&mut app, "T-2");
     assert_eq!(app.session_id, second);
-    app.take_ticket("T-3".into(), "Wave".into(), "# Ticket T-3".into(), false);
+    app.take_ticket(
+        "T-3".into(),
+        "Wave".into(),
+        "# Ticket T-3".into(),
+        false,
+        None,
+    );
     assert_ne!(app.session_id, second);
     assert!(
         matches!(app.entries.first(), Some(Entry::Info(t)) if t.contains("T-2 “Say bye” failed: Still failing. "))
@@ -4780,7 +4903,13 @@ async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     app.set_dev();
     app.restore_dev(Some(shipped));
     let third = app.session_id.clone();
-    app.take_ticket("T-4".into(), "Nod".into(), "# Ticket T-4".into(), false);
+    app.take_ticket(
+        "T-4".into(),
+        "Nod".into(),
+        "# Ticket T-4".into(),
+        false,
+        None,
+    );
     assert_ne!(app.session_id, third);
     assert_eq!(app.dev_view().unwrap().ticket, "T-4");
 
@@ -4850,7 +4979,7 @@ async fn work_typed_into_a_dev_is_a_ticket_of_its_own() {
         },
     );
     assert!(plain.dev_view().is_none() && plain.web_view().dev.is_none());
-    plain.take_ticket("T-1".into(), "x".into(), "# Ticket T-1".into(), false);
+    plain.take_ticket("T-1".into(), "x".into(), "# Ticket T-1".into(), false, None);
     assert!(matches!(plain.entries.last(), Some(Entry::Error(e)) if e.contains("isn't a dev")));
 }
 

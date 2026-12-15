@@ -1,7 +1,7 @@
 //! Being a dev (see [`crate::dev`]): where it is with its ticket, the tickets and verdicts
 //! it's sent, and what it shows of that above the prompt.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -57,6 +57,7 @@ struct Held {
     title: String,
     text: String,
     skip_review: bool,
+    left: Option<wire::Left>,
 }
 
 impl App {
@@ -77,17 +78,26 @@ impl App {
     }
 
     /// Whether replies are written for a page because a factory shows them in one: a
-    /// ticket of its is being worked.
+    /// ticket of its is being worked, or failed and may be picked up again from here.
     pub(super) fn writes_for_factory(&self) -> bool {
         self.dev
             .as_ref()
-            .is_some_and(|dev| dev.from_factory && dev.phase.busy())
+            .is_some_and(|dev| dev.from_factory && (dev.phase.busy() || dev.failed_here()))
     }
 
     /// A factory sent a ticket: the dev starts on it, unless it has another. With
     /// `skip_review` the ticket ships without the user's review (see
-    /// [`Self::dev_turn_ended`]).
-    pub fn take_ticket(&mut self, id: String, title: String, text: String, skip_review: bool) {
+    /// [`Self::dev_turn_ended`]). One that was started before comes with what that `left`,
+    /// and goes on from there: its rounds are counted on, and the change is still all of it
+    /// since the ticket began.
+    pub fn take_ticket(
+        &mut self,
+        id: String,
+        title: String,
+        text: String,
+        skip_review: bool,
+        left: Option<wire::Left>,
+    ) {
         let Some(state) = &mut self.dev else {
             self.entries.push(Entry::Error(format!(
                 "A factory sent ticket {id}, but this session isn't a dev. `tamale dev` starts one."
@@ -123,21 +133,35 @@ impl App {
                 title,
                 text,
                 skip_review,
+                left,
             });
             return;
         }
         if stale && self.has_conversation() {
             self.clear_after_ticket();
         }
+        let left = left.unwrap_or_default();
+        // Its branch and worktree are only this dev's to go on with in the same repository.
+        let worktree = PathBuf::from(&left.worktree);
+        let ours = crate::worker::repository_of(&worktree).is_some_and(|repo| {
+            let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            real(&self.workspace.cwd).starts_with(real(repo))
+        });
         let Some(state) = &mut self.dev else { return };
         *state = DevState {
             ticket: id,
             title,
             phase: Phase::Working,
+            round: left.round,
             from_factory: true,
             skip_review,
             ..DevState::default()
         };
+        if ours {
+            state.branch = left.branch;
+            state.worktree = Some(worktree);
+            state.base = left.base;
+        }
         self.plain_prompts = false;
         self.scroll_back = 0;
         if self.is_running() {
@@ -172,12 +196,12 @@ impl App {
         let Some(state) = &mut self.dev else {
             return;
         };
-        if !state.phase.busy() {
+        if !state.phase.busy() && !state.failed_here() {
             state.typed(asked);
         }
         state.phase = Phase::Working;
         state.round += 1;
-        if state.round == 1 {
+        if state.round == 1 || state.base.is_empty() {
             state.base = base;
         }
         state.branch = branch;
@@ -198,10 +222,17 @@ impl App {
             // again changes nothing, and doesn't have it told to ship a second time.
             Note::Review { .. } if state.skip_review && state.phase == Phase::Shipping => {}
             Note::Review { headline } => {
-                if !state.phase.busy() {
+                if !state.phase.busy() && !state.failed_here() {
                     state.typed(asked);
                 }
                 state.round = state.round.max(1);
+                // What the repository is on may have moved, and been brought into the work.
+                if let Some(worktree) = &state.worktree
+                    && let Some(base) =
+                        crate::worker::begins_at(&self.workspace.cwd, worktree, &state.base)
+                {
+                    state.base = base;
+                }
                 // One that ships without review isn't up for one: it stays at work while
                 // the review is written, and ships when the turn ends.
                 state.phase = if state.skip_review {
@@ -320,9 +351,10 @@ impl App {
             title,
             text,
             skip_review,
+            left,
         }) = held
         {
-            self.take_ticket(id, title, text, skip_review);
+            self.take_ticket(id, title, text, skip_review, left);
         }
     }
 
@@ -541,6 +573,13 @@ impl App {
 }
 
 impl DevState {
+    /// Whether the factory's ticket that failed here is still what this conversation is
+    /// about: it's kept until the dev is given another, so work that starts in it now (the
+    /// user said in here to try again) is on that ticket.
+    fn failed_here(&self) -> bool {
+        self.phase == Phase::Failed && self.from_factory
+    }
+
     /// Work typed in here rather than sent as a ticket, called what was asked. A ticket
     /// that's waiting for a clear conversation still is.
     fn typed(&mut self, asked: String) {

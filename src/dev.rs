@@ -152,7 +152,8 @@ pub fn note(name: &str, args: &Value) -> Result<(Note, &'static str), String> {
                 Note::Review { headline },
                 "The ticket is up for review. Now write the review as your reply and end \
                  your turn (where your instructions have the web UI's artifact guide, as an \
-                 artifact after a two-sentence summary). The user's verdict arrives as the \
+                 artifact after a two-sentence summary, with any pull request a go opens as a \
+                 `PullRequest` in it). The user's verdict arrives as the \
                  next message: a go to ship, or a no go with feedback. (For a ticket that \
                  ships without review, the go follows at once.)",
             ))
@@ -293,7 +294,11 @@ read its result rather than redoing it.\n\
 - Once a ticket has shipped, this conversation is cleared, and the next ticket starts from an \
 empty one: nothing you read or said carries over. So finish_ticket's notes are what's kept of \
 it; put there what someone should know later. A ticket that failed keeps its conversation, so \
-you can say what went wrong and pick it up again.\n",
+you can say what went wrong and pick it up again. Leave its branch and worktree too, however \
+far the work got: it's picked up from them, by you or by another dev that has only the notes \
+to go by, so they say what stopped it and what would let it go on.\n\
+- A ticket may come back after a run that didn't ship, saying how that ended and what it left. \
+Go on from there as it says, and have it reviewed again before it ships.\n",
     );
     if web_ui {
         prompt.push_str(
@@ -306,7 +311,8 @@ detail); a table of the acceptance criteria with whether each is met and how it 
 the risks and open questions as callouts; and what shipping will do. A pull request the go \
 will open is a `PullRequest` there, under a section of its own near the top: its title and \
 description exactly as they'll be sent, its branches, repository and author, which the page \
-draws as GitHub will.\n",
+draws as GitHub will. Nothing else draws it: never put its text in a `CodeBlock` or a \
+`Markdown` instead.\n",
         );
     }
     prompt

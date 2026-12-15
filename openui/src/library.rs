@@ -191,7 +191,7 @@ pub const LIBRARY: &[Component] = &[
             o("startLine", "number"),
             o("highlight", "(number | \"from-to\")[]")
         ],
-        "Code, coloured by language, with line numbers from startLine (default 1). highlight marks the lines to look at, by those same numbers (`[43, \"47-49\"]`), and dims the rest. The filename opens the file in the code view. language \"text\" for output, logs or a sketch of a screen."
+        "Code, coloured by language, with line numbers from startLine (default 1). highlight marks the lines to look at, by those same numbers (`[43, \"47-49\"]`), and dims the rest. The filename opens the file in the code view. language \"text\" for output, logs or a sketch of a screen; \"markdown\" is shown drawn, with its source a tap away."
     ),
     c!(
         "Content",

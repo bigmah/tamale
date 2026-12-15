@@ -14,6 +14,7 @@ mod charts;
 mod diagram;
 mod gfm;
 mod lesson;
+mod md;
 mod pr;
 pub use lesson::Exchange;
 
@@ -274,6 +275,10 @@ fn view_node(n: &Node, cx: &Cx) -> Element {
         // ------------------------------------------------------------ content
         "TextContent" => {
             let size = n.opt("size").unwrap_or_else(|| "default".into());
+            let text = n.str("text");
+            if t::is_document(&text) {
+                return markdown(&text);
+            }
             rsx! { p { class: "oui-text size-{size}", {rich(&n.str("text"))} } }
         }
         "Markdown" => markdown(&n.str("text")),
@@ -285,6 +290,15 @@ fn view_node(n: &Node, cx: &Cx) -> Element {
                     if let Some(d) = n.opt("description") { div { {rich(&d)} } }
                 }
             }
+        }
+        // Markdown is written to be read drawn (a pull request's description, say), unless
+        // it's some of its lines that are pointed at.
+        "CodeBlock"
+            if t::is_markdown(&n.str("language"))
+                && n.arg("highlight").items().is_empty()
+                && n.arg("startLine").num() <= 1.0 =>
+        {
+            rsx! { md::Drawn { source: n.str("code"), name: n.opt("filename") } }
         }
         "CodeBlock" => {
             let start = match n.arg("startLine").num() {
@@ -587,6 +601,7 @@ fn nodes(list: &Value, name: &str) -> Vec<Node> {
 /// Content that may be text, a component or several.
 fn content(v: &Value, cx: &Cx) -> Element {
     match v {
+        Value::Str(s) if t::is_document(s) => markdown(s),
         Value::Str(s) => rsx! { div { class: "oui-text", {rich(s)} } },
         other => view(other, cx),
     }
@@ -806,6 +821,10 @@ fn figure(v: &Value) -> String {
 }
 
 fn markdown(md: &str) -> Element {
+    let md = &*t::unescaped(md);
+    if t::needs_github(md) {
+        return rsx! { div { class: "gh plain", div { class: "gh-md", {gfm::view(&gfm::parse(md, None).nodes)} } } };
+    }
     rsx! {
         div { class: "oui-md",
             for b in t::blocks(md) {
@@ -818,6 +837,9 @@ fn markdown(md: &str) -> Element {
                     t::Block::Quote(q) => rsx! { blockquote { {rich(&q)} } },
                     t::Block::List { ordered: true, items } => rsx! { ol { for i in items { li { {rich(&i)} } } } },
                     t::Block::List { ordered: false, items } => rsx! { ul { for i in items { li { {rich(&i)} } } } },
+                    t::Block::Code { lang, code } if t::is_markdown(&lang) => rsx! {
+                        md::Drawn { source: code }
+                    },
                     t::Block::Code { lang, code } => rsx! {
                         pre { code {
                             for (i, runs) in code::highlight(&lang, &code).into_iter().enumerate() {

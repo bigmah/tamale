@@ -250,6 +250,25 @@ impl Shop {
             );
             set(&mut state, "T-9", Status::Ready, "", "", 3000);
             set(&mut state, "T-10", Status::Ready, "dev-2", "", 5000);
+            // What the one that failed left, to be picked up from.
+            let failed = state.board.ticket_mut("T-7").unwrap();
+            failed.round = 1;
+            failed.review = Some(Review {
+                round: 1,
+                headline: "Avatars are served from the edge".into(),
+                text: "**Avatars come from the edge on their second request.** An upload purges the old one.\n\n- `src/avatars.rs` sets the cache headers; `src/upload.rs` asks for the purge.\n- The purge itself is only tried by the deploy.".into(),
+                branch: "tamale/edge-avatars".into(),
+                ..Review::default()
+            });
+            failed.left = Some(wire::Left {
+                why: failed.note.clone(),
+                during: "shipping".into(),
+                round: 1,
+                branch: "tamale/edge-avatars".into(),
+                worktree: "/nowhere/.tamale/worktrees/edge-avatars".into(),
+                base: base.into(),
+                ..wire::Left::default()
+            });
             // The two that ship without review kept what their devs wrote of them.
             for (id, text) in [
                 (
@@ -403,9 +422,11 @@ async fn stand_in_dev(
         match message["t"].as_str().unwrap_or("") {
             "ticket" => {
                 ticket = message["id"].as_str().unwrap_or("").to_string();
-                round = 1;
+                // One that's picked up again counts on from the run before.
+                round = message["left"]["round"].as_u64().unwrap_or(0) as u32;
                 says(&shop, &ticket, "working", round, "Read the ticket", "", "");
                 tokio::time::sleep(STEP).await;
+                round += 1;
                 says(
                     &shop,
                     &ticket,

@@ -1,6 +1,8 @@
 //! Text the renderer lays out: inline markdown in labels, block markdown, unified diffs,
 //! and chart axes. Kept here, away from Dioxus, so it's tested natively.
 
+use std::borrow::Cow;
+
 /// A run of text with one style.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Span {
@@ -235,6 +237,90 @@ pub enum Block {
     List { ordered: bool, items: Vec<String> },
     Quote(String),
     Code { lang: String, code: String },
+}
+
+/// Whether a `CodeBlock`'s language is markdown: text to be read drawn, not as code.
+pub fn is_markdown(language: &str) -> bool {
+    let language = language.trim().to_ascii_lowercase();
+    matches!(language.as_str(), "markdown" | "md" | "gfm")
+}
+
+/// `md` with its new lines in place. Text that was escaped twice over on its way into a
+/// document comes out as one line with `\n` written in it, which no markdown reads; text
+/// that only names `\n` is left as it is.
+pub fn unescaped(md: &str) -> Cow<'_, str> {
+    const BREAKS: [&str; 7] = [
+        "\\n\\n", "\\n#", "\\n- ", "\\n* ", "\\n1. ", "\\n|", "\\n> ",
+    ];
+    let broken = !md.trim().contains('\n')
+        && BREAKS.iter().any(|b| {
+            md.match_indices(b)
+                .any(|(at, _)| !md[..at].ends_with(['`', '\\']))
+        });
+    if broken {
+        md.replace("\\r\\n", "\n")
+            .replace("\\n", "\n")
+            .replace("\\t", "\t")
+            .replace("\\\"", "\"")
+            .into()
+    } else {
+        md.into()
+    }
+}
+
+/// Whether `md` has what [`blocks`] doesn't read and GitHub's markdown does: a table, a
+/// task list, a list inside a list, an alert, a picture, HTML, struck-out text.
+pub fn needs_github(md: &str) -> bool {
+    let mut fence = false;
+    let mut in_item = false;
+    for line in md.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if fence {
+            continue;
+        }
+        let rule = t.contains('|')
+            && t.contains("--")
+            && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '));
+        let item = list_item(t).map(|(_, item)| item);
+        let task = item.is_some_and(|i| ["[ ] ", "[x] ", "[X] "].iter().any(|b| i.starts_with(b)));
+        let nested = item.is_some() && in_item && line.starts_with([' ', '\t']);
+        let html = t.starts_with("<!--")
+            || t.strip_prefix('<').is_some_and(|rest| {
+                let rest = rest.strip_prefix('/').unwrap_or(rest);
+                [
+                    "details", "summary", "img", "br", "table", "p", "div", "kbd",
+                ]
+                .iter()
+                .any(|tag| {
+                    rest.strip_prefix(tag)
+                        .is_some_and(|r| r.starts_with(['>', ' ', '/']))
+                })
+            });
+        if rule || task || nested || html || t.starts_with("> [!") || t.contains("![") {
+            return true;
+        }
+        if t.matches("~~").count() > 1 {
+            return true;
+        }
+        if item.is_some() {
+            in_item = true;
+        } else if !t.is_empty() && !line.starts_with([' ', '\t']) {
+            in_item = false;
+        }
+    }
+    false
+}
+
+/// Whether `text`, given where a paragraph was asked for, is a document of its own: it has
+/// headings, lists, a table, a fence.
+pub fn is_document(text: &str) -> bool {
+    let text = text.trim();
+    text.contains('\n')
+        && (needs_github(text) || blocks(text).iter().any(|b| !matches!(b, Block::Para(_))))
 }
 
 /// Block markdown, as much of it as prose in an artifact needs.
@@ -639,6 +725,51 @@ mod tests {
     fn unsafe_links_stay_text() {
         let s = inline("[x](javascript:alert(1))");
         assert!(s.iter().all(|s| s.link.is_none()));
+    }
+
+    #[test]
+    fn twice_escaped_text_gets_its_lines_back() {
+        assert_eq!(
+            unescaped(r#"## Summary\n\nAdds a \"bucket\".\n- one"#),
+            "## Summary\n\nAdds a \"bucket\".\n- one"
+        );
+        // What has its lines, and what only talks of them, stays as it is.
+        for text in [
+            "## Summary\n\nSplits on `\\n\\n`.",
+            r"Split the body on `\n\n` before it's read",
+            r"C:\new\names",
+            "One line.",
+        ] {
+            assert_eq!(unescaped(text), text);
+        }
+    }
+
+    #[test]
+    fn what_only_github_draws_is_told_from_plain_prose() {
+        for md in [
+            "| a | b |\n|---|:-:|\n| 1 | 2 |",
+            "- [x] Tests pass\n- [ ] Deployed",
+            "- one\n  - inside it",
+            "> [!NOTE]\n> Read this.",
+            "<details>\n<summary>Logs</summary>\n</details>",
+            "See ![the page](https://x.y/a.png)",
+            "<!-- from the template -->",
+            "~~gone~~",
+        ] {
+            assert!(needs_github(md), "{md}");
+        }
+        for md in [
+            "## Why\n\nIt was slow.\n\n- one\n  more of it\n- two\n\n> a quote",
+            "```\n| a |\n|---|\n```",
+            "a | b, x < y and Vec<p>",
+        ] {
+            assert!(!needs_github(md), "{md}");
+        }
+        assert!(is_document("## Summary\n- one"));
+        assert!(is_document("a | b\n--|--\n1 | 2"));
+        assert!(!is_document("## One line"));
+        assert!(!is_document("Two lines\nof one paragraph."));
+        assert!(is_markdown("Markdown") && is_markdown("md") && !is_markdown("rust"));
     }
 
     #[test]

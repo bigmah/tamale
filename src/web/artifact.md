@@ -220,6 +220,9 @@ would look like, or a ticket's ship plan opens one), show it first as a `PullReq
 tamale draws it as GitHub's page will, so the title and the markdown can be read and put
 right before anyone else sees them.
 
+- Only a `PullRequest` draws one. Never give its title or description as a `CodeBlock`, a
+  `Markdown`, a `TextContent` or a fenced block, under a heading of your own or otherwise:
+  that shows the text it's written in, not the page it makes.
 - `title` and `body` are exactly what will be sent, to the character: the body is the
   markdown source (new lines as `\n`), the same text you then hand to
   `gh pr create --title … --body-file …`. Don't open it until the user says so; when they

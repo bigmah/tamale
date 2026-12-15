@@ -2608,6 +2608,13 @@ span.dc-chip { padding: 0; gap: 0; overflow: hidden; }
 .tv-latest .tk-step { font-size: 12.5px; }
 .tv-latest .tk-warn { font-size: 12.5px; }
 
+/* What picking one back up goes on from, and what to tell its dev. */
+.tv-again { display: flex; flex-direction: column; gap: 7px; flex: none; }
+.tv-again p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.tv-again textarea { width: 100%; min-height: 58px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r); background: var(--bg); font-size: 13px; line-height: 1.5; resize: vertical; }
+.tv-again textarea:focus { border-color: var(--accent-line); }
+.tv-again-say { padding-left: 12px; border-left: 2px solid var(--border); font-size: 13.5px; white-space: pre-wrap; }
+
 /* Who gets one that's ready. */
 .tv-pick { display: flex; flex-direction: column; gap: 7px; flex: none; }
 .tv-opts { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px; }

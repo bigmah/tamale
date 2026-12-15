@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::web::wire::Left;
+
 /// Where a ticket is on the board.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,6 +102,10 @@ pub struct Ticket {
     pub taken: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// What its last run left, when that failed or was taken back: whoever is sent the
+    /// ticket next goes on from there. It stays while they do, and goes once it's done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
     /// When it went in the trash (Unix seconds); 0 for one on the board.
     #[serde(skip_serializing_if = "is_zero")]
     pub trashed: u64,
@@ -233,6 +239,7 @@ impl Board {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map(|mut board: Self| {
                     board.on_this_machine(crate::web::this_machine, &crate::web::hostname());
+                    board.failed_before();
                     board
                 })
                 .with_context(|| format!("reading {}", path.display())),
@@ -248,6 +255,20 @@ impl Board {
         for dev in &mut self.devs {
             if dev.host != name && was_this(&dev.host) {
                 dev.host = name.to_string();
+            }
+        }
+    }
+
+    /// A ticket that failed before the board kept what a run leaves has that made up from
+    /// what's there: why it failed, and its review's branch if it got as far as one.
+    fn failed_before(&mut self) {
+        for ticket in self.tickets.iter_mut().chain(&mut self.trash) {
+            if ticket.status == Status::Failed && ticket.left.is_none() {
+                let during = match ticket.review {
+                    Some(_) => Status::Shipping,
+                    None => Status::Working,
+                };
+                ticket.left = Some(ticket.leaves(None, ticket.note.clone(), during));
             }
         }
     }
@@ -499,6 +520,122 @@ pub const SKIPS_REVIEW: &str = "not needed. The user chose that this ticket ship
     and say why";
 
 impl Ticket {
+    /// What its run leaves as it ends without shipping, over `why`, having got as far as
+    /// `during`: the branch and worktree its dev (`dev`) last had for it, or else those of
+    /// its review, or of the run before.
+    pub fn leaves(&self, dev: Option<&crate::web::wire::Dev>, why: String, during: Status) -> Left {
+        let mut left = Left {
+            why,
+            during: during.as_str().into(),
+            round: self.round,
+            ..Left::default()
+        };
+        let places = dev
+            .map(|d| (&d.branch, &d.worktree, &d.base))
+            .into_iter()
+            .chain(
+                self.review
+                    .as_ref()
+                    .map(|r| (&r.branch, &r.worktree, &r.base)),
+            )
+            .chain(
+                self.left
+                    .as_ref()
+                    .map(|l| (&l.branch, &l.worktree, &l.base)),
+            );
+        for (branch, worktree, base) in places {
+            if !branch.is_empty() {
+                left.branch = branch.clone();
+                left.worktree = worktree.clone();
+                left.base = base.clone();
+                break;
+            }
+        }
+        left
+    }
+
+    /// What's added to [`Self::prompt`] for a dev that picks the ticket up after a run that
+    /// didn't ship it: how that ended, what it left, and how to go on from there. It stands
+    /// alone, since the dev may not be the one that had it, or may have had another since.
+    /// Empty for a ticket that starts from nothing.
+    pub fn pick_up(&self) -> String {
+        let Some(left) = &self.left else {
+            return String::new();
+        };
+        let mut out = String::from(
+            "\n## Picking it up again\n\nThis ticket was started before and hasn't shipped. Go on \
+             from where it was left rather than starting over.\n\n",
+        );
+        let why = match left.why.trim() {
+            "" => "no reason was given",
+            why => &why.replace('\n', "\n  "),
+        };
+        let stage = match Status::parse(&left.during) {
+            Some(Status::Shipping) => "while it was being shipped",
+            Some(Status::Review) => "while it was up for review",
+            _ => "while it was being worked on",
+        };
+        let round = match left.round {
+            0 => String::new(),
+            n => format!(", in round {n}"),
+        };
+        out.push_str(&format!("- How it ended, {stage}{round}: {why}\n"));
+        if left.branch.is_empty() {
+            out.push_str(
+                "- No branch was kept for it. `git worktree list` and `git branch --list \
+                 'tamale/*'` show whether a worker left one.\n",
+            );
+        } else {
+            out.push_str(&format!("- The work so far: branch `{}`", left.branch));
+            if !left.worktree.is_empty() {
+                out.push_str(&format!(", in the worktree `{}`", left.worktree));
+            }
+            if !left.base.is_empty() {
+                out.push_str(&format!(", begun at commit `{}`", left.base));
+            }
+            out.push('\n');
+        }
+        let feedback = self.review.as_ref().map(|r| r.feedback.as_slice());
+        for said in feedback.unwrap_or_default() {
+            out.push_str(&format!(
+                "- It was a no go before, with this feedback: {}\n",
+                said.trim().replace('\n', "\n  ")
+            ));
+        }
+        if !left.say.trim().is_empty() {
+            out.push_str(&format!(
+                "\nWhat the user says now, which goes before anything below:\n\n{}\n",
+                left.say.trim()
+            ));
+        }
+        out.push_str(
+            "\nFirst see where things stand: whether that branch and worktree are still there, \
+             what's on them (committed or not), and what has changed in the repository since. \
+             Then check whether what stopped it still holds; if it does and you can't put it \
+             right, say so with finish_ticket rather than run into it again.\n\n",
+        );
+        out.push_str(if left.during == Status::Shipping.as_str() {
+            "The work itself was finished, so don't have it done again. Find out how far \
+             shipping got (a merge half done, a branch pushed, a pull request opened) so that \
+             nothing is done twice, and put right what stopped it: with a fresh worker whose \
+             `base` is that branch if the change has to be different (a conflict to resolve, a \
+             check to fix), or yourself if it doesn't.\n"
+        } else {
+            "Keep what's good of the work: a fresh worker gets that branch as its `base`, and a \
+             spec that says what's there, what went wrong and what's left to do. If nothing \
+             there is worth keeping, start from the ticket as it's written above.\n"
+        });
+        out.push_str(if self.skip_review {
+            "\nThen put it up with submit_review and a review that says what went wrong and \
+             what's different now; it ships after that as the ticket says.\n"
+        } else {
+            "\nThen put it up for review again, with a review that says what went wrong and \
+             what's different now. A go it had before doesn't count for this: wait for a new \
+             one.\n"
+        });
+        out
+    }
+
     /// The ticket as a dev is given it.
     pub fn prompt(&self) -> String {
         let mut out = format!("# Ticket {}: {}\n", self.id, self.title);
@@ -568,6 +705,44 @@ mod tests {
         // A number isn't used again once its ticket is gone.
         board.tickets.clear();
         assert_eq!(board.add_ticket(fields("Again"), 13).unwrap().id, "T-3");
+    }
+
+    #[test]
+    fn a_ticket_that_failed_before_what_it_left_was_kept_can_be_picked_up() {
+        let mut board = Board::default();
+        board.add_ticket(fields("Rate limits"), 10);
+        board.add_ticket(fields("Dark mode"), 10);
+        for ticket in &mut board.tickets {
+            ticket.status = Status::Failed;
+            ticket.note = "The tests don't build on main.".into();
+            ticket.round = 1;
+        }
+        board.tickets[1].review = Some(Review {
+            branch: "tamale/dark-mode".into(),
+            ..Review::default()
+        });
+        board.failed_before();
+        let left = board.tickets[0].left.clone().unwrap();
+        assert_eq!(
+            (left.why.as_str(), left.during.as_str(), left.round),
+            ("The tests don't build on main.", "working", 1)
+        );
+        // It doesn't make up a branch, and says how to look for one.
+        let told = board.tickets[0].pick_up();
+        assert!(told.contains("git worktree list"), "{told}");
+        let left = board.tickets[1].left.clone().unwrap();
+        assert_eq!(
+            (left.branch.as_str(), left.during.as_str()),
+            ("tamale/dark-mode", "shipping")
+        );
+        // One that ships without review still does, once it's picked up.
+        board.tickets[1].skip_review = true;
+        let told = board.tickets[1].pick_up();
+        assert!(
+            told.contains("ships after that as the ticket says"),
+            "{told}"
+        );
+        assert!(!told.contains("wait for a new"), "{told}");
     }
 
     #[test]

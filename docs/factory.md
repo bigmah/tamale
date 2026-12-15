@@ -68,14 +68,40 @@ backlog → ready → working → review → shipping → done
      branch unless your feedback calls for starting over, and it comes back for another
      round. The review always covers the whole change since the ticket began.
 7. **Failed** means the dev couldn't do the ticket or couldn't ship it, and says why. It
-   leaves things as they are, its conversation included, which says what went wrong. Start
-   it again and the dev picks it up there; another ticket starts from a clear one.
+   leaves things as they are, its conversation included, which says what went wrong. See
+   [Picking a ticket back up](#picking-a-ticket-back-up) for setting it going again;
+   another ticket starts from a clear conversation.
 
 A dev moves its ticket from *working* on. Before that, and once it's done or failed, you
 move it. **Take back** stops a dev and makes its ticket ready again: the dev is free for
 another ticket (a different one starts from a clear conversation, the same one again
 picks up where it was), and whatever is [queued](#a-devs-queue) for it waits until you
 resume it.
+
+### Picking a ticket back up
+
+A ticket that failed, or that you took back, isn't started over: **Pick back up** goes on
+from where it was left. (On one its dev is too busy for, that's **Queue again**.)
+
+- **What you say goes with it.** The ticket's view has a box for what you've fixed or what
+  to do differently, which is optional and comes before anything else the dev is told. What's
+  wrong with the ticket itself you can change with **Edit** first.
+- **What its dev is told**: the ticket as it's written now, how the last run ended and where
+  (at work, or shipping), the branch and worktree it left, and the no goes it's had. So it
+  can be another dev, or one that has had other tickets since. In another repository than the
+  branch is in, it starts from the ticket.
+- **It carries on rather than repeats.** Work that was finished and only failed to ship isn't
+  done again: the dev sees how far shipping got, puts right what stopped it, and puts the
+  ticket up for review again. A go it had before doesn't count; it waits for a new one
+  (unless the ticket [ships without review](#shipping-without-review)).
+- **The board carries on too**: the rounds count on, and the no goes stay with the ticket. The
+  change under review is still all of it since the ticket began, without what has come into
+  the branch from the one your repository is on since then.
+- **From the dev's own session** works as well: tell it there to try again, and the ticket
+  moves on the board as it works.
+
+Moved to the backlog, queued for later or given to another dev, a ticket keeps what its last
+run left until it's done.
 
 ### Shipping without review
 
@@ -141,8 +167,8 @@ ticket as the dev gets to it; nobody has to press Start in between.
   review](#shipping-without-review) doesn't wait, so a queue of those runs unattended.
 - **A queue goes on hold** when a ticket of its dev's fails, or is taken back, since what
   comes after it may build on it. The card says why, and **Resume** starts the next one.
-  The hold also ends by itself once the dev ships a ticket again: start the failed one
-  again, give it its go, and the rest follows.
+  The hold also ends by itself once the dev ships a ticket again: pick the failed one back
+  up, give it its go, and the rest follows.
 - **Pause** stops a queue from sending anything, without touching the ticket the dev is
   on; **Resume** sets it going. A pause only ends when you end it.
 
@@ -170,9 +196,9 @@ of its own, with the same actions: see [The factory](ios.md#the-factory) there.
   effort and dev, the latest word on it, and what it asks for, drawn as the markdown it's
   written in. The acceptance criteria read as a checklist, and the ship plan is set apart
   as what a go does (with none, what a go does by default). What can be done with it there
-  is along the bottom: **Pick up**, **Start** or **Start again**, **Queue** and **Take
+  is along the bottom: **Pick up**, **Start** or **Pick back up**, **Queue** and **Take
   out of queue**, **Take back**, **To backlog**, **Move to trash**, and **Edit** (or `e`)
-  while it hasn't started. A ready
+  while no dev has it. A ready
   ticket's view has **Who gets it**: each dev with where it stands and what it's on, **Find
   one for me** (Start picks by repository), or **Start a new dev…**. `←` and `→` (or `k`
   and `j`) go to the tickets beside it in its column, and `esc` closes it. A ticket with a
@@ -377,7 +403,7 @@ does the same from a script: `add`, `list`, `show`, `edit` and `rm`. See
   stopped shows when it's back.
 - A worker's branch is `tamale/<name>` and its worktree `.tamale/worktrees/<name>` in the
   dev's repository. The dev removes them when it ships. After a failed ticket they're left
-  for you to look at.
+  for you to look at, and for the ticket to be picked back up from.
 
 ## What it doesn't do yet
 

@@ -358,11 +358,16 @@ fn a_ticket_that_skips_review_is_handed_over_as_one_and_keeps_the_review_it_ship
         (&json!("ticket_back"), &json!(ticket))
     );
 
-    // Started again and shipped: done, with the review still there.
+    // Started again, it goes on from what it had, its review among that; shipped, it's done
+    // and has the review it shipped with.
     bench.running(&dev, false);
     bench.says(&dev, &ticket, "idle", 0, "");
     bench.shop.start_ticket(&ticket, None).unwrap();
-    assert!(bench.shop.view().tickets[0].review.is_none());
+    assert_eq!(bench.last_sent().1["left"]["during"], "shipping");
+    assert_eq!(
+        bench.shop.view().tickets[0].review.as_ref().unwrap().md,
+        "## Review\n\nThe year, bumped."
+    );
     bench.says(&dev, &ticket, "working", 1, "");
     bench.says(&dev, &ticket, "shipping", 1, "## Review\n\nAgain.");
     bench.says(&dev, &ticket, "shipped", 1, "## Review\n\nAgain.");
@@ -408,6 +413,15 @@ fn a_skipped_review_first_heard_of_once_shipped_is_kept_and_an_older_dev_waits_f
 
     // A dev that doesn't know the option puts the work up and waits, as it always did:
     // the ticket is in review, for the user's go.
+    // Failing again before the factory hears more, it has that run's review, not the last's.
+    bench.says(&dev, &ticket, "idle", 0, "");
+    bench.shop.start_ticket(&ticket, None).unwrap();
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "failed", 1, "## Review\n\nThis year.");
+    assert_eq!(
+        bench.shop.view().tickets[0].review.as_ref().unwrap().md,
+        "## Review\n\nThis year."
+    );
     bench.says(&dev, &ticket, "idle", 0, "");
     bench.shop.start_ticket(&ticket, None).unwrap();
     bench.says(&dev, &ticket, "working", 1, "");
@@ -491,6 +505,204 @@ fn a_no_go_goes_back_with_feedback_and_a_go_ships_it() {
         bench.said.lock().unwrap().is_empty(),
         "nothing went wrong saving"
     );
+}
+
+#[tokio::test]
+async fn a_ticket_that_failed_is_picked_up_where_it_was_left() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    let left = |bench: &Bench| bench.shop.view().tickets[0].left.clone();
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    assert!(
+        bench.last_sent().1.get("left").is_none(),
+        "it starts afresh"
+    );
+    assert!(
+        !bench.last_sent().1["text"]
+            .as_str()
+            .unwrap()
+            .contains("Picking it up again")
+    );
+    // A no go, then a go that couldn't be shipped.
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "review", 1, "First go.");
+    bench
+        .shop
+        .verdict(&ticket, false, "Use a token bucket")
+        .unwrap();
+    bench.says(&dev, &ticket, "working", 2, "");
+    bench.says(&dev, &ticket, "review", 2, "Second go.");
+    bench.shop.verdict(&ticket, true, "").unwrap();
+    bench.says(&dev, &ticket, "shipping", 2, "Second go.");
+    bench.says(&dev, &ticket, "failed", 2, "Second go.");
+    let was = left(&bench).unwrap();
+    assert_eq!(
+        (was.why.as_str(), was.during.as_str(), was.round),
+        ("failed headline", "shipping", 2)
+    );
+    assert_eq!(
+        (was.branch.as_str(), was.worktree.as_str()),
+        ("tamale/rate-limits", "/nowhere/worktree")
+    );
+    assert!(
+        bench
+            .shop
+            .read_ticket(&ticket)
+            .unwrap()
+            .contains("What its last run left")
+    );
+
+    // Started again, with a word from the user: the dev is told all of it, and the board
+    // keeps the round and the no goes.
+    let op = json!({ "op": "start", "ticket": ticket, "say": " The key is renewed. " });
+    bench.shop.op(&op).await.unwrap();
+    let (_, message) = bench.last_sent();
+    assert_eq!(message["left"]["round"], 2);
+    assert_eq!(message["left"]["base"], "a".repeat(40));
+    let text = message["text"].as_str().unwrap();
+    for told in [
+        "## Acceptance",
+        "## Picking it up again",
+        "while it was being shipped, in round 2: failed headline",
+        "branch `tamale/rate-limits`, in the worktree `/nowhere/worktree`",
+        "with this feedback: Use a token bucket",
+        "The key is renewed.",
+        "nothing is done twice",
+        "wait for a new one",
+    ] {
+        assert!(text.contains(told), "{told}: {text}");
+    }
+    // What it said of the run that failed doesn't count for this one.
+    bench.says(&dev, &ticket, "failed", 2, "");
+    assert_eq!(bench.status(&ticket), Status::Working);
+    let view = bench.shop.view();
+    assert_eq!(view.tickets[0].round, 2);
+    assert_eq!(
+        view.tickets[0].review.as_ref().unwrap().feedback,
+        ["Use a token bucket"]
+    );
+    bench.says(&dev, &ticket, "working", 2, "");
+    assert_eq!(bench.shop.view().tickets[0].note, PICKED_UP);
+    bench.says(&dev, &ticket, "working", 3, "");
+    assert_eq!(
+        bench.shop.view().tickets[0].note,
+        "Round 3: a fresh worker is on it."
+    );
+    // It's reviewed again, and once it has shipped nothing is left to pick up.
+    bench.says(&dev, &ticket, "review", 3, "Third go.");
+    assert_eq!(bench.status(&ticket), Status::Review);
+    let review = bench.shop.view().tickets[0].review.clone().unwrap();
+    assert_eq!(
+        (review.round, review.feedback.len()),
+        (3, 1),
+        "its no goes stay with it"
+    );
+    bench.shop.verdict(&ticket, true, "").unwrap();
+    bench.says(&dev, &ticket, "shipping", 3, "Third go.");
+    bench.says(&dev, &ticket, "shipped", 3, "Third go.");
+    assert_eq!(bench.status(&ticket), Status::Done);
+    assert_eq!(left(&bench), None);
+}
+
+#[tokio::test]
+async fn what_a_failed_ticket_left_goes_with_it_to_another_dev() {
+    let bench = bench();
+    let (first, second) = (bench.free_dev("~/dev/api"), bench.free_dev("~/dev/web"));
+    let ticket = bench.ticket("Rate limits");
+    // With nothing to pick up there's nothing to say about that.
+    let op = json!({ "op": "start", "ticket": ticket, "dev": first, "say": "Try again" });
+    let refused = bench.shop.op(&op).await.unwrap_err();
+    assert!(refused.contains("in the ticket itself"), "{refused}");
+    bench.shop.start_ticket(&ticket, Some(&first)).unwrap();
+    bench.says(&first, &ticket, "working", 1, "");
+    bench.says(&first, &ticket, "failed", 1, "");
+    let view = bench.shop.view();
+    assert_eq!(view.tickets[0].left.as_ref().unwrap().during, "working");
+    // Set aside in the backlog and queued for another dev later, it still has it; and the
+    // board on disk does too.
+    bench
+        .shop
+        .op(&json!({ "op": "move", "ticket": ticket, "status": "backlog" }))
+        .await
+        .unwrap();
+    let read = Board::load(&bench.dir.join("board.json")).unwrap();
+    assert_eq!(read.tickets[0].left, view.tickets[0].left);
+    bench
+        .shop
+        .op(&json!({ "op": "queue", "ticket": ticket, "dev": second, "say": "main builds now" }))
+        .await
+        .unwrap();
+    let (to, message) = bench.last_sent();
+    assert_eq!(
+        (to.as_str(), &message["t"]),
+        (second.as_str(), &json!("ticket"))
+    );
+    let text = message["text"].as_str().unwrap();
+    assert!(text.contains("main builds now") && text.contains("Keep what's good of the work"));
+    // Finished by hand instead, it's done with.
+    bench.says(&second, &ticket, "working", 1, "");
+    bench.says(&second, &ticket, "failed", 1, "");
+    bench
+        .shop
+        .op(&json!({ "op": "move", "ticket": ticket, "status": "done" }))
+        .await
+        .unwrap();
+    assert_eq!(bench.shop.view().tickets[0].left, None);
+}
+
+#[test]
+fn a_failed_ticket_moves_again_when_its_dev_is_told_to_try_again_in_its_session() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.says(&dev, &ticket, "failed", 1, "");
+    assert_eq!(bench.status(&ticket), Status::Failed);
+    // Said again, as it is when its connection comes back, it changes nothing.
+    bench.says(&dev, &ticket, "failed", 1, "");
+    assert_eq!(bench.status(&ticket), Status::Failed);
+    bench.says(&dev, &ticket, "working", 2, "");
+    assert_eq!(bench.status(&ticket), Status::Working);
+    bench.says(&dev, &ticket, "review", 2, "Second go.");
+    assert_eq!(bench.status(&ticket), Status::Review);
+    bench.shop.verdict(&ticket, true, "").unwrap();
+    bench.says(&dev, &ticket, "failed", 2, "Second go.");
+    // Shipped from there with nothing else to do, it's done.
+    bench.says(&dev, &ticket, "shipped", 2, "Second go.");
+    assert_eq!(bench.status(&ticket), Status::Done);
+    // Moved on from meanwhile, it's the board's to say.
+    let other = bench.ticket("Dark mode");
+    bench.shop.start_ticket(&other, Some(&dev)).unwrap();
+    bench.says(&dev, &other, "working", 1, "");
+    bench.says(&dev, &other, "failed", 1, "");
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": other, "status": "backlog" }))
+        .unwrap();
+    bench.says(&dev, &other, "working", 2, "");
+    assert_eq!(bench.status(&other), Status::Backlog);
+}
+
+#[test]
+fn a_ticket_taken_back_keeps_the_work_its_dev_had_done() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let ticket = bench.ticket("Rate limits");
+    // Before there was any, there's nothing to go on from.
+    bench.shop.start_ticket(&ticket, Some(&dev)).unwrap();
+    bench.says(&dev, &ticket, "working", 0, "");
+    bench.shop.take_back(&ticket).unwrap();
+    assert_eq!(bench.shop.view().tickets[0].left, None);
+    bench.says(&dev, &ticket, "idle", 0, "");
+    bench.shop.start_ticket(&ticket, None).unwrap();
+    bench.says(&dev, &ticket, "working", 1, "");
+    bench.shop.take_back(&ticket).unwrap();
+    let left = bench.shop.view().tickets[0].left.clone().unwrap();
+    assert_eq!((left.during.as_str(), left.round), ("working", 1));
+    assert_eq!(left.branch, "tamale/rate-limits");
+    assert!(left.why.contains("took it back from dev-1"), "{}", left.why);
 }
 
 #[test]

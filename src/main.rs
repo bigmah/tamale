@@ -899,7 +899,8 @@ async fn run(
                             title,
                             text,
                             skip_review,
-                        } => app.take_ticket(id, title, text, skip_review),
+                            left,
+                        } => app.take_ticket(id, title, text, skip_review, left),
                         web::WebEvent::TicketBack { id } => app.ticket_taken_back(&id),
                         web::WebEvent::Verdict { go, feedback } => app.verdict(go, &feedback),
                         web::WebEvent::SignIn { op, code } => match op.as_str() {

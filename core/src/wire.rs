@@ -542,10 +542,35 @@ pub struct Ticket {
     pub trashed: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// What its last run left, when that ended without shipping: starting it goes on from
+    /// there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
 }
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// What's left of a ticket's run that ended without shipping: it failed, or was taken back
+/// from its dev. It's kept with the ticket and sent along when the ticket is started again,
+/// so a dev picks it up where it was, whether or not it's the one that had it.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Left {
+    /// How it ended, in words.
+    pub why: String,
+    /// Where it was then: `working`, `review` or `shipping`.
+    pub during: String,
+    /// Which attempt that was: 0 if no worker had started.
+    pub round: u32,
+    /// The last worker's branch and worktree, and the commit the ticket's work began at.
+    pub branch: String,
+    pub worktree: String,
+    pub base: String,
+    /// What the user says to whoever picks it up: what they've fixed, what to do differently.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub say: String,
 }
 
 /// What a dev put up for a go or a no go.

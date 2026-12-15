@@ -428,7 +428,7 @@ textarea.oui-input { resize: vertical; }
   .oui-lines { display: block; font-size: 12px; }
   .oui-line code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: calc(var(--ind, 0) * 0.5ch + 2ch); text-indent: -2ch; }
   /* The indentation is that padding, not spaces a long first word could wrap away from. */
-  .oui-ind { display: none; }
+  .oui-line .oui-ind { display: none; }
   .oui-md pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .oui-ln { padding: 0 8px 0 6px; }
   /* One number a line: the new one, or the old one of a line that's gone. */
@@ -598,6 +598,23 @@ textarea.oui-input { resize: vertical; }
 .gh-comment-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; background: var(--gh-bg-muted); border-bottom: 1px solid var(--gh-border); border-radius: 6px 6px 0 0; color: var(--gh-fg-muted); }
 .oui .gh .gh-comment-head b { color: var(--gh-fg); }
 .gh-label { flex: none; padding: 0 7px; border: 1px solid var(--gh-border); border-radius: 2em; font-size: 12px; font-weight: 500; line-height: 18px; }
+/* Markdown on its own, not in a pull request: in a CodeBlock's frame, or as part of the
+   artifact's prose, where it takes the artifact's colours. */
+.oui .gh.bare { border: 0; border-radius: 0; padding: 0; }
+.oui .gh.plain {
+  --gh-bg: transparent; --gh-bg-muted: var(--bg-2); --gh-fg: var(--fg); --gh-fg-muted: var(--fg-dim);
+  --gh-border: var(--border); --gh-border-muted: var(--border-soft); --gh-accent: var(--accent);
+  border: 0; border-radius: 0; padding: 0; font: inherit;
+}
+.oui .gh.plain .gh-md { padding: 0; }
+.oui .gh.plain .gh-md h1, .oui .gh.plain .gh-md h2 { font-size: 15px; padding-bottom: 0; border-bottom: 0; }
+.oui .gh.plain .gh-md h3, .oui .gh.plain .gh-md h4 { font-size: 14px; }
+.oui-drawn-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.oui-md-sides { display: inline-flex; flex: none; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
+.oui-md-side { height: 22px; padding: 0 9px; font-family: var(--sans); font-size: 11px; color: var(--fg-dim); }
+.oui-md-side.on { background: var(--bg-3); color: var(--fg-bright); }
+.oui-md-source { margin: 0; padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.oui-md-source code { padding: 0; border: 0; background: none; font-size: inherit; color: var(--fg); white-space: inherit; }
 /* The description: github.com's `.markdown-body`. */
 .gh-md { padding: 16px; min-width: 0; }
 .gh-md > :first-child { margin-top: 0 !important; }

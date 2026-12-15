@@ -178,6 +178,8 @@ pub enum WebEvent {
         /// Whether it ships without the user's review. A factory that doesn't say (an
         /// older one) means it's reviewed.
         skip_review: bool,
+        /// What its last run left, for one that's picked up again.
+        left: Option<wire::Left>,
     },
     /// A factory took back the ticket it gave this dev, which is free of it.
     TicketBack {
@@ -1026,6 +1028,9 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 title: str_field("title"),
                 text: str_field("text"),
                 skip_review: request.get("skip_review").and_then(Value::as_bool) == Some(true),
+                left: request
+                    .get("left")
+                    .and_then(|left| serde_json::from_value(left.clone()).ok()),
             });
         }
         "ticket_back" => {

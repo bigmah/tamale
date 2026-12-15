@@ -268,14 +268,17 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 it first. A ticket with no dev gets one: the \
                 board's dev in its repository, or a new one started there (its `repos` have \
                 to name a directory on this machine, like ~/dev/api). A dev on this machine \
-                that isn't running is started again first. Only when the user asks for work \
-                to start."
+                that isn't running is started again first. One that failed or was taken back \
+                is picked up where it was left: its dev is told how that ended, the branch \
+                and worktree it left and the no goes it's had, and `note`. Only when the user \
+                asks for work to start."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "ticket": ticket,
-                    "dev": { "type": "string", "description": "Assign it to this dev first" }
+                    "dev": { "type": "string", "description": "Assign it to this dev first" },
+                    "note": { "type": "string", "description": "For a ticket that failed or was taken back: what the user says about picking it up, in their words (what they've fixed, what to do differently)" }
                 },
                 "required": ["ticket"]
             }),
@@ -487,7 +490,7 @@ work in a repository: you keep the board, and help the user run it.\n\n\
 A ticket moves through: backlog (written) → ready (picked up; assigned to a dev or waiting \
 for one) → working (a dev is on it) → review (waiting for the user's go or no go) → shipping \
 (it was a go) → done. A ticket can also end up failed, when a dev couldn't do it or couldn't \
-ship it. Devs move tickets from working on; you and the user move them before that.\n\n\
+ship it: started again, it's picked up where it was left. Devs move tickets from working on; you and the user move them before that.\n\n\
 Your tools:\n\
 - list_tickets, read_ticket: what's on the board, and one ticket in full with its review.\n\
 - write_ticket: add a ticket, or change one (its fields, its place among backlog, ready and \
@@ -1053,7 +1056,7 @@ impl Shop {
     }
 
     /// Takes a ticket back from its dev, which is told to stop: the ticket is ready again,
-    /// to start afresh or give to another.
+    /// to be gone on with from where it was, by this dev or another.
     pub fn take_back(&self, key: &str) -> Result<String, String> {
         let mut state = self.state.lock().unwrap();
         let ticket = state.board.ticket(key).ok_or_else(|| no_ticket(key))?;
@@ -1070,7 +1073,15 @@ impl Shop {
         }
         // And it's told the ticket is no longer its, so it's free for another.
         let _ = send(&state, &dev, json!({ "t": "ticket_back", "id": id }));
+        let said = state.live.get(&dev).and_then(|live| live.dev.clone());
         let ticket = state.board.ticket_mut(&id).expect("found above");
+        // What it had done stays for whoever is sent it next. One whose dev hadn't got to
+        // a worker left nothing new.
+        let said = said.filter(|said| ticket.taken && said.ticket == id);
+        if ticket.round > ticket.left.as_ref().map_or(0, |left| left.round) {
+            let why = format!("The user took it back from {dev}.");
+            ticket.left = Some(ticket.leaves(said.as_ref(), why, ticket.status));
+        }
         ticket.status = Status::Ready;
         ticket.taken = false;
         ticket.note = format!("Taken back from {dev}.");
@@ -1105,6 +1116,31 @@ impl Shop {
         let dev = dispatch(&mut state, &id)?;
         self.commit(&mut state);
         Ok(format!("Started {id}: {dev} has it."))
+    }
+
+    /// Keeps what the user says to whoever picks ticket `key` up again, to go with it when
+    /// it's sent. With none given what's there stays, and an empty one takes it away.
+    fn say_on_pick_up(&self, key: &str, say: Option<&Value>) -> Result<(), String> {
+        let Some(say) = say.and_then(Value::as_str).map(str::trim) else {
+            return Ok(());
+        };
+        let mut state = self.state.lock().unwrap();
+        let ticket = state.board.ticket_mut(key).ok_or_else(|| no_ticket(key))?;
+        match &mut ticket.left {
+            // Its dev has it already: starting it says so.
+            _ if ticket.status.with_dev() => return Ok(()),
+            Some(left) if left.say != say => left.say = say.to_string(),
+            None if !say.is_empty() => {
+                return Err(format!(
+                    "{} isn't being picked up from an earlier run, so there's nothing for that \
+                     to be about. Write what its dev should know in the ticket itself.",
+                    ticket.id
+                ));
+            }
+            _ => return Ok(()),
+        }
+        self.commit(&mut state);
+        Ok(())
     }
 
     /// Starts work on a ticket as [`Self::start_ticket`] does, once there's a dev to take
@@ -1947,8 +1983,12 @@ impl Shop {
                     dev => format!("{id} is assigned to {dev}."),
                 })
             }
-            "start" => self.start(s("ticket"), Some(s("dev"))).await,
+            "start" => {
+                self.say_on_pick_up(s("ticket"), request.get("say"))?;
+                self.start(s("ticket"), Some(s("dev"))).await
+            }
             "queue" => {
+                self.say_on_pick_up(s("ticket"), request.get("say"))?;
                 let at = request.get("at").and_then(Value::as_u64);
                 self.queue(s("ticket"), Some(s("dev")), at.map(|at| at as usize))
                     .await
@@ -2049,7 +2089,10 @@ impl Shop {
             }
             START_DEV => self.start_dev(s("dir"), s("name")).await,
             REMOVE_DEV => self.remove_dev(s("dev")),
-            START_TICKET => self.start(s("ticket"), Some(s("dev"))).await,
+            START_TICKET => match self.say_on_pick_up(s("ticket"), args.get("note")) {
+                Ok(()) => self.start(s("ticket"), Some(s("dev"))).await,
+                Err(why) => Err(why),
+            },
             QUEUE_TICKET if flag(args, "remove") => self.unqueue(s("ticket")),
             QUEUE_TICKET => {
                 // Places are counted from 1 when said aloud.
@@ -2224,6 +2267,19 @@ impl Shop {
             out.push_str(&format!("Latest: {}\n", t.note));
         }
         out.push_str(&format!("\n{}", t.prompt()));
+        if let Some(left) = t.left.as_ref().filter(|_| !t.status.with_dev()) {
+            out.push_str(&format!(
+                "\n## What its last run left\n\nStarting it goes on from here.\n\nEnded while {}: \
+                 {}\nBranch: {}\nWorktree: {}\n",
+                left.during,
+                left.why,
+                or_none(&left.branch),
+                or_none(&left.worktree),
+            ));
+            if !left.say.is_empty() {
+                out.push_str(&format!("To tell its dev: {}\n", left.say));
+            }
+        }
         if let Some(review) = &t.review {
             out.push_str(&format!(
                 "\n## The dev's review (round {}{}): {}\n\nBranch: {}\n\n{}\n",
@@ -2581,12 +2637,9 @@ impl Shop {
     fn heard_dev(&self, state: &mut State, id: &str, dev: wire::Dev) {
         let running = state.live.get(id).is_some_and(Live::running);
         let mut ended = None;
-        if let Some(ticket) = state
-            .board
-            .tickets
-            .iter_mut()
-            .find(|t| t.dev == id && t.id == dev.ticket && t.status.with_dev())
-        {
+        if let Some(ticket) = state.board.tickets.iter_mut().find(|t| {
+            t.dev == id && t.id == dev.ticket && (t.status.with_dev() || retried(t, &dev))
+        }) {
             follow(ticket, &dev, running, Self::now());
             ended = match ticket.status {
                 Status::Done => Some((ticket.id.clone(), true)),
@@ -2713,6 +2766,18 @@ fn replies(state: &mut State, id: &str, gone: Option<String>) -> bool {
     changed
 }
 
+/// Whether a ticket that failed is being picked up again by the dev it failed with, by that
+/// dev's own word: the user told it in its session to try again, rather than start the
+/// ticket from here.
+fn retried(ticket: &Ticket, dev: &wire::Dev) -> bool {
+    let phase = Phase::parse(&dev.phase);
+    ticket.status == Status::Failed && ticket.taken && (phase.busy() || phase == Phase::Shipped)
+}
+
+/// The latest word on a ticket whose dev has just picked it up again, until there's more to
+/// say.
+const PICKED_UP: &str = "Picking it up where it was left.";
+
 /// Moves a ticket's card by what its dev says of it.
 fn follow(ticket: &mut Ticket, dev: &wire::Dev, running: bool, now: u64) {
     let phase = Phase::parse(&dev.phase);
@@ -2730,8 +2795,14 @@ fn follow(ticket: &mut Ticket, dev: &wire::Dev, running: bool, now: u64) {
         Phase::Idle => {}
         Phase::Working => {
             ticket.status = Status::Working;
-            if before.0 != Status::Working || ticket.note.starts_with("Sent to ") {
-                ticket.note = if dev.round > 1 {
+            let picked_up = ticket.left.as_ref().is_some_and(|l| l.round == dev.round);
+            if before.0 != Status::Working
+                || ticket.note.starts_with("Sent to ")
+                || (ticket.note == PICKED_UP && !picked_up)
+            {
+                ticket.note = if picked_up {
+                    PICKED_UP.into()
+                } else if dev.round > 1 {
                     format!("Round {}: a fresh worker is on it.", dev.round)
                 } else {
                     "The dev is on it.".into()
@@ -2767,19 +2838,30 @@ fn follow(ticket: &mut Ticket, dev: &wire::Dev, running: bool, now: u64) {
         }
         Phase::Shipped | Phase::Failed => {
             // By now the dev's headline is how it ended, so a review first heard of here
-            // (the factory wasn't running while its dev wrote it and shipped) has none.
+            // (the factory wasn't running while its dev wrote it and shipped) has none. One
+            // from before the ticket was picked up again may be of the same round.
             let unkept = ticket
                 .review
                 .as_ref()
-                .is_none_or(|review| review.round != dev.round);
+                .is_none_or(|review| review.round != dev.round || review.text != dev.review);
             if ticket.skip_review && !dev.review.is_empty() && unkept {
                 keep_review(ticket, dev, String::new());
             }
-            ticket.status = if phase == Phase::Shipped {
-                Status::Done
-            } else {
-                Status::Failed
-            };
+            // A failed one is picked up from what's there; a shipped one left nothing.
+            if phase == Phase::Shipped {
+                ticket.left = None;
+                ticket.status = Status::Done;
+            } else if before.0 != Status::Failed {
+                let shipping =
+                    before.0 != Status::Working || (ticket.skip_review && !dev.review.is_empty());
+                let during = if shipping {
+                    Status::Shipping
+                } else {
+                    Status::Working
+                };
+                ticket.left = Some(ticket.leaves(Some(dev), dev.headline.clone(), during));
+                ticket.status = Status::Failed;
+            }
             ticket.note = dev.headline.clone();
         }
     }
@@ -2811,6 +2893,10 @@ fn keep_review(ticket: &mut Ticket, dev: &wire::Dev, headline: String) {
         },
         feedback: earlier.feedback,
     });
+}
+
+fn or_none(text: &str) -> &str {
+    if text.is_empty() { "(none)" } else { text }
 }
 
 fn no_ticket(key: &str) -> String {
@@ -2847,6 +2933,10 @@ fn move_ticket(state: &mut State, id: &str, to: Status) -> Result<(), String> {
         ));
     }
     ticket.status = to;
+    if to == Status::Done {
+        // Done by hand, whatever its last run left.
+        ticket.left = None;
+    }
     ticket.updated = Shop::now();
     Ok(())
 }
@@ -2883,7 +2973,8 @@ fn assign(state: &mut State, id: &str, dev: &str) -> Result<(), String> {
 }
 
 /// Sends ticket `id` to the dev it's assigned to, which has to be there and free: the
-/// ticket is its from here. Who has it.
+/// ticket is its from here. One whose last run didn't ship goes with what that left, and
+/// keeps its rounds and the no goes it's had. Who has it.
 fn dispatch(state: &mut State, id: &str) -> Result<String, String> {
     let ticket = state.board.ticket(id).ok_or_else(|| no_ticket(id))?;
     let id = ticket.id.clone();
@@ -2911,21 +3002,30 @@ fn dispatch(state: &mut State, id: &str) -> Result<String, String> {
              for it, and it's sent when {dev} gets to it."
         ));
     }
-    let message = json!({
+    let mut message = json!({
         "t": "ticket",
         "id": id,
         "title": ticket.title,
-        "text": ticket.prompt(),
+        // A dev that doesn't know `left` below reads what it says here.
+        "text": format!("{}{}", ticket.prompt(), ticket.pick_up()),
         // A dev that knows the option ships it once its review is written; one that
         // doesn't leaves it up for review, and waits for a go.
         "skip_review": ticket.skip_review,
     });
+    if let Some(left) = &ticket.left {
+        message["left"] = json!(left);
+    }
     send(state, &dev, message)?;
     let ticket = state.board.ticket_mut(&id).expect("found above");
     ticket.status = Status::Working;
     ticket.taken = false;
-    ticket.round = 0;
-    ticket.review = None;
+    match &ticket.left {
+        Some(left) => ticket.round = left.round,
+        None => {
+            ticket.round = 0;
+            ticket.review = None;
+        }
+    }
     ticket.note = format!("Sent to {dev}.");
     ticket.updated = Shop::now();
     Ok(dev)
@@ -3196,6 +3296,7 @@ fn ticket_view(ticket: &Ticket, here: bool) -> wire::Ticket {
         created: ticket.created,
         updated: ticket.updated,
         trashed: ticket.trashed,
+        left: ticket.left.clone(),
         review: ticket.review.as_ref().map(|review| wire::Review {
             round: review.round,
             headline: review.headline.clone(),
