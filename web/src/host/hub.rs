@@ -300,6 +300,19 @@ pub async fn start_through(sid: &str, what: &str, dir: &str) -> Result<String, S
 
 const UNANSWERED: &str = "It didn't answer in time.";
 
+/// What opens session `sid`'s socket through `hub`, as this key.
+fn line_request(hub: &Hub, sid: &str) -> Result<Request<()>, String> {
+    let mut request = hub::socket_url(&hub.socket, sid)
+        .into_client_request()
+        .map_err(|e| format!("Couldn't reach it: {e}"))?;
+    let auth = hub
+        .bearer()
+        .parse()
+        .map_err(|_| "The key can't be sent.".to_string())?;
+    request.headers_mut().insert("Authorization", auth);
+    Ok(request)
+}
+
 /// Says `say` to session `sid` over a connection of its own through the hub, and waits:
 /// for its answer of kind `awaited`, or with nothing awaited, for the connection to end.
 async fn said_over(
@@ -309,14 +322,7 @@ async fn said_over(
     within: Duration,
 ) -> Result<Option<Value>, String> {
     let hub = known().ok_or("The hub isn't set up here: set TAMALE_HUB_KEY.")?;
-    let mut request = hub::socket_url(&hub.socket, sid)
-        .into_client_request()
-        .map_err(|e| format!("Couldn't reach it: {e}"))?;
-    let auth = hub
-        .bearer()
-        .parse()
-        .map_err(|_| "The key can't be sent.".to_string())?;
-    request.headers_mut().insert("Authorization", auth);
+    let request = line_request(hub, sid)?;
     let (keys, sid) = (hub.keys.clone(), sid.to_string());
     let saying = tokio::spawn(async move {
         tokio::time::timeout(within, say_over(request, keys, sid, say, awaited)).await
@@ -338,84 +344,222 @@ async fn say_over(
     say: Value,
     awaited: Option<&'static str>,
 ) -> Result<Option<Value>, String> {
-    const BROKEN: &str = "The encrypted connection broke.";
-    const DROPPED: &str = "The connection to it dropped.";
-    let mut socket = match tokio_tungstenite::connect_async(request).await {
-        Ok((socket, _)) => socket,
-        Err(tungstenite::Error::Http(response)) => {
-            return Err(match response.status().as_u16() {
-                401 => "The hub doesn't know this key.".into(),
-                404 => "This key doesn't have that session, or it has ended.".into(),
-                503 => "tamale is offline there.".into(),
-                code => format!("The hub answered {code}."),
-            });
+    let mut line = Line::open(request, &keys, &sid).await?;
+    line.say(&say).await?;
+    match awaited {
+        Some(kind) => {
+            let answer = line.answer(kind, &say["seq"]).await?;
+            line.close().await;
+            Ok(Some(answer))
         }
-        Err(e) => return Err(format!("Couldn't connect: {e}")),
-    };
-    let mut handshake: Option<e2e::Handshake> = None;
-    let mut channel: Option<e2e::Channel> = None;
-    while let Some(frame) = socket.next().await {
-        let text = match frame {
-            Ok(Message::Text(text)) => text,
-            Ok(Message::Close(close)) if channel.is_none() => {
-                let reason = close.map(|c| c.reason.to_string()).unwrap_or_default();
-                return Err(explain(&reason));
+        None => line.ended().await.map(|()| None),
+    }
+}
+
+const BROKEN: &str = "The encrypted connection broke.";
+const DROPPED: &str = "The connection to it dropped.";
+
+/// A connection of its own to a session, through the hub and past the handshake: what's
+/// said over it is sealed with the key's secret, as a page's is.
+struct Line {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    channel: e2e::Channel,
+}
+
+impl Line {
+    /// Opens the session's socket and does the handshake.
+    async fn open(request: Request<()>, keys: &Keys, sid: &str) -> Result<Line, String> {
+        let mut socket = match tokio_tungstenite::connect_async(request).await {
+            Ok((socket, _)) => socket,
+            Err(tungstenite::Error::Http(response)) => {
+                return Err(match response.status().as_u16() {
+                    401 => "The hub doesn't know this key.".into(),
+                    404 => "This key doesn't have that session, or it has ended.".into(),
+                    503 => "tamale is offline there.".into(),
+                    code => format!("The hub answered {code}."),
+                });
             }
-            Ok(Message::Close(_)) | Err(_) => break,
-            Ok(_) => continue,
+            Err(e) => return Err(format!("Couldn't connect: {e}")),
         };
-        let frame: Value = serde_json::from_str(&text).map_err(|_| BROKEN)?;
-        let field = |name: &str| frame[name].as_str().unwrap_or("");
-        match field("t") {
-            "hs0" if handshake.is_none() && channel.is_none() => {
-                let nonce = e2e::decode(field("n")).ok_or(BROKEN)?;
-                let (hs, first) = keys
-                    .initiate(&sid, &nonce, br#"{"v":1}"#)
-                    .map_err(|_| BROKEN)?;
-                handshake = Some(hs);
-                let hello = json!({ "t": "hs1", "m": first }).to_string();
-                socket
-                    .send(Message::text(hello))
-                    .await
-                    .map_err(|_| DROPPED)?;
-            }
-            "hs2" if handshake.is_some() => {
-                let hs = handshake.take().ok_or(BROKEN)?;
-                let mut opened = hs.finish(field("m")).map_err(|_| BROKEN)?;
-                for sealed in opened.seal(&say.to_string()).map_err(|_| BROKEN)? {
-                    let frame = json!({ "t": "box", "m": sealed }).to_string();
+        let mut handshake: Option<e2e::Handshake> = None;
+        while let Some(frame) = socket.next().await {
+            let text = match frame {
+                Ok(Message::Text(text)) => text,
+                Ok(Message::Close(close)) => {
+                    let reason = close.map(|c| c.reason.to_string()).unwrap_or_default();
+                    return Err(explain(&reason));
+                }
+                Err(_) => break,
+                Ok(_) => continue,
+            };
+            let frame: Value = serde_json::from_str(&text).map_err(|_| BROKEN)?;
+            let field = |name: &str| frame[name].as_str().unwrap_or("");
+            match field("t") {
+                "hs0" if handshake.is_none() => {
+                    let nonce = e2e::decode(field("n")).ok_or(BROKEN)?;
+                    let (hs, first) = keys
+                        .initiate(sid, &nonce, br#"{"v":1}"#)
+                        .map_err(|_| BROKEN)?;
+                    handshake = Some(hs);
+                    let hello = json!({ "t": "hs1", "m": first }).to_string();
                     socket
-                        .send(Message::text(frame))
+                        .send(Message::text(hello))
                         .await
                         .map_err(|_| DROPPED)?;
                 }
-                channel = Some(opened);
-            }
-            // What it says meanwhile (the whole session, as to any tab) isn't for anyone,
-            // but is read in order: the channel's counters depend on it.
-            "box" => {
-                let channel = channel.as_mut().ok_or(BROKEN)?;
-                let said = channel.open(field("m"), MAX_MESSAGE).map_err(|_| BROKEN)?;
-                let answer = said
-                    .zip(awaited)
-                    .and_then(|(said, kind)| {
-                        Some((serde_json::from_str::<Value>(&said).ok()?, kind))
-                    })
-                    .filter(|(said, kind)| said["t"] == *kind && said["seq"] == say["seq"]);
-                if let Some((answer, _)) = answer {
-                    let _ = socket.close(None).await;
-                    return Ok(Some(answer));
+                "hs2" if handshake.is_some() => {
+                    let hs = handshake.take().ok_or(BROKEN)?;
+                    let channel = hs.finish(field("m")).map_err(|_| BROKEN)?;
+                    return Ok(Line { socket, channel });
                 }
+                // Plaintext, or a step out of order: nothing a session of ours sends.
+                _ => return Err(BROKEN.into()),
             }
-            // Plaintext, or a step out of order: nothing a session of ours sends.
-            _ => return Err(BROKEN.into()),
         }
-    }
-    if channel.is_some() && awaited.is_none() {
-        Ok(None)
-    } else {
         Err(DROPPED.into())
     }
+
+    async fn say(&mut self, say: &Value) -> Result<(), String> {
+        for sealed in self.channel.seal(&say.to_string()).map_err(|_| BROKEN)? {
+            let frame = json!({ "t": "box", "m": sealed }).to_string();
+            self.socket
+                .send(Message::text(frame))
+                .await
+                .map_err(|_| DROPPED)?;
+        }
+        Ok(())
+    }
+
+    /// The next thing the session says, opened; `None` once the connection has ended.
+    /// What it says that isn't for anyone (the whole session, as to any tab) is read in
+    /// order all the same: the channel's counters depend on it.
+    async fn heard(&mut self) -> Result<Option<Value>, String> {
+        while let Some(frame) = self.socket.next().await {
+            let text = match frame {
+                Ok(Message::Text(text)) => text,
+                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(_) => continue,
+            };
+            let frame: Value = serde_json::from_str(&text).map_err(|_| BROKEN)?;
+            if frame["t"] != "box" {
+                return Err(BROKEN.into());
+            }
+            let sealed = frame["m"].as_str().unwrap_or("");
+            let said = self.channel.open(sealed, MAX_MESSAGE).map_err(|_| BROKEN)?;
+            // A long message comes in pieces: there's something to read once it's whole.
+            if let Some(said) = said {
+                return Ok(Some(serde_json::from_str(&said).unwrap_or(Value::Null)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The session's answer of `kind` to the question numbered `seq`.
+    async fn answer(&mut self, kind: &str, seq: &Value) -> Result<Value, String> {
+        while let Some(said) = self.heard().await? {
+            if said["t"] == kind && said["seq"] == *seq {
+                return Ok(said);
+            }
+        }
+        Err(DROPPED.into())
+    }
+
+    /// Waits for the connection to end.
+    async fn ended(&mut self) -> Result<(), String> {
+        while self.heard().await?.is_some() {}
+        Ok(())
+    }
+
+    async fn close(&mut self) {
+        let _ = self.socket.close(None).await;
+    }
+}
+
+/// How long a machine is given to list a folder.
+const DIRS_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The line a machine's folders are asked over while they're looked through, kept open
+/// between questions: opening one takes several trips through the hub, and a folder is a
+/// click. It's for one session at a time: the one it's to, the line, and how many
+/// questions it has carried.
+type Kept = Option<(String, Line, u64)>;
+static BROWSING: tokio::sync::Mutex<Kept> = tokio::sync::Mutex::const_new(None);
+
+/// Asks the machine session `sid` runs on what's in its folder `path` (with `start`,
+/// where a picker opens for it): tamale's `dirs` reply, as a factory's page gets it for a
+/// ticket's repositories. Asked over the session's own encrypted channel, so the hub sees
+/// no folder's name.
+pub async fn dirs_through(sid: &str, path: &str, start: bool) -> Result<Value, String> {
+    let hub = known().ok_or("The hub isn't set up here: set TAMALE_HUB_KEY.")?;
+    let (sid, path) = (sid.to_string(), path.to_string());
+    let asking = tokio::spawn(async move {
+        let asked = async {
+            let mut kept = BROWSING.lock().await;
+            let open = || async { Line::open(line_request(hub, &sid)?, &hub.keys, &sid).await };
+            dirs_over(&mut kept, &sid, &path, start, open).await
+        };
+        tokio::time::timeout(DIRS_TIMEOUT, asked).await
+    });
+    match asking.await {
+        Ok(Ok(listed)) => listed,
+        Ok(Err(_)) => Err(UNANSWERED.into()),
+        Err(e) => Err(format!("Couldn't reach it: {e}")),
+    }
+}
+
+/// Asks for a folder over the line that's `kept`, if it's to this session and still
+/// there, or else over one `open` makes, which is kept for the next.
+async fn dirs_over<F, Opening>(
+    kept: &mut Kept,
+    sid: &str,
+    path: &str,
+    start: bool,
+    open: F,
+) -> Result<Value, String>
+where
+    F: Fn() -> Opening,
+    Opening: Future<Output = Result<Line, String>>,
+{
+    let mut line = match kept.take() {
+        Some((to, line, asked)) if to == sid => Some((line, asked)),
+        Some((_, mut other, _)) => {
+            other.close().await;
+            None
+        }
+        None => None,
+    };
+    loop {
+        // A line that was kept may have gone meanwhile: then it's asked over a new one.
+        let kept_one = line.is_some();
+        let (mut on, asked) = match line.take() {
+            Some(line) => line,
+            None => (open().await?, 0),
+        };
+        let ask = json!({ "t": "dirs", "seq": asked + 1, "path": path, "start": start });
+        let answered = match on.say(&ask).await {
+            Ok(()) => on.answer("dirs", &ask["seq"]).await,
+            Err(why) => Err(why),
+        };
+        match answered {
+            Ok(listed) => {
+                *kept = Some((sid.to_string(), on, asked + 1));
+                return Ok(listed);
+            }
+            Err(_) if kept_one => continue,
+            Err(why) => return Err(why),
+        }
+    }
+}
+
+/// The folders have been looked through: the line they were asked over is closed.
+pub fn done_browsing() {
+    tokio::spawn(async {
+        if let Some((_, mut line, _)) = BROWSING.lock().await.take() {
+            line.close().await;
+        }
+    });
 }
 
 /// Why a session closed the connection before it was asked anything.
@@ -641,6 +785,99 @@ mod tests {
         assert_eq!(session.await.unwrap(), ask);
     }
 
+    /// A machine's folders are asked for one after another over one connection, which is
+    /// kept between them; a line that has gone meanwhile is opened again, unnoticed.
+    #[tokio::test]
+    async fn a_machines_folders_are_asked_over_one_line_kept_open_between_them() {
+        use base64::Engine;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let keys = Keys::from_psk([7; 32]);
+        let theirs = keys.clone();
+        // The session's side: each connection answers two questions, then hangs up. It
+        // says how many connections it took and what it was asked.
+        let session = tokio::spawn(async move {
+            let mut asked = Vec::new();
+            for connection in 1..=2u64 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let nonce = [connection as u8; 16];
+                let n = base64::engine::general_purpose::STANDARD.encode(nonce);
+                ws.send(Message::text(json!({ "t": "hs0", "n": n }).to_string()))
+                    .await
+                    .unwrap();
+                let Some(Ok(Message::Text(hs1))) = ws.next().await else {
+                    panic!()
+                };
+                let hs1: Value = serde_json::from_str(&hs1).unwrap();
+                let (mut channel, hs2) = theirs
+                    .respond("ab", &nonce, hs1["m"].as_str().unwrap())
+                    .unwrap();
+                ws.send(Message::text(json!({ "t": "hs2", "m": hs2 }).to_string()))
+                    .await
+                    .unwrap();
+                for _ in 0..2 {
+                    let Some(Ok(Message::Text(frame))) = ws.next().await else {
+                        return (connection, asked);
+                    };
+                    let frame: Value = serde_json::from_str(&frame).unwrap();
+                    let said = channel
+                        .open(frame["m"].as_str().unwrap(), 1 << 20)
+                        .unwrap()
+                        .unwrap();
+                    let said: Value = serde_json::from_str(&said).unwrap();
+                    // Its state first, as to any tab; then the answer, by its number.
+                    let says = [
+                        json!({ "t": "status" }),
+                        json!({ "t": "dirs", "seq": said["seq"], "path": said["path"],
+                                "shown": said["path"], "dirs": [{ "name": "api", "git": true }] }),
+                    ];
+                    asked.push(said);
+                    for say in says {
+                        for m in channel.seal(&say.to_string()).unwrap() {
+                            ws.send(Message::text(json!({ "t": "box", "m": m }).to_string()))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                }
+                let _ = ws.close(None).await;
+            }
+            (2, asked)
+        });
+        let opened = std::sync::atomic::AtomicU32::new(0);
+        let open = || {
+            opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (keys, url) = (keys.clone(), url.clone());
+            async move { Line::open(url.into_client_request().unwrap(), &keys, "ab").await }
+        };
+        let mut kept: Kept = None;
+        let first = dirs_over(&mut kept, "ab", "~/dev", true, open)
+            .await
+            .unwrap();
+        assert_eq!(first["dirs"][0]["name"], "api");
+        let second = dirs_over(&mut kept, "ab", "~/dev/api", false, open)
+            .await
+            .unwrap();
+        assert_eq!(second["path"], "~/dev/api");
+        // Both over the one line, each by its own number.
+        assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(matches!(&kept, Some((to, _, 2)) if to == "ab"));
+        // The session hung up after two: the third is asked over a line of its own.
+        let third = dirs_over(&mut kept, "ab", "~", false, open).await.unwrap();
+        assert_eq!(third["path"], "~");
+        assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 2);
+        if let Some((_, mut line, _)) = kept.take() {
+            line.close().await;
+        }
+        let (connections, asked) = session.await.unwrap();
+        assert_eq!(connections, 2);
+        let seqs: Vec<u64> = asked.iter().map(|a| a["seq"].as_u64().unwrap()).collect();
+        assert_eq!(seqs, [1, 2, 1]);
+        assert_eq!(asked[0]["start"], true);
+        assert_eq!(asked[1]["t"], "dirs");
+    }
+
     /// Against a hub and a standby that are really running (`TAMALE_HUB_URL`,
     /// `TAMALE_HUB_KEY`, and `tamale standby` on this machine): lists the key's sessions as
     /// the app does, finds this machine's standby, asks it for a session in
@@ -704,6 +941,23 @@ mod tests {
             .await
             .unwrap_err();
         assert!(refused.contains("There's no folder"), "{refused}");
+        // And its folders are there to look through, as a picker would: where it opens
+        // for the folder just started in, then that one's parent, over the same line.
+        let near = dirs_through(&standby.sid, &dir, true).await.unwrap();
+        println!(
+            "opens at {} ({} folders)",
+            near["shown"],
+            near["dirs"].as_array().map_or(0, Vec::len)
+        );
+        assert!(near["error"].is_null(), "{near}");
+        let parent = near["parent"]
+            .as_str()
+            .expect("it has a parent")
+            .to_string();
+        let up = dirs_through(&standby.sid, &parent, false).await.unwrap();
+        assert_eq!(up["path"], parent);
+        assert!(matches!(&*BROWSING.lock().await, Some((to, _, 2)) if *to == standby.sid));
+        done_browsing();
     }
 
     #[tokio::test]

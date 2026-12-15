@@ -79,7 +79,8 @@ connected, and otherwise its **standby**: a background tamale that's on the hub 
 else. It runs no turn, needs no backend, sits in your home folder and is in no list of
 sessions, on any machine, in a terminal, a browser or on the phone; all it does is answer
 when another machine asks for a session or the factory, which it starts as `tamale web new
---remote` and `tamale web factory` would, on the backend that machine is set up with. So a
+--remote` and `tamale web factory` would, on the backend that machine is set up with, and
+list the machine's folders for the app's box to choose where. So a
 machine can always be started on, not only while something happens to be running there.
 
 - **With the desktop app open** on a machine that has a hub key, there's nothing to do: the

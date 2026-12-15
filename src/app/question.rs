@@ -9,7 +9,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use tokio::sync::oneshot;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::App;
 use crate::tools::ask::{Answer, Question, Reply};
@@ -318,6 +318,8 @@ impl App {
             return;
         };
         let width = area.width.saturating_sub(4).max(20).min(area.width);
+        // What's inside the popup's border.
+        let inner = width.saturating_sub(2) as usize;
         let dim = Style::new().fg(Color::DarkGray);
         let accent = Style::new().fg(Color::Cyan);
         let count = prompt.questions.len();
@@ -391,7 +393,11 @@ impl App {
             let i = prompt.current;
             let q = &prompt.questions[i];
             let answer = &prompt.answers[i];
-            lines.push(Line::from(q.question.as_str().bold()));
+            // Every row is laid out here, so what's typed is drawn where the cursor is: a
+            // row the paragraph wrapped by itself would put the two on different lines.
+            for row in wrap_words(&q.question, inner) {
+                lines.push(Line::from(row.bold()));
+            }
             if q.multi_select {
                 lines.push(Line::from(Span::styled("Pick any that apply.", dim)));
             }
@@ -404,23 +410,41 @@ impl App {
                 if q.multi_select {
                     spans.push(Span::from(if on { "[x] " } else { "[ ] " }));
                 }
-                let text = format!("{}. {}", row + 1, option.label);
-                spans.push(if here {
-                    Span::styled(text, accent.bold())
+                let number = format!("{}. ", row + 1);
+                let style = if here {
+                    accent.bold()
                 } else if on {
-                    Span::styled(text, Style::new().fg(Color::Green))
+                    Style::new().fg(Color::Green)
                 } else {
-                    Span::from(text)
-                });
+                    Style::new()
+                };
+                // Under its number: the label's later rows, and what's said of it.
+                let indent = spans.iter().map(|s| s.content.width()).sum::<usize>();
+                let room = inner.saturating_sub(indent + number.width()).max(1);
+                let mut label = wrap_words(&option.label, room).into_iter();
+                spans.push(Span::styled(
+                    format!("{number}{}", label.next().unwrap_or_default()),
+                    style,
+                ));
+                let under = " ".repeat(indent + number.width());
+                let mut rest: Vec<Line> = label
+                    .map(|row| {
+                        Line::from(vec![Span::from(under.clone()), Span::styled(row, style)])
+                    })
+                    .collect();
                 if on && !q.multi_select {
-                    spans.push(Span::styled(" ✔", Style::new().fg(Color::Green)));
+                    let last = rest
+                        .last_mut()
+                        .map(|line| &mut line.spans)
+                        .unwrap_or(&mut spans);
+                    last.push(Span::styled(" ✔", Style::new().fg(Color::Green)));
                 }
                 lines.push(Line::from(spans));
-                if !option.description.is_empty() {
-                    let indent = if q.multi_select { "         " } else { "     " };
+                lines.append(&mut rest);
+                for row in wrap_words(&option.description, room) {
                     lines.push(Line::from(vec![
-                        Span::from(indent),
-                        Span::styled(option.description.as_str(), dim),
+                        Span::from(under.clone()),
+                        Span::styled(row, dim),
                     ]));
                 }
             }
@@ -441,19 +465,34 @@ impl App {
                     let prefix_width = spans.iter().map(|s| s.content.width()).sum::<usize>()
                         + number.width()
                         + OTHER_PREFIX.width();
-                    if prompt.typing {
-                        cursor = Some((lines.len(), prefix_width + text.width()));
-                    }
                     spans.push(Span::styled(number, style));
                     spans.push(Span::styled(OTHER_PREFIX, style));
-                    spans.push(Span::from(text.as_str()));
+                    // The answer's rows, each under where the first starts, and the
+                    // cursor at the end of the last.
+                    let room = inner.saturating_sub(prefix_width).max(1);
+                    let (rows, (at, column)) = wrap_typed(text, room);
+                    let under = " ".repeat(prefix_width);
+                    for (n, typed) in rows.into_iter().enumerate() {
+                        if prompt.typing && n == at {
+                            cursor = Some((lines.len(), prefix_width + column));
+                        }
+                        if n == 0 {
+                            spans.push(Span::from(typed));
+                            lines.push(Line::from(std::mem::take(&mut spans)));
+                        } else {
+                            lines.push(Line::from(vec![
+                                Span::from(under.clone()),
+                                Span::from(typed),
+                            ]));
+                        }
+                    }
                 }
                 _ => {
                     spans.push(Span::styled(number, style));
                     spans.push(Span::styled(OTHER_LABEL, if here { style } else { dim }));
+                    lines.push(Line::from(spans));
                 }
             }
-            lines.push(Line::from(spans));
         }
 
         let hint = if prompt.typing {
@@ -477,23 +516,122 @@ impl App {
             .border_style(accent)
             .title(title.bold())
             .title_bottom(Line::from(hint).right_aligned());
+        // Where the cursor's row is once the rows above it are drawn: one of them may still
+        // be wrapped by the paragraph (the line of questions, over several of them).
+        let cursor = cursor.map(|(line, column)| {
+            let above = Paragraph::new(lines[..line].to_vec()).wrap(Wrap { trim: false });
+            (above.line_count(inner as u16), column)
+        });
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
-        let height = (paragraph.line_count(width.saturating_sub(2)) as u16 + 2).min(area.height);
+        let height = (paragraph.line_count(inner as u16) as u16 + 2).min(area.height);
         let popup = Rect::new(
             area.x + (area.width - width) / 2,
             area.bottom().saturating_sub(height),
             width,
             height,
         );
+        // With more rows than there's room for, the one being typed in stays on screen.
+        let room = height.saturating_sub(2) as usize;
+        let scrolled = cursor.map_or(0, |(row, _)| (row + 1).saturating_sub(room));
         frame.render_widget(Clear, popup);
-        frame.render_widget(paragraph.block(block), popup);
+        frame.render_widget(paragraph.block(block).scroll((scrolled as u16, 0)), popup);
         if let Some((row, column)) = cursor {
-            // Exact when the earlier lines didn't wrap, which is the common case.
             let x = popup.x + 1 + column as u16;
-            let y = popup.y + 1 + row as u16;
-            if x < popup.right() && y < popup.bottom().saturating_sub(1) {
+            let y = popup.y + 1 + (row - scrolled) as u16;
+            if x < popup.right().saturating_sub(1) && y < popup.bottom().saturating_sub(1) {
                 frame.set_cursor_position(Position::new(x, y));
             }
         }
+    }
+}
+
+/// `text` in rows of at most `width` columns, broken at spaces where there are any: a word
+/// longer than a row is cut. Nothing written is no rows.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut row = String::new();
+        for word in line.split_whitespace() {
+            if !row.is_empty() && row.width() + 1 + word.width() > width {
+                rows.push(std::mem::take(&mut row));
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            for c in word.chars() {
+                if row.width() + c.width().unwrap_or(0) > width && !row.is_empty() {
+                    rows.push(std::mem::take(&mut row));
+                }
+                row.push(c);
+            }
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// What's typed, in rows of at most `width` columns, and the row and column just past its
+/// end, where the cursor goes. Every character typed is kept, spaces too; a row ends
+/// between words where it can.
+fn wrap_typed(text: &str, width: usize) -> (Vec<String>, (usize, usize)) {
+    let width = width.max(1);
+    let mut rows = vec![String::new()];
+    let mut column = 0;
+    // Each word with the space after it.
+    for piece in text.split_inclusive(' ') {
+        let word = piece.trim_end_matches(' ').width();
+        if column > 0 && column + word > width {
+            rows.push(String::new());
+            column = 0;
+        }
+        for c in piece.chars() {
+            let wide = c.width().unwrap_or(0);
+            if column + wide > width && column > 0 {
+                rows.push(String::new());
+                column = 0;
+            }
+            rows.last_mut().expect("starts with a row").push(c);
+            column += wide;
+        }
+    }
+    // A full row leaves the cursor nowhere to be: it starts the next.
+    if column >= width {
+        rows.push(String::new());
+        column = 0;
+    }
+    let last = rows.len() - 1;
+    (rows, (last, column))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_put_in_rows_at_its_spaces_and_a_long_word_is_cut() {
+        assert_eq!(wrap_words("a bb ccc dddd", 8), ["a bb ccc", "dddd"]);
+        assert_eq!(wrap_words("abcdefghij kl", 4), ["abcd", "efgh", "ij", "kl"]);
+        assert_eq!(wrap_words("one\ntwo three", 20), ["one", "two three"]);
+        assert!(wrap_words("  ", 8).is_empty());
+    }
+
+    #[test]
+    fn what_is_typed_keeps_every_character_and_says_where_the_cursor_is() {
+        // Nothing typed yet: one empty row, the cursor at its start.
+        assert_eq!(wrap_typed("", 10), (vec![String::new()], (0, 0)));
+        let (rows, cursor) = wrap_typed("rate  limits ", 20);
+        assert_eq!((rows, cursor), (vec!["rate  limits ".to_string()], (0, 13)));
+        // A word that doesn't fit starts the next row, and the cursor follows it.
+        let (rows, cursor) = wrap_typed("rate limits on search", 12);
+        assert_eq!(rows, ["rate limits ", "on search"]);
+        assert_eq!(cursor, (1, 9));
+        assert_eq!(rows.concat(), "rate limits on search");
+        // One longer than a row is cut, and a full row puts the cursor on the next.
+        let (rows, cursor) = wrap_typed("abcdefgh", 4);
+        assert_eq!((rows.len(), cursor), (3, (2, 0)));
+        assert_eq!(rows.concat(), "abcdefgh");
     }
 }

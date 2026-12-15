@@ -3,7 +3,7 @@
 
 mod codebar;
 mod dock;
-mod factory;
+pub(crate) mod factory;
 mod panels;
 mod thread;
 mod voice;

@@ -10,7 +10,8 @@ The permission mode decides which tool calls wait for your approval:
 | `auto` (default) | nothing |
 
 The chef's `message_session` asks where `bash` does. So do the [factory](factory.md)'s tools
-that make a dev act: `start_dev`, `start_ticket`, `send_verdict` and `message_dev`. In
+that make a dev act: `start_dev`, `start_ticket`, `queue_ticket`, `hold_queue`,
+`send_verdict` and `message_dev`. In
 `read-only` mode a factory can look at its board and devs but not change either.
 
 Reading, searching and web tools never ask. In `read-only` mode the agent can look around

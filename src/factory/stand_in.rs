@@ -4,7 +4,8 @@
 //! made up. Each goes through the motions of a ticket, a few seconds a step: it takes
 //! the ticket, works, puts up a review (of the change in `worktree`, so the code view has
 //! something to read), and on a verdict ships it or goes another round. What's said to it
-//! about a review it takes into its conversation and replies to, as a dev would.
+//! about a review it takes into its conversation and replies to, as a dev would. Two of
+//! them have a ticket queued behind the one they're on.
 
 use std::path::Path;
 use std::time::Duration;
@@ -331,7 +332,11 @@ impl Shop {
                     status.step = step.into();
                 }
             }
-            shop.commit(&state);
+            // What's lined up for the two that are busy: the first goes on by itself
+            // once T-1 gets its go and ships.
+            state.board.enqueue("dev-1", "T-3", None);
+            state.board.enqueue("dev-2", "T-10", None);
+            shop.commit(&mut state);
         }
         for (id, inbox) in lines.into_iter().zip(inboxes) {
             let weak = Arc::downgrade(&shop);
@@ -542,7 +547,8 @@ async fn stand_in_dev(
                 entries += 1;
                 turn(false, "");
             }
-            "interrupt" => says(&shop, &ticket, "idle", round, "", "", ""),
+            // Stopped, or told its ticket was taken back: either way it's free.
+            "interrupt" | "ticket_back" => says(&shop, &ticket, "idle", round, "", "", ""),
             _ => {}
         }
     }

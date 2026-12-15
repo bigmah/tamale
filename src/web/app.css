@@ -2243,7 +2243,7 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
   display: flex;
   align-items: stretch;
   gap: 10px;
-  max-height: min(36vh, 244px);
+  max-height: min(40vh, 292px);
   padding: 0 12px 12px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
@@ -2323,6 +2323,149 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
 }
 .dc-chip:hover { border-color: var(--line); background: var(--bg-3); color: var(--fg); }
 .dc-chip-title { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A chip in two: the ticket, which opens, and the plus that lines it up. */
+span.dc-chip { padding: 0; gap: 0; overflow: hidden; }
+.dc-chip-open { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 100%; padding: 0 6px 0 8px; color: inherit; }
+.dc-chip-add { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 100%; flex: none; border-left: 1px solid var(--border); color: var(--fg-faint); transition: all var(--quick) var(--ease); }
+.dc-chip-add svg { width: 11px; height: 11px; }
+.dc-chip-add:hover { background: var(--accent-soft); color: var(--accent); }
+
+/* A dev's queue: what it takes next, in order. Each is sent when the one before ships. */
+.dc.droppable { border-style: dashed; border-color: var(--line); }
+.dc.over { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-1); }
+.dq { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: none; }
+.dq-hdr { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.dq-hdr .btn.sm { height: 22px; padding: 0 7px; font-size: 11.5px; }
+.dq-hdr .btn.sm svg { width: 11px; height: 11px; }
+.dq-pause { color: var(--fg-dim); }
+.dq-held {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(226, 179, 76, 0.38);
+  border-radius: var(--r);
+  background: rgba(226, 179, 76, 0.09);
+  color: var(--modified);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.dq-held svg { width: 12px; height: 12px; flex: none; margin-top: 2px; }
+.dq-held b { font-weight: 650; }
+.dq-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.dq-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 2px 0 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r);
+  background: var(--bg-2);
+  transition: border-color var(--quick) var(--ease), background var(--quick) var(--ease), opacity var(--quick) var(--ease);
+}
+.dq-row:hover, .dq-row:focus-within { border-color: var(--border); background: var(--bg-3); }
+.dq-row.moving { opacity: 0.4; }
+.dq.held .dq-row { opacity: 0.72; }
+/* Where what's dragged would land: before this one. */
+.dq-row.over::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -3px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.dq-grip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 100%; flex: none; color: var(--fg-faint); cursor: grab; opacity: 0.55; }
+.dq-row:hover .dq-grip { opacity: 1; }
+.dq-grip svg { width: 12px; height: 12px; stroke-width: 2.2; }
+.dq-n {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-faint);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.dq-row:hover .dq-n { background: var(--bg-1); }
+/* The one that goes next, while the queue is going. */
+.dq-row.first .dq-n { background: var(--accent-soft); color: var(--accent); }
+.dq-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 100%; text-align: left; color: var(--fg); font-size: 12px; }
+.dq-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dq-open:hover .dq-title { color: var(--fg-bright); }
+.dq-open .tk-skip { flex: none; }
+.dq-acts { display: none; align-items: center; flex: none; }
+.dq-row:hover .dq-acts, .dq-row:focus-within .dq-acts { display: inline-flex; }
+.dq-acts .iconbtn.sm { width: 22px; height: 22px; color: var(--fg-dim); }
+.dq-acts .iconbtn.sm svg { width: 12px; height: 12px; }
+.dq-acts .iconbtn.sm:disabled { opacity: 0.3; cursor: default; background: none; }
+/* Where a card that's dragged over would go: said on top of the dev's card, at its foot,
+   so that nothing on the board moves while something is being dragged. */
+.dc { position: relative; }
+.dq-drop {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  z-index: 2;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+  flex: none;
+}
+.dq-drop svg { width: 12px; height: 12px; flex: none; }
+/* On a ticket's card: its place in a queue, and the button that puts it in one. */
+.tk-queued {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+.tk-queued svg { width: 11px; height: 11px; }
+.tk-queued.held { border-color: rgba(226, 179, 76, 0.42); background: rgba(226, 179, 76, 0.1); color: var(--modified); }
+.tk-unqueue { color: var(--fg-faint); flex: none; }
+.tk-unqueue svg { width: 12px; height: 12px; }
+.tv-actions .tk-queued { height: var(--ctl); padding: 0 10px; font-size: 12.5px; }
+/* In the folded line: how much a dev has lined up. */
+.b-dev-q { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 650; line-height: 17px; font-variant-numeric: tabular-nums; }
+.b-dev-q svg { width: 10px; height: 10px; }
+.b-dev-q.held { background: rgba(226, 179, 76, 0.14); color: var(--modified); }
+.b-dev.droppable { border-style: dashed; border-color: var(--line); }
+.b-dev.over { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
+/* With nothing to hover, a row's moves are always there. */
+@media (hover: none) {
+  .dq-acts { display: inline-flex; }
+  .dq-grip { display: none; }
+  .dq-row { padding-left: 6px; }
+}
 .b-dev {
   display: inline-flex;
   align-items: center;
@@ -2633,6 +2776,7 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
 .repo-git { flex: none; padding: 1px 6px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent); font-family: var(--mono); font-size: 10.5px; }
 .repo-row .repo-ico, .repo-row .repo-chev { display: inline-flex; flex: none; color: var(--fg-faint); }
 .repo-row .repo-ico svg, .repo-row .repo-chev svg { width: 14px; height: 14px; }
+.repo-machine { flex: none; font-size: 11px; line-height: 18px; }
 .repobox .model-list { min-height: 120px; }
 .repobox .tk-form-foot { padding: 8px 10px; }
 .tk-seg button { height: 26px; padding: 0 12px; font-size: 12.5px; }
@@ -2649,6 +2793,9 @@ body.factory .msg.user { border-color: rgba(60, 196, 174, 0.18); }
 .dv-problem { color: var(--modified); font-size: 12px; line-height: 1.45; }
 .dv-none { padding: 4px 0; color: var(--fg-faint); font-size: 13px; }
 .dv-start { display: flex; gap: 6px; }
+/* Where a new dev works: typed, or browsed for with the button beside it. */
+.dv-start .tk-repos { flex: 1; min-width: 0; }
+.dv-start .tk-repos .iconbtn.sm { width: var(--ctl); height: var(--ctl); }
 /* A machine's name over its devs: the factory's own first, each one's work its own. */
 .dv-machine { display: flex; align-items: center; gap: 7px; margin-top: 4px; padding: 2px 2px 0; font-size: 12px; color: var(--fg-dim); }
 .dv-machine .machine-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; background: var(--added); }

@@ -10,8 +10,8 @@ use super::panels::{Seam, Which};
 use super::thread::{ForDev, Prose};
 use crate::app::{App, ago, spawn_session};
 use crate::board::{
-    COLUMNS, Draft, SAY, Show, Step, by_machine, column, dev_ticket, devs_dir, life, neighbors,
-    standing, start_of, up_next, visible_dirs, watch,
+    COLUMNS, Draft, Line, RepoPicker, SAY, Show, Step, Wanted, by_machine, column, dev_ticket,
+    life, line_of, neighbors, ordinal, set_aside, standing, start_of, up_next, visible_dirs, watch,
 };
 use crate::host;
 use crate::icons::{I, icon};
@@ -56,6 +56,39 @@ fn place(dev: &FactoryDev) -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(":")
+}
+
+/// What a ticket in a queue says of its place there, in a word or two.
+fn queued_words(place: usize, held: &str) -> String {
+    match (held.is_empty(), place) {
+        (false, _) => "Queued · on hold".into(),
+        (true, 1) => "Queued · next".into(),
+        (true, place) => format!("Queued · {}", ordinal(place)),
+    }
+}
+
+/// And in full: whose queue, where in it, and what it waits for.
+fn queued_hint(dev: &str, place: usize, of: usize, held: &str) -> String {
+    let at = format!("{} of {of} in {dev}'s queue.", ordinal(place));
+    match held {
+        "" if place == 1 => format!("{at} It's sent as soon as {dev} has shipped what it's on."),
+        "" => format!("{at} It's sent once {dev} has shipped what's ahead of it."),
+        held => format!(
+            "{at} The queue is on hold ({}): nothing is sent until you resume it on {dev}'s card.",
+            held.trim_end_matches('.')
+        ),
+    }
+}
+
+/// What queueing a ticket does, for the button that does it.
+fn queue_hint(dev: &str, on: &str, ahead: usize) -> String {
+    match ahead {
+        0 => {
+            format!("{dev} is on {on}. Line this up: it's sent as soon as {dev} has shipped that.")
+        }
+        1 => format!("{dev} is on {on}, with 1 ticket queued. Line this up after it."),
+        n => format!("{dev} is on {on}, with {n} tickets queued. Line this up after them."),
+    }
 }
 
 // ---------------------------------------------------------------- the board
@@ -258,7 +291,10 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
         ticket.note.clone()
     };
     let starting = app.board_busy(&format!("start {id}"));
+    let queueing = app.board_busy(&format!("queue {id}"));
     let start = start_of(&ticket);
+    // Whether it's started, or lined up behind what its dev is on.
+    let line = line_of(&factory, &ticket);
     let op = {
         let id = id.clone();
         move |op: &'static str| {
@@ -340,13 +376,46 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                             }
                         }
                         span { class: "spacer" }
-                        button {
-                            class: "btn primary sm",
-                            disabled: start.blocked || starting,
-                            title: "{start.hint}",
-                            onclick: op("start"),
-                            {icon(I::Play)}
-                            span { if starting { "Starting…" } else { "Start" } }
+                        match &line {
+                            Line::Queued { dev, place, of, held, free } => rsx! {
+                                span {
+                                    class: if held.is_empty() { "tk-queued" } else { "tk-queued held" },
+                                    title: "{queued_hint(dev, *place, *of, held)}",
+                                    {icon(I::Queue)}
+                                    "{queued_words(*place, held)}"
+                                }
+                                button {
+                                    class: "iconbtn sm tk-unqueue",
+                                    title: "Take it out of {dev}'s queue. It stays ready, and {dev}'s.",
+                                    "aria-label": "Take it out of the queue",
+                                    onclick: op("unqueue"),
+                                    {icon(I::Close)}
+                                }
+                                // Its dev has nothing in hand, so only the hold keeps it.
+                                if *free {
+                                    button { class: "btn primary sm", disabled: starting, title: "Send it to {dev} now", onclick: op("start"), {icon(I::Play)} span { if starting { "Starting…" } else { "Start" } } }
+                                }
+                            },
+                            Line::Queue { dev, on, ahead } => rsx! {
+                                button {
+                                    class: "btn primary sm tk-queue",
+                                    disabled: queueing,
+                                    title: "{queue_hint(dev, on, *ahead)}",
+                                    onclick: op("queue"),
+                                    {icon(I::Queue)}
+                                    span { if queueing { "Queueing…" } else { "Queue" } }
+                                }
+                            },
+                            Line::Start => rsx! {
+                                button {
+                                    class: "btn primary sm",
+                                    disabled: start.blocked || starting,
+                                    title: "{start.hint}",
+                                    onclick: op("start"),
+                                    {icon(I::Play)}
+                                    span { if starting { "Starting…" } else { "Start" } }
+                                }
+                            },
                         }
                     },
                     "backlog" => rsx! {
@@ -363,7 +432,11 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                         if let Some(d) = &dev { span { class: "tk-dev st-{d.state}", span { class: "tk-dot" } "{d.name}" } }
                         span { class: "spacer" }
                         button { class: "btn sm", onclick: mv("backlog"), span { "To backlog" } }
-                        button { class: "btn primary sm", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                        if let Line::Queue { dev, on, ahead } = &line {
+                            button { class: "btn primary sm tk-queue", disabled: queueing, title: "{queue_hint(dev, on, *ahead)}", onclick: op("queue"), {icon(I::Queue)} span { if queueing { "Queueing…" } else { "Queue again" } } }
+                        } else {
+                            button { class: "btn primary sm", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                        }
                     },
                     "working" | "shipping" => rsx! {
                         if let Some(d) = &dev { span { class: "tk-dev st-{d.state}", span { class: "tk-dot" } "{d.name}" } }
@@ -539,7 +612,7 @@ fn DevStrip(factory: Factory) -> Element {
                 button {
                     class: "b-devs-fold",
                     id: "b-devs-fold",
-                    title: if folded { "Show each dev: what it's on, and what it takes next" } else { "Fold the devs down to a line" },
+                    title: if folded { "Show each dev: what it's on, and its queue" } else { "Fold the devs down to a line" },
                     "aria-expanded": "{!folded}",
                     "aria-controls": "b-devs-list",
                     onclick: move |_| app.fold_devs(!folded),
@@ -579,7 +652,8 @@ fn DevStrip(factory: Factory) -> Element {
                             key: "{dev.id}",
                             dev: dev.clone(),
                             on: dev_ticket(&factory, dev).cloned(),
-                            next: up_next(&factory, &dev.id).into_iter().cloned().collect::<Vec<_>>(),
+                            next: up_next(&factory, dev).into_iter().cloned().collect::<Vec<_>>(),
+                            aside: set_aside(&factory, dev).into_iter().cloned().collect::<Vec<_>>(),
                             elsewhere: !dev.here && !dev.host.is_empty() && dev.host != factory.host,
                         }
                     }
@@ -589,16 +663,62 @@ fn DevStrip(factory: Factory) -> Element {
     }
 }
 
-/// A dev in the folded line: its name, and what it's up to in a few words.
+/// Whether the ticket being dragged is one a dev could be given: not started yet.
+fn takes_dragged(app: &App) -> bool {
+    let dragging = app.board.read().dragging.clone();
+    dragging
+        .and_then(|id| app.ticket(&id))
+        .is_some_and(|t| matches!(t.status.as_str(), "backlog" | "ready" | "failed"))
+}
+
+/// A dev in the folded line: its name, what it's up to in a few words, and how much is
+/// lined up for it. A card dropped on it joins that line.
 #[component]
 fn DevPill(dev: FactoryDev, elsewhere: bool) -> Element {
     let app = use_context::<App>();
     let stands = standing(&dev);
+    let takes = takes_dragged(&app);
+    // How many of its elements what's dragged has entered and not left (see `DevCard`).
+    let mut inside = use_signal(|| 0i32);
+    use_effect(move || {
+        if app.board.read().dragging.is_none() {
+            inside.set(0);
+        }
+    });
+    let queued = dev.queue.len();
+    let class = format!(
+        "b-dev st-{}{}{}{}",
+        stands.dot,
+        if stands.needs.is_some() { " needs" } else { "" },
+        if takes { " droppable" } else { "" },
+        if takes && inside() > 0 { " over" } else { "" },
+    );
+    let dropped = dev.clone();
     rsx! {
         button {
-            class: if stands.needs.is_some() { "b-dev st-{stands.dot} needs" } else { "b-dev st-{stands.dot}" },
+            class,
             title: "{place(&dev)}\n{dev.problem.clone().unwrap_or_default()}",
             onclick: move |_| app.open_devs(None),
+            ondragenter: move |ev| {
+                if takes {
+                    ev.prevent_default();
+                    inside += 1;
+                }
+            },
+            ondragover: move |ev| {
+                if takes {
+                    ev.prevent_default();
+                }
+            },
+            ondragleave: move |_| {
+                let left = (*inside.peek() - 1).max(0);
+                inside.set(left);
+            },
+            ondrop: move |ev| {
+                ev.prevent_default();
+                inside.set(0);
+                app.drop_on_dev(&dropped, None);
+            },
             span { class: "tk-dot" }
             span { class: "b-dev-name", "{dev.name}" }
             // One on another machine says which: the board is this machine's.
@@ -606,21 +726,57 @@ fn DevPill(dev: FactoryDev, elsewhere: bool) -> Element {
                 span { class: "b-dev-host", title: "It runs on {dev.host}", {icon(I::Machine)} "{dev.host}" }
             }
             span { class: "b-dev-doing", "{dev_doing(&dev)}" }
+            if queued > 0 {
+                span {
+                    class: if dev.held.is_empty() { "b-dev-q" } else { "b-dev-q held" },
+                    title: if dev.held.is_empty() { format!("{queued} queued") } else { format!("{queued} queued, on hold: {}", dev.held) },
+                    {icon(if dev.held.is_empty() { I::Queue } else { I::Pause })}
+                    "{queued}"
+                }
+            }
         }
     }
 }
 
 /// One dev's card: who it is and where it works, where it stands, the ticket it's on (which
-/// opens from here) with what it's doing now, and the tickets it takes next. `on` is the
-/// board's ticket it has; `next`, the ready ones that are its.
+/// opens from here) with what it's doing now, and its queue: the tickets it takes next, in
+/// order, to rearrange, pause and add to. `on` is the board's ticket it has; `next`, its
+/// queue; `aside`, the ready tickets that are its and aren't lined up.
+///
+/// A card dragged here is lined up: dropped on a row it goes before it, anywhere else on
+/// the card it goes last.
 #[component]
-fn DevCard(dev: FactoryDev, on: Option<Ticket>, next: Vec<Ticket>, elsewhere: bool) -> Element {
-    let app = use_context::<App>();
+fn DevCard(
+    dev: FactoryDev,
+    on: Option<Ticket>,
+    next: Vec<Ticket>,
+    aside: Vec<Ticket>,
+    elsewhere: bool,
+) -> Element {
+    let mut app = use_context::<App>();
     let stands = standing(&dev);
+    let takes = takes_dragged(&app);
+    let dragged = app.board.read().dragging.clone();
+    // Whether what's dragged is over the card: how many of its elements it has entered and
+    // not left, since going from one to the next inside it is a leave and an enter. And
+    // the row of its queue it's over, if it's over one.
+    let mut inside = use_signal(|| 0i32);
+    let mut row = use_signal(|| None::<usize>);
+    let over = takes && inside() > 0;
+    // A drag that ended somewhere else leaves nothing counted here.
+    use_effect(move || {
+        if app.board.read().dragging.is_none() {
+            inside.set(0);
+            row.set(None);
+        }
+    });
+    let held = !dev.held.is_empty();
     let class = format!(
-        "dc st-{}{}",
+        "dc st-{}{}{}{}",
         stands.dot,
-        if stands.needs.is_some() { " needs" } else { "" }
+        if stands.needs.is_some() { " needs" } else { "" },
+        if takes { " droppable" } else { "" },
+        if over { " over" } else { "" },
     );
     // What it did last, once it's free of it.
     let last = (on.is_none() && !dev.ticket.is_empty()).then(|| match dev.phase.as_str() {
@@ -633,8 +789,46 @@ fn DevCard(dev: FactoryDev, on: Option<Ticket>, next: Vec<Ticket>, elsewhere: bo
         && matches!(dev.phase.as_str(), "working" | "review" | "shipping");
     let again = dev.id.clone();
     let starting = app.board_busy(&format!("start_dev {}", dev.id));
+    let holding = app.board_busy(&format!("hold {}", dev.id));
+    let n = next.len();
+    let hold = {
+        let id = dev.id.clone();
+        move |on: bool| {
+            let id = id.clone();
+            move |_| app.board_op(json!({ "op": "hold", "dev": id.clone(), "on": on }), true)
+        }
+    };
+    let (card_dev, row_dev) = (dev.clone(), dev.clone());
     rsx! {
-        article { class, "data-dev": "{dev.id}", "aria-label": "{dev.name}",
+        article {
+            class,
+            "data-dev": "{dev.id}",
+            "aria-label": "{dev.name}",
+            ondragenter: move |ev| {
+                if takes {
+                    ev.prevent_default();
+                    inside += 1;
+                }
+            },
+            ondragover: move |ev| {
+                if takes {
+                    ev.prevent_default();
+                    // Past the rows, it's the card it's over.
+                    if row.peek().is_some() {
+                        row.set(None);
+                    }
+                }
+            },
+            ondragleave: move |_| {
+                let left = (*inside.peek() - 1).max(0);
+                inside.set(left);
+            },
+            ondrop: move |ev| {
+                ev.prevent_default();
+                inside.set(0);
+                row.set(None);
+                app.drop_on_dev(&card_dev, None);
+            },
             header { class: "dc-top",
                 span { class: "tk-dot" }
                 span { class: "dc-name", "{dev.name}" }
@@ -700,28 +894,173 @@ fn DevCard(dev: FactoryDev, on: Option<Ticket>, next: Vec<Ticket>, elsewhere: bo
                             if !dev.step.is_empty() { span { class: "tk-step", span { class: "tk-spin" } span { "{dev.step}" } } }
                         } else if let Some(last) = &last {
                             "{last}"
-                        } else if dev.state == "offline" {
+                        } else if dev.state == "offline" || n > 0 {
                             "Nothing in hand"
                         } else {
-                            "Nothing in hand: give it a ticket and Start"
+                            "Nothing in hand: drag a ticket here, or give it one and Start"
                         }
                     }
                 },
             }
-            if !next.is_empty() {
+            if n > 0 || held {
+                section { class: if held { "dq held" } else { "dq" }, "aria-label": "{dev.name}'s queue",
+                    header { class: "dq-hdr",
+                        span { class: "dc-next-label", "Up next" }
+                        if n > 0 { span { class: "b-col-n", "{n}" } }
+                        span { class: "spacer" }
+                        if held {
+                            button {
+                                class: "btn primary sm dq-resume",
+                                disabled: holding,
+                                title: "Set its queue going again: it takes what's first as soon as it's free",
+                                onclick: hold(false),
+                                {icon(I::Play)}
+                                span { "Resume" }
+                            }
+                        } else if n > 0 {
+                            button {
+                                class: "btn sm dq-pause",
+                                disabled: holding,
+                                title: "Pause its queue: nothing more is sent to it until you resume. The ticket it's on carries on.",
+                                onclick: hold(true),
+                                {icon(I::Pause)}
+                                span { "Pause" }
+                            }
+                        }
+                    }
+                    if held {
+                        div { class: "dq-held", role: "status",
+                            {icon(I::Pause)}
+                            span {
+                                if dev.paused {
+                                    "Paused. Nothing is sent to it until you resume."
+                                } else {
+                                    b { "On hold: {dev.held}" }
+                                    " Nothing more is sent to it until you resume."
+                                }
+                            }
+                        }
+                    }
+                    if n > 0 {
+                        ol { class: "dq-list",
+                            for (i, ticket) in next.iter().enumerate() {
+                                {
+                                    let (open_id, drag_id, up_id, down_id, out_id) = (ticket.id.clone(), ticket.id.clone(), ticket.id.clone(), ticket.id.clone(), ticket.id.clone());
+                                    let (up_dev, down_dev, drop_dev) = (dev.id.clone(), dev.id.clone(), row_dev.clone());
+                                    let moving = dragged.as_deref() == Some(ticket.id.as_str());
+                                    let class = format!(
+                                        "dq-row{}{}{}",
+                                        if over && row() == Some(i) { " over" } else { "" },
+                                        if moving { " moving" } else { "" },
+                                        if i == 0 && !held { " first" } else { "" },
+                                    );
+                                    rsx! {
+                                        li {
+                                            key: "{ticket.id}",
+                                            class,
+                                            "data-id": "{ticket.id}",
+                                            draggable: "true",
+                                            ondragstart: move |_| app.board.write().dragging = Some(drag_id.clone()),
+                                            ondragend: move |_| {
+                                                app.board.write().dragging = None;
+                                                inside.set(0);
+                                                row.set(None);
+                                            },
+                                            ondragover: move |ev| {
+                                                if takes {
+                                                    ev.prevent_default();
+                                                    ev.stop_propagation();
+                                                    if *row.peek() != Some(i) {
+                                                        row.set(Some(i));
+                                                    }
+                                                }
+                                            },
+                                            ondrop: move |ev| {
+                                                ev.prevent_default();
+                                                ev.stop_propagation();
+                                                inside.set(0);
+                                                row.set(None);
+                                                app.drop_on_dev(&drop_dev, Some(i));
+                                            },
+                                            span { class: "dq-grip", title: "Drag to move it in the queue", {icon(I::Grip)} }
+                                            span { class: "dq-n", "{i + 1}" }
+                                            button {
+                                                class: "dq-open",
+                                                title: "{ticket.id} · {ticket.title}",
+                                                onclick: move |_| app.open_ticket(&open_id),
+                                                span { class: "tk-id", "{ticket.id}" }
+                                                span { class: "dq-title", "{ticket.title}" }
+                                                if ticket.skip_review { SkipBadge { shipped: false } }
+                                            }
+                                            span { class: "dq-acts",
+                                                button {
+                                                    class: "iconbtn sm",
+                                                    title: "Sooner",
+                                                    "aria-label": "Move {ticket.id} up the queue",
+                                                    disabled: i == 0,
+                                                    onclick: move |_| app.queue_ticket(&up_id, &up_dev, Some(i.saturating_sub(1))),
+                                                    {icon(I::Up)}
+                                                }
+                                                button {
+                                                    class: "iconbtn sm",
+                                                    title: "Later",
+                                                    "aria-label": "Move {ticket.id} down the queue",
+                                                    disabled: i + 1 == n,
+                                                    onclick: move |_| app.queue_ticket(&down_id, &down_dev, Some(i + 1)),
+                                                    {icon(I::Down)}
+                                                }
+                                                button {
+                                                    class: "iconbtn sm",
+                                                    title: "Take it out of the queue. It stays ready, and {dev.name}'s.",
+                                                    "aria-label": "Take {ticket.id} out of the queue",
+                                                    onclick: move |_| app.board_op(json!({ "op": "unqueue", "ticket": out_id.clone() }), false),
+                                                    {icon(I::Close)}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Where what's dragged would go, said over the card: nothing moves to say it.
+            if over {
+                div { class: "dq-drop", "aria-hidden": "true",
+                    {icon(I::Queue)}
+                    span {
+                        match row().and_then(|row| next.get(row)) {
+                            Some(before) => format!("Before {}", before.id),
+                            None if n == 0 && on.is_none() && !held => format!("Start it on {}", dev.name),
+                            None if n == 0 => format!("Next for {}", dev.name),
+                            None => format!("Last in {}'s queue", dev.name),
+                        }
+                    }
+                }
+            }
+            if !aside.is_empty() {
                 div { class: "dc-next",
-                    span { class: "dc-next-label", "Up next" }
-                    for ticket in next.iter() {
+                    span { class: "dc-next-label", title: "Ready and {dev.name}'s, but in no queue: start or queue them", "Not queued" }
+                    for ticket in aside.iter() {
                         {
-                            let id = ticket.id.clone();
+                            let (id, queue_id, queue_dev) = (ticket.id.clone(), ticket.id.clone(), dev.id.clone());
                             rsx! {
-                                button {
-                                    key: "{ticket.id}",
-                                    class: "dc-chip",
-                                    title: "{ticket.id} · {ticket.title}",
-                                    onclick: move |_| app.open_ticket(&id),
-                                    span { class: "tk-id", "{ticket.id}" }
-                                    span { class: "dc-chip-title", "{ticket.title}" }
+                                span { key: "{ticket.id}", class: "dc-chip",
+                                    button {
+                                        class: "dc-chip-open",
+                                        title: "{ticket.id} · {ticket.title}",
+                                        onclick: move |_| app.open_ticket(&id),
+                                        span { class: "tk-id", "{ticket.id}" }
+                                        span { class: "dc-chip-title", "{ticket.title}" }
+                                    }
+                                    button {
+                                        class: "dc-chip-add",
+                                        title: "Line it up for {dev.name}",
+                                        "aria-label": "Queue {ticket.id} for {dev.name}",
+                                        onclick: move |_| app.queue_ticket(&queue_id, &queue_dev, None),
+                                        {icon(I::Plus)}
+                                    }
                                 }
                             }
                         }
@@ -1223,7 +1562,11 @@ fn DevChooser(ticket: Ticket, devs: Vec<FactoryDev>) -> Element {
                             span { class: "tv-radio" }
                             span { class: "tv-opt-who",
                                 span { class: "tv-dev st-{stands.dot}", span { class: "tk-dot" } b { "{d.name}" } span { class: "tv-dev-state", "{stands.words}" } }
-                                span { class: "tv-dim", "{dev_doing(d)}" if !place(d).is_empty() { " · " code { "{place(d)}" } } }
+                                span { class: "tv-dim",
+                                    "{dev_doing(d)}"
+                                    if !d.queue.is_empty() { " · {d.queue.len()} queued" }
+                                    if !place(d).is_empty() { " · " code { "{place(d)}" } }
+                                }
                             }
                         }
                     }
@@ -1290,6 +1633,8 @@ fn TicketActions(ticket: Ticket) -> Element {
     let status = ticket.status.clone();
     let start = start_of(&ticket);
     let starting = app.board_busy(&format!("start {id}"));
+    let queueing = app.board_busy(&format!("queue {id}"));
+    let line = line_of(&app.factory.read().clone().unwrap_or_default(), &ticket);
     let op = {
         let id = id.clone();
         move |op: &'static str| {
@@ -1332,7 +1677,21 @@ fn TicketActions(ticket: Ticket) -> Element {
                     button { class: "btn", id: "tv-backlog", title: "Put it back in the backlog", onclick: mv("backlog"), span { "To backlog" } }
                     span { class: "spacer" }
                     {edit}
-                    button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Play)} span { if starting { "Starting…" } else { "Start" } } }
+                    match &line {
+                        Line::Queued { dev, place, of, held, free } => rsx! {
+                            span { class: if held.is_empty() { "tk-queued" } else { "tk-queued held" }, id: "tv-queued", title: "{queued_hint(dev, *place, *of, held)}", {icon(I::Queue)} "{queued_words(*place, held)} for {dev}" }
+                            button { class: "btn", id: "tv-unqueue", title: "Take it out of {dev}'s queue. It stays ready, and {dev}'s.", onclick: op("unqueue"), span { "Take out of queue" } }
+                            if *free {
+                                button { class: "btn primary", id: "tv-start", disabled: starting, title: "Send it to {dev} now", onclick: op("start"), {icon(I::Play)} span { if starting { "Starting…" } else { "Start" } } }
+                            }
+                        },
+                        Line::Queue { dev, on, ahead } => rsx! {
+                            button { class: "btn primary", id: "tv-queue", disabled: queueing, title: "{queue_hint(dev, on, *ahead)}", onclick: op("queue"), {icon(I::Queue)} span { if queueing { "Queueing…" } else { "Queue for {dev}" } } }
+                        },
+                        Line::Start => rsx! {
+                            button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Play)} span { if starting { "Starting…" } else { "Start" } } }
+                        },
+                    }
                 },
                 "working" | "shipping" => rsx! {
                     span { class: "tv-dim", "Its dev moves it from here." }
@@ -1343,7 +1702,11 @@ fn TicketActions(ticket: Ticket) -> Element {
                     {trash}
                     span { class: "spacer" }
                     button { class: "btn", id: "tv-backlog", onclick: mv("backlog"), span { "To backlog" } }
-                    button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                    if let Line::Queue { dev, on, ahead } = &line {
+                        button { class: "btn primary", id: "tv-queue", disabled: queueing, title: "{queue_hint(dev, on, *ahead)}", onclick: op("queue"), {icon(I::Queue)} span { if queueing { "Queueing…" } else { "Queue again for {dev}" } } }
+                    } else {
+                        button { class: "btn primary", id: "tv-start", disabled: start.blocked || starting, title: "{start.hint}", onclick: op("start"), {icon(I::Reload)} span { if starting { "Starting…" } else { "Start again" } } }
+                    }
                 },
                 _ => rsx! {
                     {trash}
@@ -1599,14 +1962,56 @@ pub fn EditorDialog() -> Element {
 
 // ---------------------------------------------------------------- the repository picker
 
-/// Browsing the machine tamale runs on for a repository to put in the ticket's form.
+/// Browsing the machine tamale runs on for a directory: a repository to put in the ticket's
+/// form, one to add to the session's scope, or where a new dev works.
 #[component]
 pub fn RepoPickerDialog() -> Element {
     let app = use_context::<App>();
-    let Some(p) = app.board.read().repos.clone() else {
+    let Some(picker) = app.board.read().repos.clone() else {
         return rsx! {};
     };
     let mut board = app.board;
+    let (called, choose) = picker.wanted.words();
+    rsx! {
+        FolderPicker {
+            id: "repo",
+            starts: picker.wanted == Wanted::Dev,
+            picker,
+            called,
+            choose,
+            on_up: move |_| app.repo_up(),
+            on_into: move |name: String| app.repo_into(&name),
+            on_filter: move |typed: String| {
+                if let Some(picker) = board.write().repos.as_mut() {
+                    picker.filter = typed;
+                }
+            },
+            on_choose: move |_| app.choose_repo(),
+            on_close: move |_| app.close_repo_picker(),
+        }
+    }
+}
+
+/// A machine's folders, to look through for one: up, into one of them, or this one. It
+/// draws what it's given and says what was asked of it; whoever shows it does the asking
+/// (a session's page of its tamale, the desktop app of another machine through a hub).
+/// `id` is what its ids start with, `machine` whose folders they are where that needs
+/// saying, and `starts` whether choosing one starts something there.
+#[component]
+pub fn FolderPicker(
+    id: &'static str,
+    picker: RepoPicker,
+    called: String,
+    choose: String,
+    starts: bool,
+    machine: Option<String>,
+    on_up: EventHandler<()>,
+    on_into: EventHandler<String>,
+    on_filter: EventHandler<String>,
+    on_choose: EventHandler<()>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let p = picker;
     let rows: Vec<_> = visible_dirs(&p.dirs, &p.filter)
         .into_iter()
         .cloned()
@@ -1614,59 +2019,75 @@ pub fn RepoPickerDialog() -> Element {
     let first = rows.first().map(|d| d.name.clone());
     let hidden = p.dirs.iter().filter(|d| d.name.starts_with('.')).count();
     let can_choose = !p.loading && !p.path.is_empty() && p.error.is_none();
+    let can_go_up = p.parent.is_some() && !p.loading;
+    let unfiltered = p.filter.is_empty();
     rsx! {
         div {
             class: "pickmask",
-            id: "repo-picker",
-            onmousedown: move |_| app.close_repo_picker(),
+            id: "{id}-picker",
+            onmousedown: move |_| on_close.call(()),
             div {
                 class: "pickbox modelbox repobox",
                 role: "dialog",
                 "aria-modal": "true",
-                "aria-label": if p.scope { "Add a directory to the scope" } else { "Choose a repository" },
+                "aria-label": "{called}",
                 onmousedown: move |ev| ev.stop_propagation(),
+                onkeydown: move |ev| {
+                    let mods = ev.modifiers();
+                    if ev.key() == Key::Enter && (mods.meta() || mods.ctrl()) && can_choose {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        on_choose.call(());
+                    }
+                },
                 div { class: "art-hdr repo-hdr",
                     button {
                         class: "iconbtn sm",
-                        id: "repo-up",
-                        title: "Up to the parent folder",
+                        id: "{id}-up",
+                        title: "Up to the parent folder (⌫ with nothing typed)",
                         "aria-label": "Up to the parent folder",
-                        disabled: p.parent.is_none() || p.loading,
-                        onclick: move |_| app.repo_up(),
+                        disabled: !can_go_up,
+                        onclick: move |_| on_up.call(()),
                         {icon(I::Up)}
                     }
-                    div { class: "repo-path", id: "repo-path", title: "{p.path}",
+                    if let Some(machine) = &machine {
+                        span { class: "b-dev-host repo-machine", title: "These are {machine}'s folders", {icon(I::Machine)} "{machine}" }
+                    }
+                    div { class: "repo-path", id: "{id}-path", title: "{p.path}",
                         if p.shown.is_empty() { "Loading…" } else { "{p.shown}" }
                         if p.git { span { class: "repo-git", "git" } }
                     }
-                    button { class: "iconbtn sm", id: "repo-close", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_repo_picker(), {icon(I::Close)} }
+                    button { class: "iconbtn sm", id: "{id}-close", title: "Close (esc)", "aria-label": "Close", onclick: move |_| on_close.call(()), {icon(I::Close)} }
                 }
                 input {
                     class: "pickinput",
-                    id: "repo-find",
+                    id: "{id}-find",
                     placeholder: if hidden > 0 { "Filter folders (start with . for hidden ones)…" } else { "Filter folders…" },
                     spellcheck: "false",
                     autocomplete: "off",
                     autocapitalize: "off",
-                    "aria-controls": "repo-list",
+                    "aria-controls": "{id}-list",
                     value: "{p.filter}",
-                    oninput: move |ev| {
-                        if let Some(picker) = board.write().repos.as_mut() {
-                            picker.filter = ev.value();
-                        }
-                    },
+                    oninput: move |ev| on_filter.call(ev.value()),
                     onkeydown: move |ev| {
-                        // Enter goes into the one folder the filter leaves, or the first.
-                        if ev.key() == Key::Enter && let Some(name) = first.clone() {
+                        let mods = ev.modifiers();
+                        // Enter goes into the one folder the filter leaves, or the first;
+                        // with nothing typed, Backspace goes back up.
+                        if ev.key() == Key::Enter && !mods.meta() && !mods.ctrl() {
+                            if let Some(name) = first.clone() {
+                                ev.prevent_default();
+                                on_into.call(name);
+                            }
+                        } else if ev.key() == Key::Backspace && unfiltered && can_go_up {
                             ev.prevent_default();
-                            app.repo_into(&name);
+                            on_up.call(());
                         }
                     },
                 }
                 if let Some(error) = &p.error {
-                    div { class: "model-note mcp-error", id: "repo-error", role: "alert", "{error}" }
+                    div { class: "model-note mcp-error", id: "{id}-error", role: "alert", "{error}" }
                 }
-                div { class: "model-list", id: "repo-list", role: "listbox", "aria-label": "Folders",
+                div { class: "model-list", id: "{id}-list", role: "listbox", "aria-label": "Folders",
                     if p.loading && p.dirs.is_empty() {
                         div { class: "pickempty", "Loading folders…" }
                     } else if p.error.is_none() && rows.is_empty() {
@@ -1681,7 +2102,7 @@ pub fn RepoPickerDialog() -> Element {
                                 title: "Open {d.name}",
                                 onclick: {
                                     let name = d.name.clone();
-                                    move |_| app.repo_into(&name)
+                                    move |_| on_into.call(name.clone())
                                 },
                                 span { class: "repo-ico", {icon(I::Folder)} }
                                 span { class: "names", span { class: "n", "{d.name}" } }
@@ -1693,13 +2114,15 @@ pub fn RepoPickerDialog() -> Element {
                 }
                 div { class: "tk-form-foot",
                     div { class: "spacer" }
-                    button { class: "btn", id: "repo-cancel", onclick: move |_| app.close_repo_picker(), "Cancel" }
+                    button { class: "btn", id: "{id}-cancel", onclick: move |_| on_close.call(()), "Cancel" }
                     button {
                         class: "btn primary",
-                        id: "repo-choose",
+                        id: "{id}-choose",
+                        title: "{choose} (⌘⏎)",
                         disabled: !can_choose,
-                        onclick: move |_| app.choose_repo(),
-                        if p.scope { "Add this folder to the scope" } else { "Choose this folder" }
+                        onclick: move |_| on_choose.call(()),
+                        if starts { {icon(I::Play)} }
+                        span { "{choose}" }
                     }
                 }
             }
@@ -1713,33 +2136,14 @@ pub fn RepoPickerDialog() -> Element {
 #[component]
 pub fn DevsDialog() -> Element {
     let mut app = use_context::<App>();
-    let mut dir = use_signal(String::new);
-    // As they open, a new dev is offered the repository of the ticket they're for.
-    let mut was_open = use_signal(|| false);
-    let open = app.board.read().devs;
-    if *was_open.peek() != open {
-        was_open.set(open);
-        if open {
-            dir.set(devs_dir(&app.board.peek(), app.factory.peek().as_ref()));
-        }
-    }
-    if !open {
+    if !app.board.read().devs {
         return rsx! {};
     }
     let for_ticket = app.board.read().devs_for.clone();
+    let dir = app.board.read().dev_dir.clone();
     let factory = app.factory.read().clone().unwrap_or_default();
     let starting = app.board_busy("start_dev ");
-    let start = move || {
-        let typed = dir.peek().trim().to_string();
-        if typed.is_empty() {
-            host::focus("dv-dir");
-        } else {
-            app.board_op(json!({ "op": "start_dev", "dir": typed }), true);
-            dir.set(String::new());
-        }
-    };
-    let mut start_click = start;
-    let mut start_key = start;
+    let mut board = app.board;
     rsx! {
         div {
             class: "pickmask",
@@ -1795,14 +2199,28 @@ pub fn DevsDialog() -> Element {
                         p { class: "dv-hint", "For {id}" }
                     }
                     div { class: "dv-start",
-                        input {
-                            id: "dv-dir",
-                            placeholder: "The repository it works in, e.g. ~/dev/api",
-                            value: "{dir}",
-                            oninput: move |ev| dir.set(ev.value()),
-                            onkeydown: move |ev| if ev.key() == Key::Enter { ev.prevent_default(); start_key() },
+                        div { class: "tk-repos",
+                            input {
+                                id: "dv-dir",
+                                placeholder: "The repository it works in, e.g. ~/dev/api",
+                                spellcheck: "false",
+                                autocomplete: "off",
+                                autocapitalize: "off",
+                                value: "{dir}",
+                                oninput: move |ev| board.write().dev_dir = ev.value(),
+                                onkeydown: move |ev| if ev.key() == Key::Enter { ev.prevent_default(); app.start_dev() },
+                            }
+                            button {
+                                class: "iconbtn sm",
+                                id: "dv-browse",
+                                r#type: "button",
+                                title: if factory.host.is_empty() { "Browse for the folder it works in".to_string() } else { format!("Browse {} for the folder it works in", factory.host) },
+                                "aria-label": "Browse for the folder it works in",
+                                onclick: move |_| app.open_dev_picker(),
+                                {icon(I::Folder)}
+                            }
                         }
-                        button { class: "btn primary", id: "dv-start", disabled: starting, onclick: move |_| start_click(), {icon(I::Play)} span { if starting { "Starting…" } else { "Start dev" } } }
+                        button { class: "btn primary", id: "dv-start", disabled: starting, onclick: move |_| app.start_dev(), {icon(I::Play)} span { if starting { "Starting…" } else { "Start dev" } } }
                     }
                     p { class: "dv-hint",
                         "Or start one yourself: " code { "tamale dev" } " in the repository, or " code { "/dev" } " in a session there. The board is this machine's: a dev on another machine is for the factory there."

@@ -18,7 +18,8 @@
 //! `MachineCard`): what it's called (a name of your own, if you gave it one), whether it's
 //! connected, its sessions with each dev's workers under the dev, and what can be done
 //! there: start a session or the factory on it, which for another machine is asked of a
-//! session that's connected there (`host::start_through`), or of its *standby*, which the
+//! session that's connected there (`host::start_through`; the folder it starts in can be
+//! picked by looking through that machine's folders, `host::dirs_through`), or of its *standby*, which the
 //! app keeps on the hub for the machine it runs on so that there's always something to ask
 //! (`host::keep_standby`; a standby is never a row, only what makes a card's **+** work);
 //! and, for a Mac whose screen the
@@ -31,8 +32,10 @@ use std::rc::Rc;
 use dioxus::prelude::*;
 use serde_json::json;
 
+use crate::board::RepoPicker;
 use crate::host::{self, HubSession, Place, Session, SessionState};
 use crate::icons::{I, icon};
+use crate::ui::factory::FolderPicker;
 
 /// The list's width when it hasn't been dragged, and how far it drags: narrower than `OFF`
 /// puts it away.
@@ -648,6 +651,8 @@ struct New {
     problem: Option<String>,
     /// What it did instead of what was asked.
     note: Option<String>,
+    /// Another machine's folders, while they're looked through for one to start in.
+    browse: Option<RepoPicker>,
 }
 
 /// One of that box's rows.
@@ -655,7 +660,8 @@ struct New {
 enum NewRow {
     /// In this folder: the one typed, or one a session already runs in.
     Start(String),
-    /// In a folder picked with the system's dialog.
+    /// In a folder picked: with the system's dialog on this machine, and on another by
+    /// looking through its folders.
     Choose,
     /// The session at the address typed, or a hub's page.
     Address(String),
@@ -1064,7 +1070,10 @@ impl Rail {
         // What's asked over the window has the keys to itself.
         if self.asking.peek().is_some() {
             let close = key.key == "Escape" && !key.composing;
-            if close {
+            // From another machine's folders it's back to the box they were opened from.
+            if close && self.new.peek().browse.is_some() {
+                self.close_browse();
+            } else if close {
                 self.asking.set(None);
             }
             return Some(close);
@@ -1225,7 +1234,10 @@ impl Rail {
                 }
                 None => self.start_in(Some(folder)),
             },
-            NewRow::Choose => self.start_in(None),
+            NewRow::Choose => match there {
+                Some(_) => self.browse(),
+                None => self.start_in(None),
+            },
             NewRow::Address(url) => match host::open_address(&url) {
                 // It's on its way to the screen.
                 Ok(true) => self.asking.set(None),
@@ -1281,6 +1293,126 @@ impl Rail {
                 Err(why) => self.new.write().problem = Some(why),
             }
         });
+    }
+
+    // ------------------------------------------------------------ another machine's folders
+
+    /// Looks through the folders of the machine the box is asking about, for one to start
+    /// in: what the system's dialog is on this machine. It opens near what's typed, or
+    /// beside a folder a session already runs in there, where the other projects are.
+    fn browse(mut self) {
+        if self.new.peek().there.is_none() {
+            return;
+        }
+        let typed = self.new.peek().typed.trim().to_string();
+        let near = if typed.starts_with(['~', '/']) {
+            typed
+        } else {
+            self.folders().into_iter().next().unwrap_or_default()
+        };
+        {
+            let mut new = self.new.write();
+            new.problem = None;
+            new.note = None;
+            new.browse = Some(RepoPicker::default());
+        }
+        self.browse_to(near, true);
+    }
+
+    /// Shows the folder `path` there (with `start`, where the picker opens for it): asked
+    /// of a session that's connected on that machine, as starting one is.
+    fn browse_to(mut self, path: String, start: bool) {
+        let Some((host, _)) = self.new.peek().there.clone() else {
+            return;
+        };
+        let asked = {
+            let mut new = self.new.write();
+            let Some(picker) = new.browse.as_mut() else {
+                return;
+            };
+            picker.asked += 1;
+            picker.loading = true;
+            picker.asked
+        };
+        let through = browsed_among(self.there.peek().as_deref().unwrap_or_default(), &host);
+        self.run(async move {
+            let listed = match through {
+                Some(through) => host::dirs_through(&through.sid, &path, start).await,
+                None => Err(format!(
+                    "Nothing of tamale's is connected on {host} to ask. Open the app there, \
+                     with the same hub key (or run `tamale standby` on it)."
+                )),
+            };
+            {
+                let mut new = self.new.write();
+                // The answer for a folder already left, or for a picker that's closed.
+                let Some(picker) = new.browse.as_mut().filter(|p| p.asked == asked) else {
+                    return;
+                };
+                picker.took(listed);
+            }
+            host::next_frame().await;
+            host::focus("new-dir-find");
+        });
+    }
+
+    fn browse_up(self) {
+        let parent = self
+            .new
+            .peek()
+            .browse
+            .as_ref()
+            .and_then(|p| p.parent.clone());
+        if let Some(parent) = parent {
+            self.browse_to(parent, false);
+        }
+    }
+
+    fn browse_into(self, name: &str) {
+        let into = self.new.peek().browse.as_ref().and_then(|p| p.child(name));
+        if let Some(into) = into {
+            self.browse_to(into, false);
+        }
+    }
+
+    /// Puts the folders away, for the box they were opened from.
+    fn close_browse(mut self) {
+        if self.new.write().browse.take().is_none() {
+            return;
+        }
+        host::done_browsing();
+        self.run(async move {
+            host::next_frame().await;
+            if *self.asking.peek() == Some(Ask::New) {
+                host::focus("new-find");
+            }
+        });
+    }
+
+    /// Starts a session in the folder that's shown, on the machine it's on.
+    fn start_browsed(mut self) {
+        let (Some((host, _)), Some(picker)) = (
+            self.new.peek().there.clone(),
+            self.new.peek().browse.clone(),
+        ) else {
+            return;
+        };
+        if picker.loading || picker.path.is_empty() || picker.error.is_some() {
+            return;
+        }
+        // As it's written from that machine's home folder, which is how it's said there.
+        let folder = picker.shown.clone();
+        {
+            // The box again, saying what it's doing, as for a folder that was typed.
+            let mut new = self.new.write();
+            new.browse = None;
+            new.typed = folder.clone();
+            new.at = 0;
+            new.busy = Some("Starting it there…");
+            new.problem = None;
+        }
+        host::done_browsing();
+        self.start_there(host, "session", folder);
     }
 
     // ------------------------------------------------------------ on another machine
@@ -1595,6 +1727,18 @@ fn asked_among(there: &[HubSession], host: &str) -> Option<HubSession> {
         };
         (rank, !session.factory, session.chef, &session.sid)
     });
+    able.first().map(|session| (*session).clone())
+}
+
+/// Which of `there` to ask what's in a folder on `host`: any that's connected and
+/// encrypted knows its machine's folders, so the standby first, which has the least to say
+/// of itself to whoever connects, and a worker last, as for starting a session.
+fn browsed_among(there: &[HubSession], host: &str) -> Option<HubSession> {
+    let mut able: Vec<&HubSession> = there
+        .iter()
+        .filter(|session| session.host == host && session.online && session.e2e)
+        .collect();
+    able.sort_by_key(|session| (!session.standby, session.worker, &session.sid));
     able.first().map(|session| (*session).clone())
 }
 
@@ -1925,9 +2069,9 @@ fn ago(secs: u64) -> String {
 /// like a path is a folder to start in, and there's always the system's dialog. With
 /// nothing typed, the folders sessions already run in are offered too.
 ///
-/// On another machine (`there`) a folder is typed, or one of those its sessions run in:
-/// this machine's dialog can't look through that one's folders, and an address is this
-/// machine's to open.
+/// On another machine (`there`) it's the same, but for the address, which is this
+/// machine's to open: a folder typed, one picked by looking through that machine's folders
+/// (this machine's dialog can't), or one of those its sessions run in.
 fn new_rows(typed: &str, folders: &[String], there: bool) -> Vec<NewRow> {
     let typed = typed.trim();
     let mut rows = Vec::new();
@@ -1936,9 +2080,7 @@ fn new_rows(typed: &str, folders: &[String], there: bool) -> Vec<NewRow> {
     } else if typed.starts_with(['~', '/']) {
         rows.push(NewRow::Start(typed.to_string()));
     }
-    if !there {
-        rows.push(NewRow::Choose);
-    }
+    rows.push(NewRow::Choose);
     if typed.is_empty() {
         rows.extend(folders.iter().cloned().map(NewRow::Start));
     }
@@ -2887,6 +3029,29 @@ fn NewDialog() -> Element {
     let _ = rail.sessions.read();
     let _ = rail.there.read();
     let there = new.there.clone();
+    // Another machine's folders, in the box's place while they're looked through.
+    if let (Some(picker), Some((_, name))) = (new.browse.clone(), there.clone()) {
+        let mut state = rail.new;
+        return rsx! {
+            FolderPicker {
+                id: "new-dir",
+                picker,
+                called: "Choose a folder on {name}",
+                choose: "Start a session here",
+                starts: true,
+                machine: name,
+                on_up: move |_| rail.browse_up(),
+                on_into: move |folder: String| rail.browse_into(&folder),
+                on_filter: move |typed: String| {
+                    if let Some(picker) = state.write().browse.as_mut() {
+                        picker.filter = typed;
+                    }
+                },
+                on_choose: move |_| rail.start_browsed(),
+                on_close: move |_| rail.close_browse(),
+            }
+        };
+    }
     let rows = new_rows(&new.typed, &rail.folders(), there.is_some());
     let at = new.at.min(rows.len().saturating_sub(1));
     let typed = new.typed.trim();
@@ -2951,8 +3116,6 @@ fn NewDialog() -> Element {
                     div { class: "model-note", id: "new-note",
                         if there.is_some() { "A folder starts with ~ or /." } else { "A folder starts with ~ or /, an address with http." }
                     }
-                } else if rows.is_empty() {
-                    div { class: "model-note", id: "new-note", "Type the folder to start in: nothing there is in one to offer." }
                 }
                 // Whether your other machines can open it: always so for one started on
                 // another machine, which is how it's reached from here.
@@ -2991,7 +3154,10 @@ fn NewDialog() -> Element {
                                 span { class: "n",
                                     match &row {
                                         NewRow::Start(folder) => rsx! { "In {folder}" },
-                                        NewRow::Choose => rsx! { "In a folder you choose…" },
+                                        NewRow::Choose => match &there {
+                                            Some((_, name)) => rsx! { "In a folder you choose on {name}…" },
+                                            None => rsx! { "In a folder you choose…" },
+                                        },
                                         NewRow::Address(url) => rsx! { "Open {url}" },
                                     }
                                 }
@@ -3539,20 +3705,55 @@ mod tests {
     }
 
     #[test]
-    fn a_session_on_another_machine_starts_in_a_folder_typed_or_one_in_use_there() {
+    fn a_session_on_another_machine_starts_in_a_folder_typed_picked_or_in_use_there() {
         let folders = ["~/dev/api".to_string()];
-        // This machine's dialog can't look through that one's folders, and an address is
-        // this machine's to open: what's left is a folder typed, or one its sessions run in.
+        // As on this machine, with that machine's folders to look through where this one
+        // has the system's dialog; an address is this machine's to open, so it's no row.
         assert_eq!(
             new_rows("", &folders, true),
-            [NewRow::Start("~/dev/api".into())]
+            [NewRow::Choose, NewRow::Start("~/dev/api".into())]
         );
         assert_eq!(
             new_rows("~/dev/new", &folders, true),
-            [NewRow::Start("~/dev/new".into())]
+            [NewRow::Start("~/dev/new".into()), NewRow::Choose]
         );
-        assert!(new_rows("http://127.0.0.1:53124/?t=abc", &folders, true).is_empty());
-        assert!(new_rows("", &[], true).is_empty());
+        assert_eq!(
+            new_rows("http://127.0.0.1:53124/?t=abc", &folders, true),
+            [NewRow::Choose]
+        );
+        // A machine with nothing running in a folder still has its folders to pick from.
+        assert_eq!(new_rows("", &[], true), [NewRow::Choose]);
+    }
+
+    #[test]
+    fn a_machines_folders_are_asked_of_its_standby_before_a_session_of_its_own() {
+        let on = |sid: &str, host: &str, standby: bool, worker: bool, online: bool| HubSession {
+            sid: sid.into(),
+            host: host.into(),
+            standby,
+            worker,
+            online,
+            e2e: true,
+            ..HubSession::default()
+        };
+        let there = [
+            on("aa", "mini", false, false, true),
+            on("bb", "mini", true, false, true),
+            on("cc", "mini", false, true, true),
+            on("dd", "studio", false, true, true),
+            on("ee", "studio", false, false, false),
+        ];
+        assert_eq!(browsed_among(&there, "mini").unwrap().sid, "bb");
+        // With no standby, a session; a worker only if it's all there is. One that's
+        // offline, or on another machine, can't say.
+        assert_eq!(browsed_among(&there[..1], "mini").unwrap().sid, "aa");
+        assert_eq!(browsed_among(&there, "studio").unwrap().sid, "dd");
+        assert!(browsed_among(&there, "elsewhere").is_none());
+        let plain = HubSession {
+            e2e: false,
+            ..on("ff", "vps", true, false, true)
+        };
+        assert!(browsed_among(&[plain], "vps").is_none());
     }
 
     #[test]
@@ -3927,11 +4128,12 @@ mod tests {
         assert_eq!(asked("studio").as_deref(), Some("b4"));
         assert_eq!(asked("nas"), None);
         // A standby's home folder isn't offered as somewhere to start: only where its
-        // machine's sessions run is, and a folder typed.
-        assert!(new_rows("", &[], true).is_empty());
+        // machine's sessions run is, a folder typed, and one chosen by looking through
+        // the machine's.
+        assert_eq!(new_rows("", &[], true), [NewRow::Choose]);
         assert_eq!(
             new_rows("~/dev/x", &[], true),
-            [NewRow::Start("~/dev/x".into())]
+            [NewRow::Start("~/dev/x".into()), NewRow::Choose]
         );
     }
 

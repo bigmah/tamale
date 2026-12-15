@@ -41,6 +41,8 @@ pub struct BoardUi {
     pub devs: bool,
     /// The ticket they were opened for, by id: a new dev starts in its repository.
     pub devs_for: Option<String>,
+    /// Where a new dev is to start, as typed or picked there.
+    pub dev_dir: String,
     /// The card being dragged, by its ticket's id.
     pub dragging: Option<String>,
     /// What the board is waiting on the factory for (`start T-3`), so its button says so.
@@ -108,8 +110,60 @@ pub struct RepoPicker {
     pub loading: bool,
     /// Counts what's been asked, so the answer for a directory already left is dropped.
     pub asked: u64,
-    /// Whether it's for the session's scope (`/add-dir`) rather than a ticket's form.
-    pub scope: bool,
+    /// What the directory is picked for.
+    pub wanted: Wanted,
+}
+
+/// What a directory is picked for.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Wanted {
+    /// A repository of the ticket being written.
+    #[default]
+    Repo,
+    /// The session's scope (`/add-dir`).
+    Scope,
+    /// Where a new dev works.
+    Dev,
+}
+
+impl Wanted {
+    /// What the picker is called, and what its button says.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Wanted::Repo => ("Choose a repository", "Choose this folder"),
+            Wanted::Scope => (
+                "Add a directory to the scope",
+                "Add this folder to the scope",
+            ),
+            Wanted::Dev => ("Choose where the dev works", "Start the dev here"),
+        }
+    }
+}
+
+impl RepoPicker {
+    /// Takes tamale's answer about a directory (its `dirs` reply), or why there's none.
+    pub fn took(&mut self, reply: Result<Value, String>) {
+        self.loading = false;
+        match reply {
+            Ok(m) => {
+                let text = |key: &str| m[key].as_str().map(str::to_string);
+                self.path = text("path").unwrap_or_default();
+                self.shown = text("shown").unwrap_or_else(|| self.path.clone());
+                self.parent = text("parent");
+                self.git = m["git"].as_bool().unwrap_or(false);
+                self.dirs = crate::wire::read(m.get("dirs"));
+                self.error = text("error");
+                self.filter.clear();
+            }
+            // Not connected, or not answered: what's shown stays, to try again from.
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The directory `name` in the one that's shown.
+    pub fn child(&self, name: &str) -> Option<String> {
+        (!self.path.is_empty()).then(|| join_dir(&self.path, name))
+    }
 }
 
 /// One subdirectory in the picker.
@@ -566,14 +620,144 @@ pub fn dev_ticket<'a>(factory: &'a Factory, dev: &FactoryDev) -> Option<&'a Tick
         .find(|t| busy && !dev.ticket.is_empty() && t.id == dev.ticket)
 }
 
-/// What a dev takes next: the tickets that are ready and assigned to it, in the order the
-/// board lists them. A dev has no queue of its own yet, so this is read off the board; a
-/// real one would be returned from here.
-pub fn up_next<'a>(factory: &'a Factory, dev: &str) -> Vec<&'a Ticket> {
+/// What a dev takes next: its queue, in the order the factory sends them.
+pub fn up_next<'a>(factory: &'a Factory, dev: &FactoryDev) -> Vec<&'a Ticket> {
+    dev.queue
+        .iter()
+        .filter_map(|id| factory.tickets.iter().find(|t| t.id == *id))
+        .collect()
+}
+
+/// The tickets that are a dev's and ready, but in no queue: given to it and never lined
+/// up, or taken back from it. They wait to be started or queued by hand.
+pub fn set_aside<'a>(factory: &'a Factory, dev: &FactoryDev) -> Vec<&'a Ticket> {
     column(factory, &["ready"])
         .into_iter()
-        .filter(|t| !dev.is_empty() && t.dev == dev)
+        .filter(|t| !dev.id.is_empty() && t.dev == dev.id && !dev.queue.contains(&t.id))
         .collect()
+}
+
+/// What a dev has in hand, if it's busy: a ticket of the board's that's with it, or what
+/// it says itself it's on (`its own work` when that's no ticket).
+pub fn in_hand(factory: &Factory, dev: &FactoryDev) -> Option<String> {
+    let with = |t: &&Ticket| {
+        t.dev == dev.id && matches!(t.status.as_str(), "working" | "review" | "shipping")
+    };
+    if let Some(ticket) = factory.tickets.iter().find(with) {
+        return Some(ticket.id.clone());
+    }
+    matches!(dev.phase.as_str(), "working" | "review" | "shipping").then(|| {
+        match dev.ticket.as_str() {
+            "" => "its own work".to_string(),
+            ticket => ticket.to_string(),
+        }
+    })
+}
+
+/// The dev a ticket goes to: the one it's assigned to, or, with none, the board's dev in
+/// one of its repositories, as the factory finds it (one that's free first, then the one
+/// with the least lined up).
+pub fn dev_for<'a>(factory: &'a Factory, ticket: &Ticket) -> Option<&'a FactoryDev> {
+    if !ticket.dev.is_empty() {
+        return factory.devs.iter().find(|d| d.id == ticket.dev);
+    }
+    let works_in = |dev: &FactoryDev, repo: &str| {
+        let repo = repo.trim().trim_end_matches('/');
+        let cwd = dev.cwd.trim_end_matches('/');
+        if repo.is_empty() {
+            false
+        } else if repo.starts_with(['~', '/']) {
+            cwd == repo
+        } else {
+            let folder = cwd.rsplit('/').next().unwrap_or(cwd);
+            folder.eq_ignore_ascii_case(repo)
+        }
+    };
+    let mut there: Vec<&FactoryDev> = Vec::new();
+    for repo in &ticket.repos {
+        for dev in factory.devs.iter().filter(|dev| works_in(dev, repo)) {
+            if !there.iter().any(|have| have.id == dev.id) {
+                there.push(dev);
+            }
+        }
+    }
+    there
+        .into_iter()
+        .min_by_key(|dev| (in_hand(factory, dev).is_some(), dev.queue.len()))
+}
+
+/// How a ticket that could be started stands with its dev's queue.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Line {
+    /// Its dev is free, or it has none yet: Start sends it now.
+    Start,
+    /// Its dev is busy, so it's lined up instead: behind `ahead` others, after what the
+    /// dev is `on`.
+    Queue {
+        dev: String,
+        on: String,
+        ahead: usize,
+    },
+    /// It's in its dev's queue: at `place` (from 1) of `of`. `held` says why nothing is
+    /// being sent from that queue, if nothing is; `free`, that its dev has nothing in hand.
+    Queued {
+        dev: String,
+        place: usize,
+        of: usize,
+        held: String,
+        free: bool,
+    },
+}
+
+pub fn line_of(factory: &Factory, ticket: &Ticket) -> Line {
+    let queued = factory.devs.iter().find_map(|dev| {
+        let at = dev.queue.iter().position(|id| *id == ticket.id)?;
+        Some((dev, at))
+    });
+    if let Some((dev, at)) = queued {
+        return Line::Queued {
+            dev: dev.name.clone(),
+            place: at + 1,
+            of: dev.queue.len(),
+            held: dev.held.clone(),
+            free: in_hand(factory, dev).is_none(),
+        };
+    }
+    match dev_for(factory, ticket) {
+        Some(dev) => match in_hand(factory, dev) {
+            Some(on) if on != ticket.id => Line::Queue {
+                dev: dev.name.clone(),
+                on,
+                ahead: dev.queue.len(),
+            },
+            _ => Line::Start,
+        },
+        None => Line::Start,
+    }
+}
+
+/// `1st`, `2nd`, `3rd`, `11th`.
+pub fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Where a ticket dragged from `from` in a queue lands when it's dropped on the row at
+/// `on`: before it. The factory counts places with the ticket taken out, so one moved down
+/// its own queue lands a place earlier than the row it was dropped on. `None` when that's
+/// where it already is.
+pub fn dropped_at(from: Option<usize>, on: usize) -> Option<usize> {
+    match from {
+        Some(from) if from == on || from + 1 == on => None,
+        Some(from) if from < on => Some(on - 1),
+        _ => Some(on),
+    }
 }
 
 impl App {
@@ -670,6 +854,49 @@ impl App {
                 Err(e) => self.toast(e, 6000),
             }
         });
+    }
+
+    /// Lines ticket `id` up for dev `dev` (its own, or the one the factory finds it, when
+    /// empty): at `at` in the queue, or last. A dev that's free starts on it at once.
+    pub fn queue_ticket(self, id: &str, dev: &str, at: Option<usize>) {
+        let mut request = json!({ "op": "queue", "ticket": id, "dev": dev });
+        if let Some(at) = at {
+            request["at"] = json!(at);
+        }
+        self.board_op(request, true);
+    }
+
+    /// A ticket being dragged was dropped on dev `dev`'s card: on the row at `on` of its
+    /// queue, or on the card itself, which is the end of it. Only a ticket that could be
+    /// started is lined up.
+    pub fn drop_on_dev(mut self, dev: &FactoryDev, on: Option<usize>) {
+        let Some(id) = self.board.write().dragging.take() else {
+            return;
+        };
+        let Some(ticket) = self.ticket(&id) else {
+            return;
+        };
+        if !matches!(ticket.status.as_str(), "backlog" | "ready" | "failed") {
+            self.toast(
+                format!(
+                    "{id} is {}: only a ticket that isn't started yet is queued.",
+                    ticket.status
+                ),
+                5000,
+            );
+            return;
+        }
+        let from = dev.queue.iter().position(|q| *q == id);
+        let at = match on {
+            Some(on) => match dropped_at(from, on) {
+                Some(at) => Some(at),
+                None => return,
+            },
+            // Already last.
+            None if from.is_some_and(|from| from + 1 == dev.queue.len()) => return,
+            None => None,
+        };
+        self.queue_ticket(&id, &dev.id, at);
     }
 
     /// Whether the board is waiting on the factory for `what` (`start T-3`).
@@ -1006,24 +1233,52 @@ impl App {
             .unwrap_or_default();
         self.board.write().repos = Some(RepoPicker {
             loading: true,
-            scope: true,
+            wanted: Wanted::Scope,
             ..RepoPicker::default()
         });
         self.push_layer(Layer::RepoPicker);
         self.browse_repos(cwd, true);
     }
 
+    /// Opens the picker for the directory a new dev works in, from the devs: near what's
+    /// typed there, or beside the board's last dev, where the other repositories are.
+    pub fn open_dev_picker(mut self) {
+        if self.board.peek().repos.is_some() || !self.board.peek().devs {
+            return;
+        }
+        let typed = self.board.peek().dev_dir.trim().to_string();
+        let near = if typed.is_empty() {
+            let factory = self.factory.peek();
+            let devs = factory.as_ref().map(|f| f.devs.as_slice()).unwrap_or(&[]);
+            devs.iter()
+                .rev()
+                .find(|dev| dev.here && !dev.cwd.is_empty())
+                .map(|dev| dev.cwd.clone())
+                .unwrap_or_default()
+        } else {
+            typed
+        };
+        self.board.write().repos = Some(RepoPicker {
+            loading: true,
+            wanted: Wanted::Dev,
+            ..RepoPicker::default()
+        });
+        self.push_layer(Layer::RepoPicker);
+        self.browse_repos(near, true);
+    }
+
     pub fn close_repo_picker(mut self) {
-        let Some(scope) = self.board.peek().repos.as_ref().map(|p| p.scope) else {
+        let Some(wanted) = self.board.peek().repos.as_ref().map(|p| p.wanted) else {
             return;
         };
         self.board.write().repos = None;
         self.drop_layer(Layer::RepoPicker);
-        // Back where the picker was opened from: the prompt, or the form.
-        if scope {
-            self.focus_prompt();
-        } else if !self.media.peek().touch {
-            host::focus("tk-repos");
+        // Back where the picker was opened from: the prompt, the form, or the devs.
+        match wanted {
+            Wanted::Scope => self.focus_prompt(),
+            _ if self.media.peek().touch => {}
+            Wanted::Repo => host::focus("tk-repos"),
+            Wanted::Dev => host::focus("dv-dir"),
         }
     }
 
@@ -1051,21 +1306,7 @@ impl App {
                 let Some(picker) = board.repos.as_mut().filter(|p| p.asked == asked) else {
                     return;
                 };
-                picker.loading = false;
-                match reply {
-                    Ok(m) => {
-                        let text = |key: &str| m[key].as_str().map(str::to_string);
-                        picker.path = text("path").unwrap_or_default();
-                        picker.shown = text("shown").unwrap_or_else(|| picker.path.clone());
-                        picker.parent = text("parent");
-                        picker.git = m["git"].as_bool().unwrap_or(false);
-                        picker.dirs = crate::wire::read(m.get("dirs"));
-                        picker.error = text("error");
-                        picker.filter.clear();
-                    }
-                    // Not connected, or not answered: what's shown stays, to try again from.
-                    Err(e) => picker.error = Some(e),
-                }
+                picker.took(reply);
             }
             if !self.media.peek().touch {
                 host::next_frame().await;
@@ -1087,9 +1328,9 @@ impl App {
     }
 
     pub fn repo_into(self, name: &str) {
-        let path = self.board.peek().repos.as_ref().map(|p| p.path.clone());
-        if let Some(path) = path.filter(|p| !p.is_empty()) {
-            self.browse_repos(join_dir(&path, name), false);
+        let into = self.board.peek().repos.as_ref().and_then(|p| p.child(name));
+        if let Some(into) = into {
+            self.browse_repos(into, false);
         }
     }
 
@@ -1101,19 +1342,28 @@ impl App {
         if picker.path.is_empty() || picker.error.is_some() {
             return;
         }
-        if picker.scope {
-            // The session adds it, and says so.
-            self.close_repo_picker();
-            let added = json!({ "t": "send", "text": format!("/add-dir {}", picker.path) });
-            if self.send(added, false) {
-                self.scroll_to_bottom(true);
+        match picker.wanted {
+            Wanted::Scope => {
+                // The session adds it, and says so.
+                self.close_repo_picker();
+                let added = json!({ "t": "send", "text": format!("/add-dir {}", picker.path) });
+                if self.send(added, false) {
+                    self.scroll_to_bottom(true);
+                }
             }
-            return;
+            Wanted::Repo => {
+                if let Some(draft) = self.board.write().draft.as_mut() {
+                    draft.repos = append_repo(&draft.repos, &picker.shown, &[&picker.path]);
+                }
+                self.close_repo_picker();
+            }
+            // Picked is as good as typed and started: the dev starts there.
+            Wanted::Dev => {
+                self.board.write().dev_dir = picker.shown.clone();
+                self.close_repo_picker();
+                self.start_dev();
+            }
         }
-        if let Some(draft) = self.board.write().draft.as_mut() {
-            draft.repos = append_repo(&draft.repos, &picker.shown, &[&picker.path]);
-        }
-        self.close_repo_picker();
     }
 
     // ------------------------------------------------------------ the devs
@@ -1128,6 +1378,8 @@ impl App {
             let mut board = self.board.write();
             board.devs = true;
             board.devs_for = id.map(str::to_string);
+            // A new dev is offered the repository of the ticket they're opened for.
+            board.dev_dir = devs_dir(&board, self.factory.peek().as_ref());
         }
         self.push_layer(Layer::Devs);
         // Opened for a ticket, it's a new dev that's wanted.
@@ -1143,12 +1395,29 @@ impl App {
         if !self.board.peek().devs {
             return;
         }
+        // The picker over them goes with them.
+        if self.board.peek().repos.is_some() {
+            self.board.write().repos = None;
+            self.drop_layer(Layer::RepoPicker);
+        }
         {
             let mut board = self.board.write();
             board.devs = false;
             board.devs_for = None;
+            board.dev_dir.clear();
         }
         self.drop_layer(Layer::Devs);
+    }
+
+    /// Starts a dev in the directory typed or picked in the devs.
+    pub fn start_dev(mut self) {
+        let typed = self.board.peek().dev_dir.trim().to_string();
+        if typed.is_empty() {
+            host::focus("dv-dir");
+            return;
+        }
+        self.board_op(json!({ "op": "start_dev", "dir": typed }), true);
+        self.board.write().dev_dir.clear();
     }
 
     // ------------------------------------------------------------ the trash
@@ -1287,12 +1556,20 @@ mod tests {
     }
 
     #[test]
-    fn a_dev_takes_next_the_ready_tickets_that_are_its_in_board_order() {
+    fn a_dev_takes_next_what_its_queue_has_in_the_queues_order() {
         let of = |id: &str, status: &str, dev: &str, updated: u64| Ticket {
             dev: dev.into(),
+            repos: vec!["~/dev/api".into()],
             ..ticket(id, status, 1, updated)
         };
-        let factory = Factory {
+        let dev = |id: &str, queue: &[&str]| FactoryDev {
+            id: id.into(),
+            name: id.replace("dev-", "d"),
+            cwd: "~/dev/api".into(),
+            queue: queue.iter().map(|q| q.to_string()).collect(),
+            ..FactoryDev::default()
+        };
+        let mut factory = Factory {
             tickets: vec![
                 of("T-1", "ready", "dev-1", 5),
                 of("T-2", "ready", "dev-2", 6),
@@ -1300,21 +1577,82 @@ mod tests {
                 of("T-4", "working", "dev-1", 7),
                 of("T-5", "backlog", "dev-1", 8),
                 of("T-6", "ready", "", 4),
+                of("T-7", "ready", "dev-1", 3),
             ],
+            devs: vec![dev("dev-1", &["T-1", "T-3", "T-99"]), dev("dev-2", &[])],
             ..Factory::default()
         };
-        let ids = |dev: &str| -> Vec<String> {
-            up_next(&factory, dev)
-                .iter()
-                .map(|t| t.id.clone())
-                .collect()
+        let ids = |tickets: Vec<&Ticket>| -> Vec<String> {
+            tickets.iter().map(|t| t.id.clone()).collect()
         };
-        // Only what's ready and its own, as the In progress column lists them.
-        assert_eq!(ids("dev-1"), ["T-3", "T-1"]);
-        assert_eq!(ids("dev-2"), ["T-2"]);
-        assert!(ids("dev-3").is_empty());
-        // A ticket with no dev is no one's.
-        assert!(ids("").is_empty());
+        // Its queue, as the factory has it, whatever order the column lists them in; one
+        // the board no longer has isn't shown.
+        assert_eq!(ids(up_next(&factory, &factory.devs[0])), ["T-1", "T-3"]);
+        assert!(up_next(&factory, &factory.devs[1]).is_empty());
+        // What's its and ready but was never lined up is set aside, to start or queue.
+        assert_eq!(ids(set_aside(&factory, &factory.devs[0])), ["T-7"]);
+        assert_eq!(ids(set_aside(&factory, &factory.devs[1])), ["T-2"]);
+        assert!(set_aside(&factory, &FactoryDev::default()).is_empty());
+        // A dev with a ticket of the board's is busy, whatever it has said yet; so is one
+        // that says it's on work of its own.
+        assert_eq!(in_hand(&factory, &factory.devs[0]).as_deref(), Some("T-4"));
+        assert_eq!(in_hand(&factory, &factory.devs[1]), None);
+        let own = FactoryDev {
+            phase: "working".into(),
+            ..dev("dev-3", &[])
+        };
+        assert_eq!(in_hand(&factory, &own).as_deref(), Some("its own work"));
+
+        // A ticket in a queue says its place there; one whose dev is busy is lined up
+        // rather than started; one whose dev is free starts.
+        let line = |factory: &Factory, id: &str| {
+            line_of(
+                factory,
+                factory.tickets.iter().find(|t| t.id == id).unwrap(),
+            )
+        };
+        assert_eq!(
+            line(&factory, "T-3"),
+            Line::Queued {
+                dev: "d1".into(),
+                place: 2,
+                of: 3,
+                held: String::new(),
+                free: false
+            }
+        );
+        assert_eq!(
+            line(&factory, "T-7"),
+            Line::Queue {
+                dev: "d1".into(),
+                on: "T-4".into(),
+                ahead: 3
+            }
+        );
+        assert_eq!(line(&factory, "T-2"), Line::Start);
+        // With no dev, it's the dev in its repository: the free one of two.
+        assert_eq!(
+            dev_for(&factory, &factory.tickets[5]).map(|d| d.id.as_str()),
+            Some("dev-2")
+        );
+        assert_eq!(line(&factory, "T-6"), Line::Start);
+        factory.devs.pop();
+        assert_eq!(
+            line(&factory, "T-6"),
+            Line::Queue {
+                dev: "d1".into(),
+                on: "T-4".into(),
+                ahead: 3
+            }
+        );
+        // A repository written as its folder's name finds the dev there too; one no dev
+        // works in finds none, and Start is what finds or starts one.
+        factory.tickets[5].repos = vec!["API".into()];
+        assert!(dev_for(&factory, &factory.tickets[5]).is_some());
+        factory.tickets[5].repos = vec!["~/dev/web".into()];
+        assert!(dev_for(&factory, &factory.tickets[5]).is_none());
+        assert_eq!(line(&factory, "T-6"), Line::Start);
+
         // What it's on now is the board's ticket, while it has it.
         let dev = |ticket: &str, phase: &str| FactoryDev {
             id: "dev-1".into(),
@@ -1327,6 +1665,27 @@ mod tests {
         assert_eq!(on(&dev("T-4", "shipped")), None);
         assert_eq!(on(&dev("", "working")), None);
         assert_eq!(on(&dev("T-99", "working")), None);
+    }
+
+    #[test]
+    fn a_ticket_dropped_on_a_queues_row_lands_before_it() {
+        // From outside the queue: where it was dropped.
+        assert_eq!(dropped_at(None, 0), Some(0));
+        assert_eq!(dropped_at(None, 2), Some(2));
+        // Up its own queue: the same. Down it: a place earlier, since it's taken out first.
+        assert_eq!(dropped_at(Some(3), 1), Some(1));
+        assert_eq!(dropped_at(Some(0), 2), Some(1));
+        assert_eq!(dropped_at(Some(0), 3), Some(2));
+        // On itself, or on the one after it, is where it is.
+        assert_eq!(dropped_at(Some(1), 1), None);
+        assert_eq!(dropped_at(Some(1), 2), None);
+        assert_eq!(
+            [1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111].map(ordinal),
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "103rd",
+                "111th"
+            ]
+        );
     }
 
     #[test]

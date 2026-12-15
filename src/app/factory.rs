@@ -526,9 +526,18 @@ impl App {
                         Style::new().fg(Color::White),
                     ),
                 ]));
+                // One that's lined up for its dev says where in the line.
+                let queued = view.devs.iter().find_map(|dev| {
+                    let at = dev.queue.iter().position(|id| *id == ticket.id)?;
+                    Some(if dev.held.is_empty() {
+                        format!(" · queued #{}", at + 1)
+                    } else {
+                        format!(" · queued #{}, on hold", at + 1)
+                    })
+                });
                 let who = match ticket.dev.as_str() {
                     "" => "unassigned".to_string(),
-                    dev => dev.to_string(),
+                    dev => format!("{dev}{}", queued.unwrap_or_default()),
                 };
                 let round = if ticket.round > 1 {
                     format!(" · round {}", ticket.round)
@@ -583,6 +592,26 @@ impl App {
                     Style::new().fg(Color::Gray),
                 ),
             ]));
+            // What it takes next, in order; and why it isn't, if it's on hold.
+            if !dev.queue.is_empty() || !dev.held.is_empty() {
+                let next = match dev.queue.len() {
+                    0 => "nothing queued".to_string(),
+                    _ => format!("next: {}", dev.queue.join(" → ")),
+                };
+                let held = match dev.held.as_str() {
+                    "" => String::new(),
+                    _ if dev.paused => " · paused".to_string(),
+                    why => format!(" · on hold: {}", why.trim_end_matches('.')),
+                };
+                lines.push(Line::from(Span::styled(
+                    truncate_chars(&format!("     {next}{held}"), width),
+                    if dev.held.is_empty() {
+                        dim
+                    } else {
+                        Style::new().fg(Color::Yellow)
+                    },
+                )));
+            }
         }
         if !view.available.is_empty() {
             let n = view.available.len();

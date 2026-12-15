@@ -157,7 +157,20 @@ pub struct DevEntry {
     pub session_id: String,
     pub host: String,
     pub cwd: String,
+    /// The tickets it takes next, by id, in the order it takes them: each is ready and
+    /// assigned to it, and is sent to it when the one before has shipped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<String>,
+    /// Why nothing is being sent from its queue, if nothing is: [`PAUSED`] when the user
+    /// said to wait, or else what stopped it, in words (a ticket of its failed, or was
+    /// taken back from it).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub held: String,
 }
+
+/// What a queue is held by when the user paused it: only they set it going again. One held
+/// by something that happened goes on by itself once its dev next ships a ticket.
+pub const PAUSED: &str = "paused";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -333,6 +346,60 @@ impl Board {
                 let first = found.next()?;
                 found.next().is_none().then_some(first)
             })
+    }
+
+    /// The dev whose queue ticket `id` is in, and its place there, from 0.
+    pub fn queued(&self, id: &str) -> Option<(&DevEntry, usize)> {
+        let id = ticket_id(id);
+        self.devs.iter().find_map(|dev| {
+            let at = dev.queue.iter().position(|q| q.eq_ignore_ascii_case(&id))?;
+            Some((dev, at))
+        })
+    }
+
+    /// Puts ticket `id` in the queue of dev `dev` (its id), and takes it out of any place
+    /// it had in one: at `at` among the others there, or last. Where it is now.
+    pub fn enqueue(&mut self, dev: &str, id: &str, at: Option<usize>) -> Option<usize> {
+        let id = self.ticket(id)?.id.clone();
+        self.unqueue(&id);
+        let entry = self.devs.iter_mut().find(|d| d.id == dev)?;
+        let at = at.unwrap_or(usize::MAX).min(entry.queue.len());
+        entry.queue.insert(at, id);
+        Some(at)
+    }
+
+    /// Takes ticket `id` out of the queue it's in. Whether it was in one.
+    pub fn unqueue(&mut self, id: &str) -> bool {
+        let id = ticket_id(id);
+        let mut was = false;
+        for dev in &mut self.devs {
+            let before = dev.queue.len();
+            dev.queue.retain(|q| !q.eq_ignore_ascii_case(&id));
+            was |= dev.queue.len() != before;
+        }
+        was
+    }
+
+    /// Keeps the queues to what can still be waiting in them: a ticket that's ready and
+    /// assigned to the dev whose queue it's in, once. Anything else was started, moved,
+    /// given to another or taken off the board since, whoever did that. And a queue with
+    /// nothing left in it isn't held by what happened before: that was about what waited.
+    pub fn tidy_queues(&mut self) {
+        let Board { tickets, devs, .. } = self;
+        for dev in devs {
+            let mut seen: Vec<String> = Vec::new();
+            dev.queue.retain(|id| {
+                let waiting = tickets
+                    .iter()
+                    .any(|t| t.id == *id && t.dev == dev.id && t.status == Status::Ready);
+                let first = !seen.contains(id);
+                seen.push(id.clone());
+                waiting && first
+            });
+            if dev.queue.is_empty() && dev.held != PAUSED {
+                dev.held.clear();
+            }
+        }
     }
 
     /// Adds a ticket in the backlog. `None` if it has no title.
@@ -655,6 +722,63 @@ mod tests {
         assert_eq!(ids, ["T-3"]);
         // A number isn't used again while its ticket is in the trash, or after.
         assert_eq!(board.add_ticket(fields("Later"), 500).unwrap().id, "T-4");
+    }
+
+    #[test]
+    fn a_devs_queue_keeps_its_order_and_only_what_still_waits_for_it() {
+        let mut board = Board::default();
+        for title in ["One", "Two", "Three", "Four"] {
+            board.add_ticket(fields(title), 1);
+        }
+        let dev = |cwd: &str| DevEntry {
+            sid: cwd.into(),
+            cwd: cwd.into(),
+            ..DevEntry::default()
+        };
+        let api = board.add_dev(dev("/srv/api")).id.clone();
+        let web = board.add_dev(dev("/srv/web")).id.clone();
+        for ticket in &mut board.tickets {
+            ticket.status = Status::Ready;
+            ticket.dev = api.clone();
+        }
+        // Last unless a place is given; however its id is written; never twice.
+        assert_eq!(board.enqueue(&api, "T-1", None), Some(0));
+        assert_eq!(board.enqueue(&api, "t2", None), Some(1));
+        assert_eq!(board.enqueue(&api, "3", Some(0)), Some(0));
+        assert_eq!(board.enqueue(&api, "T-1", Some(9)), Some(2));
+        assert_eq!(board.devs[0].queue, ["T-3", "T-2", "T-1"]);
+        assert_eq!(
+            board.queued("t-2").map(|(d, at)| (d.id.as_str(), at)),
+            Some(("dev-1", 1))
+        );
+        assert!(board.queued("T-4").is_none());
+        assert_eq!(board.enqueue(&api, "T-9", None), None);
+        assert_eq!(board.enqueue("dev-9", "T-4", None), None);
+        // Into another's queue is out of the one it was in.
+        board.ticket_mut("T-2").unwrap().dev = web.clone();
+        assert_eq!(board.enqueue(&web, "T-2", None), Some(0));
+        assert_eq!(board.devs[0].queue, ["T-3", "T-1"]);
+        assert_eq!(board.devs[1].queue, ["T-2"]);
+        // What's no longer waiting for its dev isn't in its queue: started, or given away.
+        board.ticket_mut("T-3").unwrap().status = Status::Working;
+        board.ticket_mut("T-2").unwrap().dev = api.clone();
+        board.devs[0].held = "T-9 failed.".into();
+        board.devs[1].held = PAUSED.into();
+        board.tidy_queues();
+        assert_eq!(board.devs[0].queue, ["T-1"]);
+        assert!(board.devs[1].queue.is_empty());
+        // A hold was about what waited; a pause is the user's, and stays.
+        assert_eq!(board.devs[0].held, "T-9 failed.");
+        assert_eq!(board.devs[1].held, PAUSED);
+        assert!(board.unqueue("T-1"));
+        assert!(!board.unqueue("T-1"));
+        board.tidy_queues();
+        assert_eq!(board.devs[0].held, "");
+        // And it's on disk only when there is one.
+        let saved = serde_json::to_value(&board).unwrap();
+        assert!(saved["devs"][0].get("queue").is_none());
+        assert!(saved["devs"][0].get("held").is_none());
+        assert_eq!(saved["devs"][1]["held"], PAUSED);
     }
 
     #[test]

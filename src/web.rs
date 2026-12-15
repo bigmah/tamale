@@ -179,6 +179,10 @@ pub enum WebEvent {
         /// older one) means it's reviewed.
         skip_review: bool,
     },
+    /// A factory took back the ticket it gave this dev, which is free of it.
+    TicketBack {
+        id: String,
+    },
     /// The verdict on what a dev put up for review: a go, or a no go with feedback.
     Verdict {
         go: bool,
@@ -1022,6 +1026,11 @@ fn handle(shared: &Arc<Shared>, id: u64, request: Value) {
                 title: str_field("title"),
                 text: str_field("text"),
                 skip_review: request.get("skip_review").and_then(Value::as_bool) == Some(true),
+            });
+        }
+        "ticket_back" => {
+            let _ = shared.events.send(WebEvent::TicketBack {
+                id: str_field("id"),
             });
         }
         "verdict" => {

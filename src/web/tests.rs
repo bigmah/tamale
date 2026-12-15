@@ -1742,6 +1742,16 @@ async fn a_dev_takes_tickets_and_verdicts_and_a_factory_what_its_board_asks() {
             Some(WebEvent::Ticket { skip_review, .. }) if skip_review == skips
         ));
     }
+    // Its factory took the ticket back.
+    handle(
+        &server.shared,
+        id,
+        json!({ "t": "ticket_back", "id": "T-3" }),
+    );
+    assert!(matches!(
+        server.events.recv().await,
+        Some(WebEvent::TicketBack { id }) if id == "T-3"
+    ));
     let no_go = json!({ "t": "verdict", "go": false, "feedback": "Use a bucket" });
     handle(&server.shared, id, no_go);
     assert!(matches!(

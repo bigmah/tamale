@@ -30,6 +30,7 @@ use rig_core::completion::ToolDefinition;
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
+use board::PAUSED;
 pub use board::{Asked, Board, DevEntry, Fields, Review, Status, Ticket, ticket_id};
 
 use crate::config::HubSettings;
@@ -48,6 +49,8 @@ pub const ADD_DEV: &str = "add_dev";
 pub const START_DEV: &str = "start_dev";
 pub const REMOVE_DEV: &str = "remove_dev";
 pub const START_TICKET: &str = "start_ticket";
+pub const QUEUE_TICKET: &str = "queue_ticket";
+pub const HOLD_QUEUE: &str = "hold_queue";
 pub const VERDICT: &str = "send_verdict";
 pub const ASK_DEV: &str = "ask_dev";
 pub const READ_DEV: &str = "read_dev";
@@ -55,7 +58,14 @@ pub const MESSAGE_DEV: &str = "message_dev";
 
 /// The factory's tools that make something else act (a dev, or a new process), which are
 /// asked about like a shell command.
-pub const ACTING: &[&str] = &[START_DEV, START_TICKET, VERDICT, MESSAGE_DEV];
+pub const ACTING: &[&str] = &[
+    START_DEV,
+    START_TICKET,
+    QUEUE_TICKET,
+    HOLD_QUEUE,
+    VERDICT,
+    MESSAGE_DEV,
+];
 
 /// What starts a message the factory sends into a dev, so whoever reads it there knows
 /// where it came from.
@@ -89,6 +99,8 @@ pub fn is_tool(name: &str) -> bool {
             | START_DEV
             | REMOVE_DEV
             | START_TICKET
+            | QUEUE_TICKET
+            | HOLD_QUEUE
             | VERDICT
             | ASK_DEV
             | READ_DEV
@@ -252,7 +264,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             name: START_TICKET.into(),
             description: "Start work on a ticket: sends it to the dev it's assigned to, which \
                 has a worker do it and puts the result up for review. The dev has to be \
-                free. With `dev`, assigns it first. A ticket with no dev gets one: the \
+                free (queue_ticket lines one up for a dev that isn't). With `dev`, assigns \
+                it first. A ticket with no dev gets one: the \
                 board's dev in its repository, or a new one started there (its `repos` have \
                 to name a directory on this machine, like ~/dev/api). A dev on this machine \
                 that isn't running is started again first. Only when the user asks for work \
@@ -265,6 +278,47 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "dev": { "type": "string", "description": "Assign it to this dev first" }
                 },
                 "required": ["ticket"]
+            }),
+        },
+        ToolDefinition {
+            name: QUEUE_TICKET.into(),
+            description: "Put a ticket in a dev's queue: the tickets it takes next, in order. \
+                The factory sends the first of them by itself once the dev has shipped what \
+                it's on, so work can be lined up for a dev that's busy; a ticket queued for \
+                a dev that's free starts at once, as with start_ticket. With `dev`, assigns \
+                it first; with none, it goes to the board's dev in its repository. \
+                `position` places it (1 is next; default last), which is also how one \
+                that's queued already is moved. `remove` takes it out of the queue instead, \
+                still ready and assigned. A queue waits while its dev's ticket is in review, \
+                and goes on hold when a ticket of its fails or is taken back, until the \
+                user resumes it: list_devs shows each dev's queue and whether it's on hold. \
+                Queueing starts work, so only when the user asks for it."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "ticket": ticket,
+                    "dev": { "type": "string", "description": "The dev whose queue it goes in (default: the dev it's assigned to, or the board's dev in its repository)" },
+                    "position": { "type": "integer", "description": "Its place in the queue: 1 is next. Default: last" },
+                    "remove": { "type": "boolean", "description": "true: take it out of the queue instead" }
+                },
+                "required": ["ticket"]
+            }),
+        },
+        ToolDefinition {
+            name: HOLD_QUEUE.into(),
+            description: "Pause a dev's queue, or resume it. A paused queue keeps its tickets \
+                and their order, and nothing is sent from it; the ticket the dev is on isn't \
+                touched. `hold: false` also resumes a queue that went on hold by itself \
+                because a ticket failed or was taken back. Only when the user asks."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "dev": dev,
+                    "hold": { "type": "boolean", "description": "true pauses the queue; false resumes it" }
+                },
+                "required": ["dev", "hold"]
             }),
         },
         ToolDefinition {
@@ -341,6 +395,10 @@ fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
     args.get(key).and_then(Value::as_str).unwrap_or("").trim()
 }
 
+fn flag(args: &Value, key: &str) -> bool {
+    args.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// A label for a factory tool call, when the model gave no description.
 pub fn describe(name: &str, args: &Value) -> Option<String> {
     let s = |k: &str| arg(args, k).to_string();
@@ -357,6 +415,13 @@ pub fn describe(name: &str, args: &Value) -> Option<String> {
         START_DEV => format!("Start a dev in {}", s("dir")),
         REMOVE_DEV => format!("Take {} off the board", s("dev")),
         START_TICKET => format!("Start ticket {}", s("ticket")),
+        QUEUE_TICKET if flag(args, "remove") => {
+            format!("Take ticket {} out of the queue", s("ticket"))
+        }
+        QUEUE_TICKET if s("dev").is_empty() => format!("Queue ticket {}", s("ticket")),
+        QUEUE_TICKET => format!("Queue ticket {} for {}", s("ticket"), s("dev")),
+        HOLD_QUEUE if flag(args, "hold") => format!("Pause {}'s queue", s("dev")),
+        HOLD_QUEUE => format!("Resume {}'s queue", s("dev")),
         VERDICT => format!("Pass the verdict on {}", s("ticket")),
         ASK_DEV => format!("Ask {}", s("dev")),
         READ_DEV => format!("Read {}", s("dev")),
@@ -385,6 +450,20 @@ pub fn summarize(name: &str, args: &Value) -> Option<String> {
             (ticket, dev) if dev.is_empty() => ticket,
             (ticket, dev) => format!("{ticket} → {dev}"),
         },
+        QUEUE_TICKET => {
+            let to = match s("dev") {
+                dev if dev.is_empty() => String::new(),
+                dev => format!(" → {dev}"),
+            };
+            let place = match args.get("position").and_then(Value::as_u64) {
+                _ if flag(args, "remove") => " (out)".to_string(),
+                Some(position) => format!(" (#{position})"),
+                None => String::new(),
+            };
+            format!("{}{to}{place}", s("ticket"))
+        }
+        HOLD_QUEUE if flag(args, "hold") => format!("{}: pause", s("dev")),
+        HOLD_QUEUE => format!("{}: resume", s("dev")),
         VERDICT => match (s("ticket"), s("verdict"), s("feedback")) {
             (ticket, verdict, feedback) if feedback.is_empty() => format!("{ticket}: {verdict}"),
             (ticket, verdict, feedback) => format!("{ticket}: {verdict} · {feedback}"),
@@ -421,6 +500,12 @@ takes one off the board.\n\
 - start_ticket: sends a ticket to its dev, which starts on it. A ticket with no dev gets the \
 board's dev in its repository, or a new one started there, so a board with no devs needs \
 nothing set up first: only that the ticket's repos name a directory on this machine.\n\
+- queue_ticket: lines a ticket up for a dev, which takes one at a time. Each dev has a queue, \
+in order; when the dev ships what it's on, you (the factory) send it the next by itself, and \
+say so here. A ticket in review holds its dev until the user's verdict, so its queue waits \
+too. A queue goes on hold when a ticket of its dev's fails or is taken back, and when the \
+user pauses it (hold_queue); it goes on when they resume it, or, unless they paused it, once \
+the dev next ships a ticket.\n\
 - send_verdict: passes the user's go or no go on a ticket in review to its dev.\n\
 - ask_dev: a question a dev answers from its whole context, without it joining the dev's \
 conversation. read_dev: a dev's transcript. message_dev: a prompt into a dev, which acts on \
@@ -441,8 +526,10 @@ short list; ask with ask_user only for what you can't reasonably fill in (how it
 often one of those).\n\n\
 Guidelines:\n\
 - What starts work, and every verdict, is the user's call. Write and arrange tickets freely; \
-call start_ticket, send_verdict, start_dev and message_dev only when the user asks for that. \
-Never give a go the user hasn't given.\n\
+call start_ticket, queue_ticket, hold_queue, send_verdict, start_dev and message_dev only when \
+the user asks for that. Never give a go the user hasn't given.\n\
+- When the user wants several tickets done by one dev, queue them in the order they should be \
+done rather than starting the first and leaving the rest: say the order back to them.\n\
 - Refer to tickets by id and title, like T-3 “Rate limits on search”, and to devs by id and \
 place, like dev-1 (laptop:~/dev/api).\n\
 - Lead with the answer, then what needs the user: tickets in review first, then failed ones, \
@@ -707,8 +794,11 @@ impl Shop {
         (self.notify)(None);
     }
 
-    /// Saves the board after a change to it, and tells whoever watches.
-    fn commit(&self, state: &State) {
+    /// Saves the board after a change to it, and tells whoever watches. The queues are
+    /// brought in line with it first, whatever the change was: a ticket that was started,
+    /// moved or given to another is no longer waiting in one.
+    fn commit(&self, state: &mut State) {
+        state.board.tidy_queues();
         if let Err(e) = state.board.save(&self.path) {
             (self.notify)(Some(Err(format!("Couldn't save the board: {e:#}"))));
         }
@@ -877,7 +967,7 @@ impl Shop {
         // Saved even if the rest is refused: the ticket itself was written.
         let moved = status.map_or(Ok(()), |status| move_ticket(&mut state, &id, status));
         let assigned = dev.map_or(Ok(()), |dev| assign(&mut state, &id, dev));
-        self.commit(&state);
+        self.commit(&mut state);
         moved?;
         assigned?;
         let ticket = state.board.ticket(&id).expect("just written");
@@ -911,7 +1001,7 @@ impl Shop {
         }
         let (id, title) = (ticket.id.clone(), ticket.title.clone());
         state.board.trash_ticket(&id, Self::now());
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(format!(
             "Moved {id} “{title}” to the trash; restore_ticket puts it back."
         ))
@@ -930,7 +1020,7 @@ impl Shop {
             ticket.title,
             ticket.status.as_str()
         );
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(said)
     }
 
@@ -943,7 +1033,7 @@ impl Shop {
             .map(|t| t.id.clone())
             .ok_or_else(|| not_trashed(key))?;
         state.board.purge_ticket(&id);
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(format!("Deleted {id} for good."))
     }
 
@@ -955,7 +1045,7 @@ impl Shop {
             return Ok("The trash is empty.".into());
         }
         state.board.trash.clear();
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(format!(
             "Deleted {n} ticket{} for good.",
             if n == 1 { "" } else { "s" }
@@ -978,13 +1068,25 @@ impl Shop {
         if on_it {
             let _ = send(&state, &dev, json!({ "t": "interrupt" }));
         }
+        // And it's told the ticket is no longer its, so it's free for another.
+        let _ = send(&state, &dev, json!({ "t": "ticket_back", "id": id }));
         let ticket = state.board.ticket_mut(&id).expect("found above");
         ticket.status = Status::Ready;
         ticket.taken = false;
         ticket.note = format!("Taken back from {dev}.");
         ticket.updated = Self::now();
-        self.commit(&state);
-        Ok(format!("Took {id} back from {dev}; it's ready again."))
+        // Taking a ticket back is stopping its dev: what was lined up after it isn't
+        // started in its place unasked.
+        let held = hold(&mut state, &dev, format!("{id} was taken back."));
+        self.commit(&mut state);
+        Ok(format!(
+            "Took {id} back from {dev}; it's ready again.{}",
+            if held {
+                format!(" {dev}'s queue is on hold until you resume it.")
+            } else {
+                String::new()
+            }
+        ))
     }
 
     /// Sends a ticket to the dev it's assigned to (or, with `dev`, assigns it first).
@@ -998,50 +1100,10 @@ impl Shop {
         if let Some(dev) = dev.filter(|dev| !dev.trim().is_empty()) {
             assign(&mut state, &id, dev)?;
             // It stays assigned even if it can't be started yet.
-            self.commit(&state);
+            self.commit(&mut state);
         }
-        let ticket = state.board.ticket(&id).expect("found above");
-        if ticket.status.with_dev() {
-            return Err(format!(
-                "{id} is already with {} ({}).",
-                ticket.dev,
-                ticket.status.as_str()
-            ));
-        }
-        if ticket.dev.is_empty() {
-            return Err(format!("{id} isn't assigned to a dev yet."));
-        }
-        let dev = ticket.dev.clone();
-        let live = state.live.get(&dev);
-        if !live.is_some_and(|live| live.online) {
-            let why = live
-                .and_then(|live| live.problem.clone())
-                .unwrap_or_else(|| "it isn't connected yet".into());
-            return Err(format!("{dev} can't be reached: {why}"));
-        }
-        if let Some((what, phase)) = busy_with(&state, &dev, &id) {
-            return Err(format!(
-                "{dev} is on {what} ({phase}). A dev takes one ticket at a time."
-            ));
-        }
-        let message = json!({
-            "t": "ticket",
-            "id": id,
-            "title": ticket.title,
-            "text": ticket.prompt(),
-            // A dev that knows the option ships it once its review is written; one that
-            // doesn't leaves it up for review, and waits for a go.
-            "skip_review": ticket.skip_review,
-        });
-        send(&state, &dev, message)?;
-        let ticket = state.board.ticket_mut(&id).expect("found above");
-        ticket.status = Status::Working;
-        ticket.taken = false;
-        ticket.round = 0;
-        ticket.review = None;
-        ticket.note = format!("Sent to {dev}.");
-        ticket.updated = Self::now();
-        self.commit(&state);
+        let dev = dispatch(&mut state, &id)?;
+        self.commit(&mut state);
         Ok(format!("Started {id}: {dev} has it."))
     }
 
@@ -1060,7 +1122,7 @@ impl Shop {
             if let Some(dev) = dev.filter(|dev| !dev.trim().is_empty()) {
                 assign(&mut state, &id, dev)?;
                 // It stays assigned even if it can't be started yet.
-                self.commit(&state);
+                self.commit(&mut state);
             }
             let ticket = state.board.ticket(&id).expect("found above");
             (id, (!ticket.status.with_dev()).then(|| ticket.dev.clone()))
@@ -1092,7 +1154,7 @@ impl Shop {
             };
             let mut state = self.state.lock().unwrap();
             assign(&mut state, &id, &dev)?;
-            self.commit(&state);
+            self.commit(&mut state);
             dev
         } else {
             assigned
@@ -1131,8 +1193,8 @@ impl Shop {
         }
         if let Some(there) = there {
             return Err(format!(
-                "{id} isn't assigned to a dev, and {there}. Start it once that dev is free, \
-                 or assign it another."
+                "{id} isn't assigned to a dev, and {there}. Queue it for that dev, which \
+                 takes it when it's free, or assign it another."
             ));
         }
         for repo in &ticket.repos {
@@ -1220,6 +1282,233 @@ impl Shop {
         Ok(())
     }
 
+    // ------------------------------------------------------------ queues
+
+    /// Puts a ticket in a dev's queue: what the dev takes next, in order, each sent by the
+    /// factory when the one before has shipped ([`Self::advance`]). It goes in the queue of
+    /// `dev`, or of the dev it's assigned to, or of the board's dev in its repository; at
+    /// `at` among what's there (from 0), or last. One that's in a queue already is moved.
+    ///
+    /// A dev that's free takes it at once, as [`Self::start`] has it, and so does a ticket
+    /// no dev of the board's is there for: queueing never leaves work waiting on nothing.
+    pub async fn queue(
+        self: &Arc<Self>,
+        key: &str,
+        dev: Option<&str>,
+        at: Option<usize>,
+    ) -> Result<String, String> {
+        let (id, dev) = self.enqueue(key, dev, at)?;
+        let Some(dev) = dev else {
+            // No dev of the board's works where it's for: starting it finds one.
+            return self.start(&id, None).await;
+        };
+        if let Some(started) = self.kick(&dev).await {
+            return started;
+        }
+        let state = self.state.lock().unwrap();
+        Ok(queued_where(&state, &dev, &id))
+    }
+
+    /// Puts ticket `key` in a queue, as [`Self::queue`] says which. The ticket, and the dev
+    /// whose queue has it now: `None` if no dev of the board's is there for it.
+    fn enqueue(
+        &self,
+        key: &str,
+        dev: Option<&str>,
+        at: Option<usize>,
+    ) -> Result<(String, Option<String>), String> {
+        let mut state = self.state.lock().unwrap();
+        let ticket = state.board.ticket(key).ok_or_else(|| no_ticket(key))?;
+        let id = ticket.id.clone();
+        if ticket.status.with_dev() {
+            return Err(format!(
+                "{id} is already with {} ({}).",
+                ticket.dev,
+                ticket.status.as_str()
+            ));
+        }
+        let wanted = match dev.map(str::trim).filter(|dev| !dev.is_empty()) {
+            Some(key) => Some(
+                state
+                    .board
+                    .dev(key)
+                    .map(|d| d.id.clone())
+                    .ok_or_else(|| no_dev(key))?,
+            ),
+            None if !ticket.dev.is_empty() => Some(ticket.dev.clone()),
+            None => queue_for(&state, &id),
+        };
+        let Some(dev) = wanted else {
+            return Ok((id, None));
+        };
+        assign(&mut state, &id, &dev)?;
+        let ticket = state.board.ticket_mut(&id).expect("found above");
+        if ticket.status != Status::Ready {
+            // One that failed, or was done, and is lined up to be done again.
+            ticket.status = Status::Ready;
+            ticket.updated = Self::now();
+        }
+        state
+            .board
+            .enqueue(&dev, &id, at)
+            .ok_or_else(|| no_dev(&dev))?;
+        self.commit(&mut state);
+        Ok((id, Some(dev)))
+    }
+
+    /// Takes a ticket out of the queue it's in. It stays ready, and its dev's.
+    pub fn unqueue(&self, key: &str) -> Result<String, String> {
+        let mut state = self.state.lock().unwrap();
+        let id = state
+            .board
+            .ticket(key)
+            .map(|t| t.id.clone())
+            .ok_or_else(|| no_ticket(key))?;
+        let Some(dev) = state.board.queued(&id).map(|(dev, _)| dev.id.clone()) else {
+            return Err(format!("{id} isn't in a dev's queue."));
+        };
+        state.board.unqueue(&id);
+        self.commit(&mut state);
+        Ok(format!(
+            "{id} is out of {dev}'s queue. It's still ready, and assigned to {dev}."
+        ))
+    }
+
+    /// Pauses a dev's queue (`hold`), or sets it going again, whatever it was stopped by.
+    /// The ticket the dev is on isn't touched either way.
+    pub async fn hold_queue(self: &Arc<Self>, key: &str, hold: bool) -> Result<String, String> {
+        let (dev, waiting) = {
+            let mut state = self.state.lock().unwrap();
+            let dev = state
+                .board
+                .dev(key)
+                .map(|d| d.id.clone())
+                .ok_or_else(|| no_dev(key))?;
+            let entry = state.board.devs.iter_mut().find(|d| d.id == dev);
+            let entry = entry.expect("found above");
+            entry.held = if hold { PAUSED.into() } else { String::new() };
+            let waiting = entry.queue.len();
+            self.commit(&mut state);
+            (dev, waiting)
+        };
+        let tickets = |n: usize| format!("{n} ticket{}", if n == 1 { "" } else { "s" });
+        if hold {
+            return Ok(format!(
+                "{dev}'s queue is paused{}. Nothing is sent from it until it's resumed.",
+                match waiting {
+                    0 => String::new(),
+                    n => format!(", with {} in it", tickets(n)),
+                }
+            ));
+        }
+        if let Some(started) = self.kick(&dev).await {
+            return started.map(|said| format!("{dev}'s queue is going again. {said}"));
+        }
+        let state = self.state.lock().unwrap();
+        let next = state.board.dev(&dev).and_then(|d| d.queue.first());
+        Ok(match next {
+            None => format!("{dev}'s queue is going again; there's nothing in it."),
+            Some(next) => format!(
+                "{dev}'s queue is going again. {}",
+                queued_where(&state, &dev, next)
+            ),
+        })
+    }
+
+    /// Sees to the front of `dev`'s queue once the user has done something about it: a dev
+    /// that's free takes what's first now, as [`Self::start`] has it, so one here that isn't
+    /// running is started again for it. What came of that; `None` if the queue is held or
+    /// empty, or its dev is busy, and nothing is to be done yet.
+    async fn kick(self: &Arc<Self>, dev: &str) -> Option<Result<String, String>> {
+        let next = {
+            let state = self.state.lock().unwrap();
+            let entry = state.board.dev(dev)?;
+            if !entry.held.is_empty() {
+                return None;
+            }
+            let next = entry.queue.first()?.clone();
+            if busy_with(&state, dev, &next).is_some() {
+                return None;
+            }
+            next
+        };
+        Some(match self.start(&next, None).await {
+            Ok(said) => Ok(said),
+            Err(why) => {
+                let state = self.state.lock().unwrap();
+                let ticket = state.board.ticket(&next);
+                if ticket.is_some_and(|t| t.status.with_dev() && t.dev == dev) {
+                    // It was sent meanwhile, as the dev said it was free.
+                    Ok(format!("Started {next}: {dev} has it."))
+                } else if state.board.queued(&next).is_some() {
+                    // It keeps its place, and goes once its dev is heard from.
+                    Ok(format!(
+                        "{next} is first in {dev}'s queue, and is sent as soon as it can be: {why}"
+                    ))
+                } else {
+                    Err(why)
+                }
+            }
+        })
+    }
+
+    /// Sends each dev that's free the first ticket in its queue. A dev is free once it has
+    /// said so itself: it's connected, between turns, and on no ticket, by its own word and
+    /// the board's. So what's sent unasked never lands on work the factory hasn't heard of.
+    /// Whether the board changed.
+    fn advance(&self, state: &mut State) -> bool {
+        let waiting: Vec<(String, String)> = state
+            .board
+            .devs
+            .iter()
+            .filter(|dev| dev.held.is_empty())
+            .filter_map(|dev| Some((dev.id.clone(), dev.queue.first()?.clone())))
+            .collect();
+        let mut changed = false;
+        for (dev, next) in waiting {
+            let heard = state.live.get(&dev).is_some_and(|live| {
+                live.status.is_some() && live.dev.is_some() && live.state() == "idle"
+            });
+            // What's in a queue that isn't waiting anymore goes at the next save.
+            let waits = state
+                .board
+                .ticket(&next)
+                .is_some_and(|t| t.status == Status::Ready && t.dev == dev);
+            if !heard || !waits || busy_with(state, &dev, &next).is_some() {
+                continue;
+            }
+            let title = state
+                .board
+                .ticket(&next)
+                .map(|t| t.title.clone())
+                .unwrap_or_default();
+            let left = state
+                .board
+                .dev(&dev)
+                .map_or(0, |d| d.queue.len().saturating_sub(1));
+            match dispatch(state, &next) {
+                Ok(_) => (self.notify)(Some(Ok(format!(
+                    "{dev} is free: started {next} “{title}”, which was next in its queue{}.",
+                    match left {
+                        0 => String::new(),
+                        1 => " (1 more after it)".to_string(),
+                        n => format!(" ({n} more after it)"),
+                    }
+                )))),
+                // Rather than try again at every word from it.
+                Err(why) => {
+                    hold(state, &dev, format!("{next} couldn't be sent."));
+                    (self.notify)(Some(Err(format!(
+                        "{next} was next in {dev}'s queue, and couldn't be sent: {why} The \
+                         queue is on hold until you resume it."
+                    ))));
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
     /// [`Self::verdict`], once the ticket's dev is there to hear it.
     pub async fn give_verdict(
         self: &Arc<Self>,
@@ -1263,7 +1552,7 @@ impl Shop {
                 review.feedback.push(feedback.to_string());
             }
         }
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(if go {
             format!("Go on {id}: {dev} is shipping it.")
         } else {
@@ -1302,7 +1591,7 @@ impl Shop {
         });
         let at = review.asked.len() - 1;
         state.asks.insert(ask, Waiting::Review(id.clone(), at));
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(format!("Asked {dev}."))
     }
 
@@ -1353,7 +1642,7 @@ impl Shop {
                 delivered: None,
                 started: false,
             });
-            self.commit(&state);
+            self.commit(&mut state);
         }
         Ok(format!("Sent to {dev}."))
     }
@@ -1432,7 +1721,7 @@ impl Shop {
             })
             .clone();
         state.available.retain(|f| f.sid != found.sid);
-        self.commit(&state);
+        self.commit(&mut state);
         drop(state);
         #[cfg(unix)]
         reach::watch(self, &entry.id);
@@ -1489,7 +1778,7 @@ impl Shop {
                 })
                 .clone();
             state.available.retain(|f| f.sid != status.sid);
-            self.commit(&state);
+            self.commit(&mut state);
             entry
         };
         reach::watch(self, &entry.id);
@@ -1559,7 +1848,7 @@ impl Shop {
                 known.session_id = status.session_id.clone();
             }
             state.available.retain(|f| f.sid != status.sid);
-            self.commit(&state);
+            self.commit(&mut state);
         }
         reach::watch(self, &entry.id);
         Ok(format!(
@@ -1598,7 +1887,7 @@ impl Shop {
         if let Some(watcher) = state.watchers.remove(&entry.id) {
             watcher.abort();
         }
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(format!(
             "{} is off the board; its session keeps running.",
             entry.id
@@ -1619,7 +1908,7 @@ impl Shop {
         if let Some(entry) = state.board.devs.iter_mut().find(|d| d.id == id) {
             entry.name = name.to_string();
         }
-        self.commit(&state);
+        self.commit(&mut state);
         Ok(format!("{id} is called {name} now."))
     }
 
@@ -1641,7 +1930,7 @@ impl Shop {
                     .map(|t| t.id.clone())
                     .ok_or_else(|| no_ticket(s("ticket")))?;
                 move_ticket(&mut state, &id, status)?;
-                self.commit(&state);
+                self.commit(&mut state);
                 Ok(format!("{id} is in {}.", status.as_str()))
             }
             "assign" => {
@@ -1652,13 +1941,20 @@ impl Shop {
                     .map(|t| t.id.clone())
                     .ok_or_else(|| no_ticket(s("ticket")))?;
                 assign(&mut state, &id, s("dev"))?;
-                self.commit(&state);
+                self.commit(&mut state);
                 Ok(match s("dev") {
                     "" => format!("{id} is unassigned."),
                     dev => format!("{id} is assigned to {dev}."),
                 })
             }
             "start" => self.start(s("ticket"), Some(s("dev"))).await,
+            "queue" => {
+                let at = request.get("at").and_then(Value::as_u64);
+                self.queue(s("ticket"), Some(s("dev")), at.map(|at| at as usize))
+                    .await
+            }
+            "unqueue" => self.unqueue(s("ticket")),
+            "hold" => self.hold_queue(s("dev"), flag(request, "on")).await,
             "take_back" => self.take_back(s("ticket")),
             "restore" => self.restore_ticket(s("ticket")),
             "purge" => self.purge_ticket(s("ticket")),
@@ -1754,6 +2050,17 @@ impl Shop {
             START_DEV => self.start_dev(s("dir"), s("name")).await,
             REMOVE_DEV => self.remove_dev(s("dev")),
             START_TICKET => self.start(s("ticket"), Some(s("dev"))).await,
+            QUEUE_TICKET if flag(args, "remove") => self.unqueue(s("ticket")),
+            QUEUE_TICKET => {
+                // Places are counted from 1 when said aloud.
+                let position = args.get("position").and_then(Value::as_u64);
+                let at = position.map(|position| position.saturating_sub(1) as usize);
+                self.queue(s("ticket"), Some(s("dev")), at).await
+            }
+            HOLD_QUEUE => match args.get("hold").and_then(Value::as_bool) {
+                Some(hold) => self.hold_queue(s("dev"), hold).await,
+                None => Err("`hold` is true (pause it) or false (resume it).".into()),
+            },
             VERDICT => match s("verdict") {
                 "go" => self.give_verdict(s("ticket"), true, s("feedback")).await,
                 "no_go" | "no-go" | "nogo" | "no go" => {
@@ -1841,6 +2148,10 @@ impl Shop {
                 " · ships without review"
             } else {
                 ""
+            };
+            let dev = match state.board.queued(&t.id) {
+                Some((_, at)) => format!("{dev} (queued, {})", ordinal(at + 1)),
+                None => dev,
             };
             out.push_str(&format!(
                 "- [{}] {} · “{}” · {dev}{round}{skips}{note}\n",
@@ -1996,6 +2307,24 @@ impl Shop {
                     &view.model
                 },
             ));
+            if !view.queue.is_empty() || !view.held.is_empty() {
+                out.push_str(&format!(
+                    "  queue: {}{}\n",
+                    match view.queue.len() {
+                        0 => "empty".to_string(),
+                        _ => format!("{} (in that order)", view.queue.join(", ")),
+                    },
+                    match view.held.as_str() {
+                        "" => String::new(),
+                        _ if view.paused => {
+                            " · paused by the user: hold_queue resumes it".into()
+                        }
+                        why => format!(
+                            " · on hold, nothing is sent from it: {why} hold_queue resumes it"
+                        ),
+                    }
+                ));
+            }
         }
         if !state.available.is_empty() {
             out.push_str(
@@ -2236,6 +2565,8 @@ impl Shop {
             self.heard_answer(state, &ask, text, error);
         }
         board |= replies(state, id, gone);
+        // Whatever it said may have left it free for what's next in its queue.
+        board |= self.advance(state);
         if board {
             self.commit(state);
         } else if quiet {
@@ -2249,6 +2580,7 @@ impl Shop {
     /// A dev said where it is with its ticket: the ticket's card follows.
     fn heard_dev(&self, state: &mut State, id: &str, dev: wire::Dev) {
         let running = state.live.get(id).is_some_and(Live::running);
+        let mut ended = None;
         if let Some(ticket) = state
             .board
             .tickets
@@ -2256,6 +2588,35 @@ impl Shop {
             .find(|t| t.dev == id && t.id == dev.ticket && t.status.with_dev())
         {
             follow(ticket, &dev, running, Self::now());
+            ended = match ticket.status {
+                Status::Done => Some((ticket.id.clone(), true)),
+                Status::Failed => Some((ticket.id.clone(), false)),
+                _ => None,
+            };
+        }
+        match ended {
+            // A queue that stopped over something that happened goes on once its dev has
+            // shipped again: whatever it was is behind it. A pause is the user's to lift.
+            Some((_, true)) => {
+                if let Some(entry) = state.board.devs.iter_mut().find(|d| d.id == id)
+                    && entry.held != PAUSED
+                {
+                    entry.held.clear();
+                }
+            }
+            // What was lined up after a ticket that failed waits for the user: the next
+            // may have needed it, or fail the same way.
+            Some((ticket, false)) => {
+                if hold(state, id, format!("{ticket} failed.")) {
+                    let waiting = state.board.dev(id).map_or(0, |d| d.queue.len());
+                    (self.notify)(Some(Ok(format!(
+                        "{ticket} failed, so {id}'s queue is on hold ({waiting} ticket{} in \
+                         it) until you resume it.",
+                        if waiting == 1 { "" } else { "s" }
+                    ))));
+                }
+            }
+            None => {}
         }
         if let Some(live) = state.live.get_mut(id) {
             live.dev = Some(dev);
@@ -2521,6 +2882,130 @@ fn assign(state: &mut State, id: &str, dev: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Sends ticket `id` to the dev it's assigned to, which has to be there and free: the
+/// ticket is its from here. Who has it.
+fn dispatch(state: &mut State, id: &str) -> Result<String, String> {
+    let ticket = state.board.ticket(id).ok_or_else(|| no_ticket(id))?;
+    let id = ticket.id.clone();
+    if ticket.status.with_dev() {
+        return Err(format!(
+            "{id} is already with {} ({}).",
+            ticket.dev,
+            ticket.status.as_str()
+        ));
+    }
+    if ticket.dev.is_empty() {
+        return Err(format!("{id} isn't assigned to a dev yet."));
+    }
+    let dev = ticket.dev.clone();
+    let live = state.live.get(&dev);
+    if !live.is_some_and(|live| live.online) {
+        let why = live
+            .and_then(|live| live.problem.clone())
+            .unwrap_or_else(|| "it isn't connected yet".into());
+        return Err(format!("{dev} can't be reached: {why}"));
+    }
+    if let Some((what, phase)) = busy_with(state, &dev, &id) {
+        return Err(format!(
+            "{dev} is on {what} ({phase}). A dev takes one ticket at a time: queue this one \
+             for it, and it's sent when {dev} gets to it."
+        ));
+    }
+    let message = json!({
+        "t": "ticket",
+        "id": id,
+        "title": ticket.title,
+        "text": ticket.prompt(),
+        // A dev that knows the option ships it once its review is written; one that
+        // doesn't leaves it up for review, and waits for a go.
+        "skip_review": ticket.skip_review,
+    });
+    send(state, &dev, message)?;
+    let ticket = state.board.ticket_mut(&id).expect("found above");
+    ticket.status = Status::Working;
+    ticket.taken = false;
+    ticket.round = 0;
+    ticket.review = None;
+    ticket.note = format!("Sent to {dev}.");
+    ticket.updated = Shop::now();
+    Ok(dev)
+}
+
+/// Stops dev `dev`'s queue over something that happened (`why`, in words), if there's
+/// anything in it and it isn't stopped already. Whether it was.
+fn hold(state: &mut State, dev: &str, why: String) -> bool {
+    match state.board.devs.iter_mut().find(|d| d.id == dev) {
+        Some(entry) if !entry.queue.is_empty() && entry.held.is_empty() => {
+            entry.held = why;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whose queue ticket `id` goes in when it's assigned to no one: the board's dev in one of
+/// its repositories. With several there, one that's free, then the one with the least
+/// lined up.
+fn queue_for(state: &State, id: &str) -> Option<String> {
+    let ticket = state.board.ticket(id)?;
+    let mut there: Vec<&DevEntry> = Vec::new();
+    for repo in &ticket.repos {
+        for dev in state.board.devs.iter().filter(|dev| in_repo(dev, repo)) {
+            if !there.iter().any(|have| have.id == dev.id) {
+                there.push(dev);
+            }
+        }
+    }
+    there
+        .into_iter()
+        .min_by_key(|dev| (busy_with(state, &dev.id, id).is_some(), dev.queue.len()))
+        .map(|dev| dev.id.clone())
+}
+
+/// Where ticket `id` stands in dev `dev`'s queue, in a line.
+fn queued_where(state: &State, dev: &str, id: &str) -> String {
+    let Some(entry) = state.board.dev(dev) else {
+        return no_dev(dev);
+    };
+    let Some(at) = entry.queue.iter().position(|q| q == id) else {
+        return format!("{id} isn't in {dev}'s queue.");
+    };
+    let mut said = match (at, busy_with(state, dev, id)) {
+        (0, Some((what, phase))) => {
+            format!("{id} is next for {dev}, once it's done with {what} ({phase}).")
+        }
+        (0, None) => format!("{id} is next for {dev}."),
+        (1, _) => format!("{id} is 2nd in {dev}'s queue, after {}.", entry.queue[0]),
+        (at, _) => format!(
+            "{id} is {} in {dev}'s queue, after {} and {}.",
+            ordinal(at + 1),
+            entry.queue[..at - 1].join(", "),
+            entry.queue[at - 1]
+        ),
+    };
+    match entry.held.as_str() {
+        "" => {}
+        PAUSED => said.push_str(" The queue is paused: nothing is sent until it's resumed."),
+        why => said.push_str(&format!(
+            " The queue is on hold ({}): nothing is sent until it's resumed.",
+            why.trim_end_matches('.')
+        )),
+    }
+    said
+}
+
+/// `1st`, `2nd`, `3rd`, `11th`.
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
 /// Sends `message` to dev `id` over its connection.
 fn send(state: &State, id: &str, message: Value) -> Result<(), String> {
     let live = state.live.get(id);
@@ -2559,6 +3044,12 @@ fn dev_view(entry: &DevEntry, live: Option<&Live>) -> wire::FactoryDev {
         problem: live
             .filter(|live| !live.online)
             .map(|live| live.problem.clone().unwrap_or_else(|| "Connecting…".into())),
+        queue: entry.queue.clone(),
+        held: match entry.held.as_str() {
+            PAUSED => "Paused.".into(),
+            why => why.to_string(),
+        },
+        paused: entry.held == PAUSED,
     }
 }
 

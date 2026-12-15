@@ -449,9 +449,12 @@ Started with one of this machine's sessions on screen, the factory runs on that 
 backend.
 
 <a id="starting-on-another-machine"></a>**On another machine's card** the same two start
-things *there*. **+** asks for a folder on that machine, typed or one its sessions already
-run in (this machine's dialog can't look through that one's folders), and the session is
-started there, on your hub, and opened here. The board starts that machine's factory, or
+things *there*. **+** asks for a folder on that machine: typed, one its sessions already
+run in, or **In a folder you choose…**, which looks through that machine's folders as the
+system's dialog does this one's (up a level, into a folder, a filter, `.` for hidden ones,
+`git` beside a repository) and has **Start a session here**. The folders are listed by a
+tamale on that machine, over the same sealed channel, so the hub doesn't see them. The
+session is started there, on your hub, and opened here. The board starts that machine's factory, or
 goes to it. The app asks through the hub, over a sealed channel to that machine, so the hub
 sees only that something was said; the tamale there checks the folder exists and starts it
 as it would its own. What it asks is a session that machine has on the hub (its factory or

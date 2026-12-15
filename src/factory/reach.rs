@@ -195,7 +195,7 @@ fn find(shop: &Arc<Shop>, id: &str) -> Result<Option<Target>, Away> {
                 }
             }
             state.available.retain(|found| found.sid != session.sid);
-            shop.commit(&state);
+            shop.commit(&mut state);
         }
         return Ok(Some(Target::Here(session.id)));
     }
@@ -306,7 +306,7 @@ async fn look(shop: &Arc<Shop>) {
         }
     }
     if moved {
-        shop.commit(&state);
+        shop.commit(&mut state);
     }
     let on_board =
         |f: &Found| {

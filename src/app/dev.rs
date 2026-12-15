@@ -47,6 +47,8 @@ pub(super) struct DevState {
     clear_due: bool,
     /// A ticket that arrived before then. It starts once the conversation is clear.
     held: Option<Held>,
+    /// Its factory took the ticket back before it was done, so the dev is free of it.
+    taken_back: bool,
 }
 
 /// A ticket as a factory sends it.
@@ -104,12 +106,13 @@ impl App {
             return;
         }
         // A ticket starts from a clear conversation, not from the last one's: that one
-        // shipped here, or failed and was left. (The one that failed, sent again, is picked
-        // up where it was left.)
+        // shipped here, or failed and was left, or was taken back. (The one that failed or
+        // was taken back, sent again, is picked up where it was left.)
         let stale = state.clear_due
             || match state.phase {
                 Phase::Shipped => true,
                 Phase::Failed => state.ticket != id,
+                Phase::Idle => state.taken_back && state.ticket != id,
                 _ => false,
             };
         if stale && self.task.is_some() {
@@ -143,6 +146,24 @@ impl App {
         } else {
             self.send_user_prompt(text);
         }
+    }
+
+    /// Its factory took ticket `id` back (it stops the dev's turn itself): the dev is free
+    /// of it, and takes another. The conversation stays, to be picked up in if this ticket
+    /// is sent again; another one starts from a clear one.
+    pub fn ticket_taken_back(&mut self, id: &str) {
+        let Some(state) = &mut self.dev else { return };
+        if !state.from_factory || state.ticket != id || !state.phase.busy() {
+            return;
+        }
+        state.phase = Phase::Idle;
+        state.taken_back = true;
+        state.review_due = false;
+        let name = state.name();
+        self.entries.push(Entry::Info(format!(
+            "The factory took {name} back: this dev is free for another ticket."
+        )));
+        self.save_session();
     }
 
     /// A worker started: the ticket is being worked, in another round if it was before.
@@ -313,6 +334,7 @@ impl App {
         let how = match state.phase {
             Phase::Shipped => "shipped",
             Phase::Failed => "failed",
+            Phase::Idle if state.taken_back => "was taken back",
             _ => "is closed",
         };
         let mut line = format!("{} {how}", state.name());
@@ -403,6 +425,7 @@ impl App {
             review_due: false,
             clear_due: false,
             held: None,
+            taken_back: false,
         };
         if state.phase.busy() {
             let line = format!(

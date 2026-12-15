@@ -4617,6 +4617,69 @@ async fn a_ticket_that_skips_review_ships_when_its_review_is_written() {
 }
 
 #[tokio::test]
+async fn a_dev_whose_ticket_is_taken_back_is_free_for_another() {
+    let _env = SESSIONS_ENV.lock().await;
+    let dir = std::env::temp_dir().join(format!("tamale-dev-back-test-{}", session::new_id()));
+    unsafe { std::env::set_var("TAMALE_SESSIONS_DIR", &dir) };
+    let (mut app, _rx) = App::new_with_channel(
+        compat_backend("http://127.0.0.1:9/v1"),
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.set_dev();
+    let running = || Some(tokio::spawn(std::future::pending()));
+    app.task = running();
+    app.take_ticket("T-1".into(), "Say hi".into(), "# Ticket T-1".into(), false);
+    app.queued.lock().unwrap().clear();
+    app.entries.push(Entry::User("# Ticket T-1".into()));
+    app.history = vec![Message::user("# Ticket T-1")];
+    // Another ticket's being taken back is nothing to it.
+    app.ticket_taken_back("T-9");
+    assert_eq!(app.dev_view().unwrap().phase, "working");
+    // Its own: the factory stops its turn, and it's on nothing, with the ticket's
+    // conversation still there.
+    app.interrupt();
+    app.ticket_taken_back("T-1");
+    let dev = app.dev_view().unwrap();
+    assert_eq!((dev.ticket.as_str(), dev.phase.as_str()), ("T-1", "idle"));
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("took T-1 “Say hi” back"))
+    );
+    let first = app.session_id.clone();
+    assert_eq!(app.history.len(), 1);
+    // The same ticket sent again is picked up where it was left.
+    app.task = running();
+    app.take_ticket(
+        "T-1".into(),
+        "Say hi".into(),
+        "# Ticket T-1 again".into(),
+        false,
+    );
+    assert_eq!(app.session_id, first);
+    assert_eq!(app.queued_messages(), ["# Ticket T-1 again"]);
+    assert_eq!(app.dev_view().unwrap().phase, "working");
+    // Taken back once more, another ticket starts from a clear conversation, which says
+    // how the last one ended.
+    app.queued.lock().unwrap().clear();
+    app.interrupt();
+    app.ticket_taken_back("T-1");
+    app.take_ticket("T-2".into(), "Say bye".into(), "# Ticket T-2".into(), false);
+    assert_ne!(app.session_id, first);
+    assert!(
+        matches!(app.entries.first(), Some(Entry::Info(t)) if t.contains("T-1 “Say hi” was taken back") && t.contains("/resume"))
+    );
+    let dev = app.dev_view().unwrap();
+    assert_eq!(
+        (dev.ticket.as_str(), dev.phase.as_str()),
+        ("T-2", "working")
+    );
+    app.interrupt();
+    app.finish_saves().await;
+    unsafe { std::env::remove_var("TAMALE_SESSIONS_DIR") };
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn a_dev_clears_its_conversation_once_its_ticket_has_shipped() {
     use crate::dev::Note;
     let _env = SESSIONS_ENV.lock().await;
@@ -4816,6 +4879,9 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
         "DONE",
         "DEVS",
         "dev-1 api",
+        // What's lined up for a dev, on its line and on the ticket's.
+        "next: T-3",
+        "dev-1 · queued #1",
         "10 tickets",
         "1 in review",
     ] {
@@ -5159,4 +5225,79 @@ async fn a_sign_in_about_to_run_out_is_said_once() {
         Ok(Box::new(login_until(Some(now + 30 * 86_400)))),
     );
     assert_eq!(warned(&app), 0);
+}
+
+#[tokio::test]
+async fn a_typed_answer_is_drawn_where_its_cursor_is_however_the_question_wraps() {
+    use crate::tools::ask;
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut app, _rx) = App::new_with_channel(
+        client,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    // A question and an option's description that each take more than a row.
+    let questions = ask::parse(&serde_json::json!({
+        "questions": [{
+            "question": "Which database should the new service use for its primary store, given that it has to run on a small VPS with little memory?",
+            "header": "DB",
+            "options": [
+                { "label": "Postgres", "description": "The safe choice, and what the rest of the stack already uses, though it needs a server of its own to run beside the app" },
+                { "label": "SQLite" }
+            ]
+        }]
+    }))
+    .unwrap();
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    let mut prompt = question::Prompt::new("Ask about the setup".into(), questions, reply);
+    prompt.shown -= std::time::Duration::from_secs(1);
+    app.question = Some(prompt);
+    app.on_event(key(KeyCode::Char('3')));
+    // Where the cursor is, and the row it's on up to there.
+    let drawn = |app: &mut App, width: u16| {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let at = terminal.get_cursor_position().unwrap();
+        let buffer = terminal.backend().buffer();
+        let row =
+            |y: u16, to: u16| -> String { (0..to).map(|x| buffer[(x, y)].symbol()).collect() };
+        let all: Vec<String> = (0..24).map(|y| row(y, width)).collect();
+        (row(at.y, at.x), all)
+    };
+    for width in [80, 60, 44] {
+        app.question.as_mut().unwrap().answers[0].other = Some(String::new());
+        let (before, all) = drawn(&mut app, width);
+        assert!(
+            before.ends_with("3. Other: "),
+            "{width}: {before:?}\n{all:#?}"
+        );
+        for c in "My own answer".chars() {
+            app.on_event(key(KeyCode::Char(c)));
+        }
+        let (before, all) = drawn(&mut app, width);
+        assert!(
+            before.ends_with("Other: My own answer"),
+            "{width}: {before:?}\n{all:#?}"
+        );
+        // A description's later rows stay under its first, not at the popup's edge.
+        assert!(
+            all.iter()
+                .all(|row| !row.contains("│it needs") && !row.contains("│already")),
+            "{all:#?}"
+        );
+        // An answer longer than a row goes on under itself, and the cursor goes with it.
+        for c in " that goes on for a long while, long enough to run past the edge".chars() {
+            app.on_event(key(KeyCode::Char(c)));
+        }
+        let (before, all) = drawn(&mut app, width);
+        assert!(before.ends_with("edge"), "{width}: {before:?}\n{all:#?}");
+        assert!(!before.contains("Other:"), "{width}: {before:?}");
+        assert!(
+            all.iter()
+                .any(|row| row.contains("Other: My own answer that")),
+            "{all:#?}"
+        );
+    }
 }

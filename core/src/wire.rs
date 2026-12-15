@@ -606,6 +606,17 @@ pub struct FactoryDev {
     pub restart: bool,
     /// Why it can't be reached, if it can't.
     pub problem: Option<String>,
+    /// The tickets it takes next, by id, in the order it takes them: each is ready and
+    /// assigned to it, and the factory sends it when the one before has shipped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<String>,
+    /// Why nothing is being sent from its queue, if nothing is, in words: the user paused
+    /// it, or a ticket of its failed or was taken back.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub held: String,
+    /// Whether it's the user who paused it (so only they set it going again).
+    #[serde(skip_serializing_if = "is_false")]
+    pub paused: bool,
 }
 
 /// A model a picker lists.

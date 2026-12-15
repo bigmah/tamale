@@ -140,6 +140,7 @@ fn every_tool_has_a_label_and_a_summary() {
     let args = json!({
         "ticket": "T-1", "dev": "dev-1", "session": "a1b2c3", "dir": "~/dev/api",
         "title": "Rate limits", "verdict": "go", "question": "q", "message": "m",
+        "hold": true,
     });
     for def in definitions() {
         assert!(is_tool(&def.name), "{}", def.name);
@@ -348,7 +349,14 @@ fn a_ticket_that_skips_review_is_handed_over_as_one_and_keeps_the_review_it_ship
     // It can still be taken back while it's with the dev.
     assert!(bench.shop.take_back(&ticket).is_ok());
     assert_eq!(bench.status(&ticket), Status::Ready);
-    assert_eq!(bench.last_sent().1["t"], "interrupt");
+    // Its dev is stopped, and told the ticket is no longer its.
+    let sent = bench.sent.lock().unwrap().clone();
+    let told: Vec<&Value> = sent.iter().rev().take(2).map(|(_, m)| m).collect();
+    assert_eq!(told[1]["t"], "interrupt");
+    assert_eq!(
+        (&told[0]["t"], &told[0]["id"]),
+        (&json!("ticket_back"), &json!(ticket))
+    );
 
     // Started again and shipped: done, with the review still there.
     bench.running(&dev, false);
@@ -1001,4 +1009,378 @@ fn the_devs_it_starts_use_the_factorys_backend() {
     assert!(env.is_empty());
     bench.shop.set_backend(&api);
     assert_eq!(bench.shop.dev_backend().0, ["--backend", "api"]);
+}
+
+impl Bench {
+    /// A dev as it's heard from once it's connected: between turns, and on nothing.
+    fn free_dev(&self, cwd: &str) -> String {
+        let dev = self.dev(cwd);
+        self.running(&dev, false);
+        self.says(&dev, "", "idle", 0, "");
+        dev
+    }
+
+    fn queue_of(&self, dev: &str) -> Vec<String> {
+        let state = self.shop.state.lock().unwrap();
+        state.board.dev(dev).unwrap().queue.clone()
+    }
+
+    fn held(&self, dev: &str) -> String {
+        let state = self.shop.state.lock().unwrap();
+        state.board.dev(dev).unwrap().held.clone()
+    }
+
+    /// The tickets sent to devs so far, in order.
+    fn tickets_sent(&self) -> Vec<String> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .filter(|(_, m)| m["t"] == "ticket")
+            .map(|(_, m)| m["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// The dev works its ticket through to a review, and ships it on a go.
+    fn ships(&self, dev: &str, ticket: &str) {
+        self.running(dev, true);
+        self.says(dev, ticket, "working", 1, "");
+        self.says(dev, ticket, "review", 1, "The review.");
+        self.running(dev, false);
+        assert_eq!(self.status(ticket), Status::Review);
+        self.shop.verdict(ticket, true, "").unwrap();
+        self.running(dev, true);
+        self.says(dev, ticket, "shipping", 1, "");
+        self.says(dev, ticket, "shipped", 1, "");
+    }
+}
+
+#[tokio::test]
+async fn a_devs_queue_is_worked_through_in_order_as_it_ships_each_ticket() {
+    let bench = bench();
+    let dev = bench.free_dev("~/dev/api");
+    let [first, second, third] =
+        ["Rate limits", "Dark mode", "Health check"].map(|t| bench.ticket(t));
+    // A dev that's free takes what's queued for it at once: queueing is starting, then.
+    let said = bench.shop.queue(&first, Some(&dev), None).await.unwrap();
+    assert_eq!(said, "Started T-1: dev-1 has it.");
+    assert_eq!(bench.status(&first), Status::Working);
+    assert!(bench.queue_of(&dev).is_empty());
+    // What's queued behind that waits its turn, in the order it was lined up.
+    let said = bench.shop.queue(&second, Some(&dev), None).await.unwrap();
+    assert_eq!(
+        said,
+        "T-2 is next for dev-1, once it's done with T-1 (working)."
+    );
+    let said = bench.shop.queue(&third, Some(&dev), None).await.unwrap();
+    assert_eq!(said, "T-3 is 2nd in dev-1's queue, after T-2.");
+    assert_eq!(bench.queue_of(&dev), ["T-2", "T-3"]);
+    assert_eq!(
+        bench.status(&second),
+        Status::Ready,
+        "queued is still ready"
+    );
+    let view = bench.shop.view();
+    assert_eq!(view.devs[0].queue, ["T-2", "T-3"]);
+    assert_eq!(view.devs[0].held, "");
+    // Nothing is sent while the dev works, nor while its review waits for the verdict.
+    bench.running(&dev, true);
+    bench.says(&dev, &first, "working", 1, "");
+    bench.says(&dev, &first, "review", 1, "The review.");
+    bench.running(&dev, false);
+    assert_eq!(bench.status(&first), Status::Review);
+    assert_eq!(bench.tickets_sent(), ["T-1"]);
+    // The go ships it; once the dev has said its last about it, the next one goes.
+    bench.shop.verdict(&first, true, "").unwrap();
+    bench.running(&dev, true);
+    bench.says(&dev, &first, "shipping", 1, "");
+    bench.says(&dev, &first, "shipped", 1, "");
+    assert_eq!(bench.status(&first), Status::Done);
+    assert_eq!(bench.tickets_sent(), ["T-1"], "it's still wrapping up");
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2"]);
+    assert_eq!(bench.status(&second), Status::Working);
+    assert_eq!(bench.queue_of(&dev), ["T-3"]);
+    let said = bench.said.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        said.unwrap(),
+        "dev-1 is free: started T-2 “Dark mode”, which was next in its queue (1 more after it)."
+    );
+    // And so on to the end of it, with nothing sent twice.
+    bench.ships(&dev, &second);
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2", "T-3"]);
+    assert!(bench.queue_of(&dev).is_empty());
+    bench.ships(&dev, &third);
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2", "T-3"]);
+    // The board on disk has the queue while there is one, and reads back with it.
+    bench.shop.queue(&first, Some(&dev), None).await.unwrap();
+    let fourth = bench.ticket("Audit log");
+    bench.shop.queue(&fourth, Some(&dev), None).await.unwrap();
+    let read = Board::load(&bench.dir.join("board.json")).unwrap();
+    assert_eq!(read.devs[0].queue, ["T-4"]);
+}
+
+#[tokio::test]
+async fn a_queue_is_reordered_emptied_and_kept_to_what_still_waits() {
+    let bench = bench();
+    let api = bench.free_dev("~/dev/api");
+    let web = bench.free_dev("~/dev/web");
+    let busy = bench.ticket("Busy");
+    bench.shop.start_ticket(&busy, Some(&api)).unwrap();
+    let [a, b, c] = ["A", "B", "C"].map(|t| bench.ticket(t));
+    for ticket in [&a, &b, &c] {
+        bench.shop.queue(ticket, Some(&api), None).await.unwrap();
+    }
+    assert_eq!(bench.queue_of(&api), ["T-2", "T-3", "T-4"]);
+    // Queued again with a place, it moves there; places are counted from 0 here, and from
+    // 1 where the agent says them.
+    let said = bench.shop.queue(&c, None, Some(0)).await.unwrap();
+    assert_eq!(
+        said,
+        "T-4 is next for dev-1, once it's done with T-1 (working)."
+    );
+    assert_eq!(bench.queue_of(&api), ["T-4", "T-2", "T-3"]);
+    let (said, error) = bench
+        .shop
+        .call(QUEUE_TICKET, &json!({ "ticket": "T-4", "position": 3 }))
+        .await;
+    assert!(!error, "{said}");
+    assert_eq!(said, "T-4 is 3rd in dev-1's queue, after T-2 and T-3.");
+    assert_eq!(bench.queue_of(&api), ["T-2", "T-3", "T-4"]);
+    // Out of the queue it's still ready, and its dev's.
+    let said = bench.shop.unqueue(&b).unwrap();
+    assert!(said.contains("out of dev-1's queue"), "{said}");
+    assert_eq!(bench.queue_of(&api), ["T-2", "T-4"]);
+    assert_eq!(bench.status(&b), Status::Ready);
+    assert!(bench.shop.unqueue(&b).unwrap_err().contains("isn't in"));
+    // Given to another dev, moved off ready or put in the trash, it's in no queue.
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": a, "dev": web }))
+        .unwrap();
+    assert_eq!(bench.queue_of(&api), ["T-4"]);
+    bench
+        .shop
+        .write_ticket(&json!({ "ticket": c, "status": "backlog" }))
+        .unwrap();
+    assert!(bench.queue_of(&api).is_empty());
+    // Queued for a dev that's free it starts there, and out of the other's queue.
+    bench.shop.queue(&c, Some(&api), None).await.unwrap();
+    assert_eq!(bench.status(&c), Status::Ready, "queueing picks it up");
+    let said = bench.shop.queue(&c, Some(&web), None).await.unwrap();
+    assert_eq!(said, "Started T-4: dev-2 has it.");
+    assert!(bench.queue_of(&api).is_empty() && bench.queue_of(&web).is_empty());
+    // One a dev has can't be queued, and a dev has to be one of the board's.
+    assert!(
+        bench
+            .shop
+            .queue(&busy, Some(&web), None)
+            .await
+            .unwrap_err()
+            .contains("already with dev-1")
+    );
+    assert!(
+        bench
+            .shop
+            .queue(&b, Some("dev-9"), None)
+            .await
+            .unwrap_err()
+            .contains("no dev")
+    );
+    bench.shop.queue(&b, Some(&api), None).await.unwrap();
+    bench.shop.delete_ticket(&b).unwrap();
+    assert!(bench.queue_of(&api).is_empty());
+    // Taking a dev off the board unassigns what waited for it.
+    bench.shop.take_back(&busy).unwrap();
+    bench.says(&api, &busy, "idle", 1, "");
+    bench.shop.queue(&busy, Some(&api), None).await.unwrap();
+    assert_eq!(bench.status(&busy), Status::Working);
+}
+
+#[tokio::test]
+async fn a_ticket_with_no_dev_is_queued_for_the_dev_in_its_repository() {
+    let bench = bench();
+    let api = bench.free_dev("~/dev/api");
+    let _web = bench.free_dev("~/dev/web");
+    let busy = bench.ticket("Busy");
+    bench.shop.start_ticket(&busy, Some(&api)).unwrap();
+    bench
+        .shop
+        .write_ticket(&json!({ "title": "Health check", "repos": ["api"] }))
+        .unwrap();
+    // Start refuses, and says what would work.
+    let refused = bench.shop.start("T-2", None).await.unwrap_err();
+    assert!(refused.contains("Queue it for that dev"), "{refused}");
+    let said = bench.shop.queue("T-2", None, None).await.unwrap();
+    assert_eq!(
+        said,
+        "T-2 is next for dev-1, once it's done with T-1 (working)."
+    );
+    let state = bench.shop.state.lock().unwrap();
+    assert_eq!(state.board.ticket("T-2").unwrap().dev, "dev-1");
+    assert_eq!(state.board.ticket("T-2").unwrap().status, Status::Ready);
+}
+
+#[tokio::test]
+async fn a_queue_stops_when_its_devs_ticket_fails_or_is_taken_back_until_its_set_going() {
+    let bench = bench();
+    let dev = bench.free_dev("~/dev/api");
+    let [first, second, third] = ["One", "Two", "Three"].map(|t| bench.ticket(t));
+    for ticket in [&first, &second, &third] {
+        bench.shop.queue(ticket, Some(&dev), None).await.unwrap();
+    }
+    // The ticket it's on fails: what was lined up after it waits for the user.
+    bench.running(&dev, true);
+    bench.says(&dev, &first, "working", 1, "");
+    bench.says(&dev, &first, "failed", 1, "");
+    bench.running(&dev, false);
+    assert_eq!(bench.status(&first), Status::Failed);
+    assert_eq!(bench.held(&dev), "T-1 failed.");
+    assert_eq!(bench.tickets_sent(), ["T-1"]);
+    let view = bench.shop.view();
+    assert_eq!(
+        (view.devs[0].held.as_str(), view.devs[0].paused),
+        ("T-1 failed.", false)
+    );
+    let said = bench.said.lock().unwrap().last().cloned().unwrap().unwrap();
+    assert_eq!(
+        said,
+        "T-1 failed, so dev-1's queue is on hold (2 tickets in it) until you resume it."
+    );
+    // Queued meanwhile, a ticket keeps its place and isn't sent; the agent is told why.
+    let listed = bench.shop.list_devs();
+    assert!(
+        listed.contains(
+            "queue: T-2, T-3 (in that order) · on hold, nothing is sent from it: T-1 failed."
+        ),
+        "{listed}"
+    );
+    let tickets = bench.shop.list_tickets("ready").unwrap();
+    assert!(tickets.contains("dev-1 (queued, 2nd)"), "{tickets}");
+    // Set going, the next goes at once.
+    let said = bench.shop.hold_queue(&dev, false).await.unwrap();
+    assert_eq!(
+        said,
+        "dev-1's queue is going again. Started T-2: dev-1 has it."
+    );
+    assert_eq!(bench.held(&dev), "");
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2"]);
+
+    // Taken back, its dev is told the ticket is no longer its, and the queue waits again.
+    bench.running(&dev, true);
+    bench.says(&dev, &second, "working", 1, "");
+    let said = bench.shop.take_back(&second).unwrap();
+    assert!(
+        said.ends_with("dev-1's queue is on hold until you resume it."),
+        "{said}"
+    );
+    let sent = bench.sent.lock().unwrap().clone();
+    let last: Vec<&str> = sent
+        .iter()
+        .rev()
+        .take(2)
+        .map(|(_, m)| m["t"].as_str().unwrap())
+        .collect();
+    assert_eq!(last, ["ticket_back", "interrupt"]);
+    assert_eq!(sent.last().unwrap().1["id"], "T-2");
+    bench.says(&dev, &second, "idle", 1, "");
+    bench.running(&dev, false);
+    assert_eq!(bench.held(&dev), "T-2 was taken back.");
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2"]);
+    // Something that ships puts whatever stopped it behind it: here the ticket that was
+    // taken back, started again by hand.
+    bench.shop.start_ticket(&second, None).unwrap();
+    bench.ships(&dev, &second);
+    assert_eq!(bench.held(&dev), "");
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2", "T-2", "T-3"]);
+}
+
+#[tokio::test]
+async fn a_paused_queue_sends_nothing_until_the_user_sets_it_going() {
+    let bench = bench();
+    let dev = bench.free_dev("~/dev/api");
+    let [first, second] = ["One", "Two"].map(|t| bench.ticket(t));
+    bench.shop.queue(&first, Some(&dev), None).await.unwrap();
+    bench.shop.queue(&second, Some(&dev), None).await.unwrap();
+    let (said, error) = bench
+        .shop
+        .call(HOLD_QUEUE, &json!({ "dev": "dev-1", "hold": true }))
+        .await;
+    assert!(!error, "{said}");
+    assert!(
+        said.starts_with("dev-1's queue is paused, with 1 ticket in it."),
+        "{said}"
+    );
+    let view = bench.shop.view();
+    assert_eq!(
+        (view.devs[0].held.as_str(), view.devs[0].paused),
+        ("Paused.", true)
+    );
+    // The ticket in hand isn't touched, and shipping it doesn't lift the user's pause.
+    bench.ships(&dev, &first);
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1"]);
+    assert_eq!(bench.held(&dev), PAUSED);
+    // Queued onto a paused queue, a ticket waits even though its dev is free.
+    let third = bench.ticket("Three");
+    let said = bench.shop.queue(&third, Some(&dev), None).await.unwrap();
+    assert_eq!(
+        said,
+        "T-3 is 2nd in dev-1's queue, after T-2. The queue is paused: nothing is sent until it's resumed."
+    );
+    // Started by hand it goes all the same, and leaves the queue.
+    bench.shop.start(&third, None).await.unwrap();
+    assert_eq!(bench.queue_of(&dev), ["T-2"]);
+    bench.ships(&dev, &third);
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-3"]);
+    bench.shop.hold_queue(&dev, false).await.unwrap();
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-3", "T-2"]);
+    // A pause with nothing queued holds what's queued later; the hold says so.
+    assert!(
+        bench
+            .shop
+            .call(HOLD_QUEUE, &json!({ "dev": "dev-1" }))
+            .await
+            .1
+    );
+}
+
+#[tokio::test]
+async fn a_queue_waits_for_a_dev_that_hasnt_been_heard_from() {
+    let bench = bench();
+    // Connected, but it hasn't said what it's on: nothing is sent to it unasked.
+    let dev = bench.dev("~/dev/api");
+    let first = bench.ticket("One");
+    {
+        let mut state = bench.shop.state.lock().unwrap();
+        assign(&mut state, &first, &dev).unwrap();
+        state.board.enqueue(&dev, &first, None);
+        bench.shop.commit(&mut state);
+    }
+    bench.running(&dev, false);
+    assert!(bench.tickets_sent().is_empty());
+    // On work of its own, it's left to it.
+    bench.says(&dev, "", "working", 1, "");
+    assert!(bench.tickets_sent().is_empty());
+    bench.running(&dev, true);
+    bench.says(&dev, "", "shipped", 1, "");
+    assert!(bench.tickets_sent().is_empty(), "still in its turn");
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1"]);
+    // One waiting on an approval, or to be signed in, isn't free either.
+    let second = bench.ticket("Two");
+    bench.ships(&dev, &first);
+    {
+        let mut state = bench.shop.state.lock().unwrap();
+        assign(&mut state, &second, &dev).unwrap();
+        state.board.enqueue(&dev, &second, None);
+        bench.shop.commit(&mut state);
+    }
+    bench.shop.heard(&dev, Heard::Approval(true));
+    bench.running(&dev, false);
+    assert_eq!(bench.tickets_sent(), ["T-1"]);
+    bench.shop.heard(&dev, Heard::Approval(false));
+    assert_eq!(bench.tickets_sent(), ["T-1", "T-2"]);
 }

@@ -900,6 +900,7 @@ async fn run(
                             text,
                             skip_review,
                         } => app.take_ticket(id, title, text, skip_review),
+                        web::WebEvent::TicketBack { id } => app.ticket_taken_back(&id),
                         web::WebEvent::Verdict { go, feedback } => app.verdict(go, &feedback),
                         web::WebEvent::SignIn { op, code } => match op.as_str() {
                             "start" => app.web_sign_in(),

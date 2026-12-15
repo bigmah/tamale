@@ -57,6 +57,10 @@ pub enum I {
     Screens,
     Remote,
     Skip,
+    Queue,
+    Pause,
+    Down,
+    Grip,
 }
 
 fn paths(i: I) -> &'static [&'static str] {
@@ -72,6 +76,12 @@ fn paths(i: I) -> &'static [&'static str] {
         ],
         // Two chevrons, one after the other: on past what's skipped.
         I::Skip => &["m3.5 4 4 4-4 4", "m8.5 4 4 4-4 4"],
+        // A list with one more put on the end of it: lined up to be done.
+        I::Queue => &["M2.5 4h8.5M2.5 8h5.5M2.5 12h4", "M11.5 9v5M9 11.5h5"],
+        I::Pause => &["M5.75 3.5v9M10.25 3.5v9"],
+        I::Down => &["M8 3v10M3.5 8.5 8 13l4.5-4.5"],
+        // Six dots to take hold of.
+        I::Grip => &["M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01"],
         // Three dots, each a line too short to be anything else.
         I::More => &["M3.5 8h.01M8 8h.01M12.5 8h.01"],
         // Two screens side by side.

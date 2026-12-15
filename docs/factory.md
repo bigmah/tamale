@@ -72,7 +72,10 @@ backlog → ready → working → review → shipping → done
    it again and the dev picks it up there; another ticket starts from a clear one.
 
 A dev moves its ticket from *working* on. Before that, and once it's done or failed, you
-move it. **Take back** stops a dev and makes its ticket ready again.
+move it. **Take back** stops a dev and makes its ticket ready again: the dev is free for
+another ticket (a different one starts from a clear conversation, the same one again
+picks up where it was), and whatever is [queued](#a-devs-queue) for it waits until you
+resume it.
 
 ### Shipping without review
 
@@ -107,7 +110,8 @@ first of these there is, looking at the ticket's repositories in order:
 
 1. **The board's dev in that repository**, if it's free. A repository is written as a
    directory (`~/dev/api`) or as a folder's name (`api`). If that dev is on another
-   ticket, Start says so rather than starting a second dev beside it.
+   ticket, Start says so rather than starting a second dev beside it: **Queue** lines the
+   ticket up for that dev instead.
 2. **A dev session already running there** that isn't on the board yet, and is idle. It's
    taken onto the board.
 3. **A new dev**, started in the first repository that's a directory on this machine.
@@ -117,6 +121,34 @@ A ticket with no dev and no repository has nowhere to go: Start says what's miss
 A dev on the factory's machine whose session has stopped is started again when a ticket
 is sent to it, and has **Start** beside it under Devs. With a ticket in hand it comes back
 in the conversation that has it.
+
+### A dev's queue
+
+A dev takes one ticket at a time, and each dev has a **queue**: the tickets it takes
+after the one it's on, in order. Line up an afternoon's work and the factory sends each
+ticket as the dev gets to it; nobody has to press Start in between.
+
+- **Queue** a ticket from its card or its view when its dev is busy, or drag a card onto
+  a dev under **Devs**: onto the card to put it last, onto a row of its queue to put it
+  before that one. A backlog ticket dropped there is made ready and given to that dev on
+  the way. Queued on a dev that's free, a ticket starts at once.
+- **Reorder** by dragging a row, or with the arrows on it; **×** takes a ticket out of the
+  queue. It stays ready and stays that dev's, listed under **Not queued** on the dev's
+  card, where **+** puts it back in line.
+- **The next one starts by itself** once the dev has shipped its ticket and is free. A
+  ticket up for your verdict holds the dev: the queue waits for your go (a no go sends the
+  same ticket round again). A ticket that [ships without
+  review](#shipping-without-review) doesn't wait, so a queue of those runs unattended.
+- **A queue goes on hold** when a ticket of its dev's fails, or is taken back, since what
+  comes after it may build on it. The card says why, and **Resume** starts the next one.
+  The hold also ends by itself once the dev ships a ticket again: start the failed one
+  again, give it its go, and the rest follows.
+- **Pause** stops a queue from sending anything, without touching the ticket the dev is
+  on; **Resume** sets it going. A pause only ends when you end it.
+
+A queue only ever holds tickets that are ready and assigned to its dev: move one to the
+backlog, start it yourself, give it to another dev or trash it, and it's out of the line.
+The queue is kept with the board, so it's still there after the factory restarts.
 
 ## The board
 
@@ -129,14 +161,18 @@ of its own, with the same actions: see [The factory](ios.md#the-factory) there.
 - **Cards** say where a ticket is, who has it, and the latest word on it. A ready card has
   the dev picker and **Start**; with no dev picked, the picker says where Start will find
   or start one, and **Start a new dev…** opens the devs with the ticket's repository
-  ready to start one in. A working one shows what its dev is doing now.
+  ready to start one in. When its dev is on another ticket the button is **Queue**, and a
+  queued card says where it stands in [the dev's queue](#a-devs-queue) (*Queued · next*,
+  *Queued · 2nd*, *on hold*), with **×** to take it out. A working one shows what its dev
+  is doing now.
 - **Click a ticket** to read it, wherever it is: its title, where it is in its life (backlog
   to done, with the step it's at lit, or where it failed), its project, repositories,
   effort and dev, the latest word on it, and what it asks for, drawn as the markdown it's
   written in. The acceptance criteria read as a checklist, and the ship plan is set apart
   as what a go does (with none, what a go does by default). What can be done with it there
-  is along the bottom: **Pick up**, **Start** or **Start again**, **Take back**, **To
-  backlog**, **Move to trash**, and **Edit** (or `e`) while it hasn't started. A ready
+  is along the bottom: **Pick up**, **Start** or **Start again**, **Queue** and **Take
+  out of queue**, **Take back**, **To backlog**, **Move to trash**, and **Edit** (or `e`)
+  while it hasn't started. A ready
   ticket's view has **Who gets it**: each dev with where it stands and what it's on, **Find
   one for me** (Start picks by repository), or **Start a new dev…**. `←` and `→` (or `k`
   and `j`) go to the tickets beside it in its column, and `esc` closes it. A ticket with a
@@ -159,13 +195,18 @@ of its own, with the same actions: see [The factory](ios.md#the-factory) there.
   for the work done there.
 - **Devs**, along the bottom: a card for each dev, with how it stands (free, working, needs
   you, needs sign-in, can't be reached, stopped), the repository it works in and its model,
-  the ticket it's on with what it's doing this moment, and **Up next**: the ready tickets
-  that are assigned to it, in the board's order. A dev that waits on you (an approval, a
-  sign-in, work up for your verdict) stands out. Click a ticket on a card to open it. The
-  heading folds the cards down to a line of names and back, and the page remembers which.
-  **⋯** on a card, or **+ Dev**, opens the list, where you take on a dev that's running on
-  this machine and isn't on the board (**Running, not on the board**), start one in a
-  repository here, or remove one from the board (its session keeps running).
+  the ticket it's on with what it's doing this moment, and **Up next**: [its
+  queue](#a-devs-queue), numbered in the order it takes them, with **Pause** or
+  **Resume** and why it's on hold when it is. Drag a ticket onto a card to queue it, and a
+  row to reorder; under it, **Not queued** has the ready tickets that are the dev's but
+  not in line. A dev that waits on you (an approval, a sign-in, work up for your verdict)
+  stands out. Click a ticket on a card to open it. The heading folds the cards down to a
+  line of names and back, each with how many it has queued, and still takes a dropped
+  ticket; the page remembers which. **⋯** on a card, or **+ Dev**, opens the list, where
+  you take on a dev that's running on this machine and isn't on the board (**Running, not
+  on the board**), start one in a repository here (type the folder, or use the folder
+  button beside it to look through this machine's and **Start the dev here**), or remove
+  one from the board (its session keeps running).
 
 ### Reviewing
 
@@ -235,8 +276,8 @@ that tickets are for.
 cd ~/dev/api && tamale dev      # or /dev in a session there, or /dev ~/dev/api from anywhere
 ```
 
-Or let the board start one (**Devs → Start one on this machine**), or ask the factory to
-("start a dev in ~/dev/api").
+Or let the board start one (**Devs → Start one on this machine**, in a folder you type or
+pick by browsing the machine's), or ask the factory to ("start a dev in ~/dev/api").
 
 A dev works without a factory too. Type or paste a ticket into it, and it follows the same
 loop with you in its own session:
@@ -292,6 +333,8 @@ doesn't edit files or run commands.
 | `add_dev`, `remove_dev` | Takes a running dev onto the board, or off it | No |
 | `start_dev` | Starts a dev in a repository on this machine | In `ask` and `accept-edits` modes |
 | `start_ticket` | Sends a ticket to its dev | In `ask` and `accept-edits` modes |
+| `queue_ticket` | Lines a ticket up in [a dev's queue](#a-devs-queue), at the end or at a place in it, or takes it out. On a free dev it starts at once | In `ask` and `accept-edits` modes |
+| `hold_queue` | Pauses a dev's queue, or resumes one that's paused or on hold | In `ask` and `accept-edits` modes |
 | `send_verdict` | Passes your go or no go to a ticket's dev | In `ask` and `accept-edits` modes |
 | `ask_dev` | A side question a dev answers without it joining its conversation | No |
 | `read_dev` | A dev's transcript and what it's doing | No |
@@ -342,4 +385,8 @@ does the same from a script: `add`, `list`, `show`, `edit` and `rm`. See
   a ticket that spans several needs a dev in each, or splitting.
 - The code view on the factory's review screen needs the dev on the same machine.
 - The iPhone app's board has no code view and no repository picker: read a change, or
-  browse for a ticket's repository, on the factory's page.
+  browse for a ticket's repository, on the factory's page. It doesn't show or change a
+  dev's queue either: a queued ticket is a ready one there, and Start on it says its dev
+  is busy.
+- The terminal's board panel shows each dev's queue; queueing and reordering are done on
+  the page or by asking the factory.
