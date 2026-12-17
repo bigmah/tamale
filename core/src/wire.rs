@@ -681,7 +681,8 @@ pub struct Pull {
     pub state: String,
     /// What the user marked it: `watch`, `ignore`, or nothing yet.
     pub mark: String,
-    /// Where the list has it: `needs`, `new`, `watching`, `open`, `closed` or `ignored`.
+    /// Where the list has it: `watching`, `needs` (it asks for the user, who hasn't marked
+    /// it yet), `new`, `open`, `closed` or `ignored`.
     pub place: String,
     pub base: String,
     pub head: String,
@@ -701,6 +702,9 @@ pub struct Pull {
     pub unread: bool,
     /// What happened since it was last looked at, oldest first.
     pub news: Vec<News>,
+    /// What on it asks for the user, looked at or not, oldest first. Nothing once they've
+    /// marked it.
+    pub calls: Vec<News>,
     /// Unix seconds.
     pub created: u64,
     pub updated: u64,

@@ -72,11 +72,11 @@ async fn the_inbox_fills_and_what_comes_in_after_is_new() {
     has(&desk, 415, "new");
     has(&desk, 416, "new");
     assert_eq!(desk.standing().0, "2 need you · 2 new");
-    // The list has what needs the user first.
+    // The list has what the user watches first, then what needs them.
     let order: Vec<String> = desk.view().pulls.into_iter().map(|p| p.place).collect();
     let mut groups = order.clone();
     groups.dedup();
-    assert_eq!(groups, ["needs", "new", "watching", "open"]);
+    assert_eq!(groups, ["watching", "needs", "new", "open"]);
 
     desk.op(&json!({ "op": "mark", "id": "acme/api#409", "mark": "ignore" }))
         .await
@@ -85,6 +85,17 @@ async fn the_inbox_fills_and_what_comes_in_after_is_new() {
         .await
         .unwrap();
     desk.op(&json!({ "op": "clear" })).await.unwrap();
+    // Opening one isn't choosing: it still needs the user, until it's watched.
+    desk.op(&json!({ "op": "seen", "id": "#412" }))
+        .await
+        .unwrap();
+    assert_eq!(desk.standing(), ("1 needs you".into(), true));
+    desk.op(&json!({ "op": "mark", "id": "#412", "mark": "watch" }))
+        .await
+        .unwrap();
+    assert!(pull(&desk, 412).requested);
+    has(&desk, 412, "watching");
+    assert_eq!(desk.standing(), ("6 open".into(), false));
     has(&desk, 409, "ignored");
     has(&desk, 415, "watching");
     has(&desk, 416, "open");

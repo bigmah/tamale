@@ -380,9 +380,30 @@ impl Kept {
         self.new = false;
     }
 
-    /// What happened since it was last looked at, oldest first. Something the user said on
-    /// GitHub since counts as a look: they had read what was there to say it.
-    pub fn news(&self) -> Vec<News> {
+    /// When it was last looked at, for someone who last opened it here at `seen` (0 for
+    /// never), and from when on a tag counts. Something the user said on GitHub since is a
+    /// look too: they had read what was there to say it.
+    fn looked(&self, seen: u64) -> (u64, u64) {
+        let spoke = self
+            .talk
+            .iter()
+            .flat_map(|s| std::iter::once(s).chain(&s.replies))
+            .filter(|s| s.mine && s.kind != "commit")
+            .map(|s| s.at)
+            .max()
+            .unwrap_or(0);
+        match seen {
+            // A tag from just before it was found is why it was found.
+            0 => (
+                self.found.max(spoke),
+                self.found.saturating_sub(TAG_DAYS * DAY).max(spoke),
+            ),
+            seen => (seen.max(spoke), seen.max(spoke)),
+        }
+    }
+
+    /// What others said on it since it was looked at, at `seen`.
+    fn said_since(&self, seen: u64) -> Vec<News> {
         let said: Vec<(&Said, bool)> = self
             .talk
             .iter()
@@ -391,23 +412,7 @@ impl Kept {
                 std::iter::once((s, false)).chain(s.replies.iter().map(move |r| (r, mine)))
             })
             .collect();
-        let spoke = said
-            .iter()
-            .filter(|(s, _)| s.mine && s.kind != "commit")
-            .map(|(s, _)| s.at)
-            .max()
-            .unwrap_or(0);
-        let looked = match self.seen {
-            0 => self.found,
-            seen => seen,
-        }
-        .max(spoke);
-        // A tag from just before it was found is why it was found.
-        let tags = match self.seen {
-            0 => self.found.saturating_sub(TAG_DAYS * DAY),
-            seen => seen,
-        }
-        .max(spoke);
+        let (looked, tags) = self.looked(seen);
         let mut news: Vec<News> = Vec::new();
         for (s, in_mine) in said {
             let shown =
@@ -432,7 +437,7 @@ impl Kept {
             }
         }
         // The description tags people too.
-        if self.seen == 0 && self.created > tags && self.body_tags() {
+        if seen == 0 && self.created > tags && self.body_tags() {
             news.push(News {
                 kind: "tagged".into(),
                 who: self.author.clone(),
@@ -440,6 +445,12 @@ impl Kept {
                 at: self.created,
             });
         }
+        news
+    }
+
+    /// What happened since it was last looked at, oldest first.
+    pub fn news(&self) -> Vec<News> {
+        let mut news = self.said_since(self.seen);
         if !self.seen_sha.is_empty() && self.seen_sha != self.head_sha {
             let pushed: Vec<&Said> = self
                 .talk
@@ -470,7 +481,7 @@ impl Kept {
                 ..News::default()
             });
         }
-        if self.over() && self.ended > looked {
+        if self.over() && self.ended > self.looked(self.seen).0 {
             news.push(News {
                 kind: self.state.clone(),
                 at: self.ended,
@@ -488,18 +499,39 @@ impl Kept {
             .is_some_and(|s| s.kind == "body" && s.tagged())
     }
 
-    /// Where the list has it, given its `news`.
-    pub fn place(&self, news: &[News]) -> &'static str {
-        let calls = news.iter().any(|n| match n.kind.as_str() {
+    /// What on it asks for the user, given its `news`, until they choose to watch or ignore
+    /// it. While it's open, having looked at it isn't choosing: only that, or answering on
+    /// GitHub, settles what someone asked of them there.
+    pub fn calls(&self, news: &[News]) -> Vec<News> {
+        if !self.mark.is_empty() {
+            return Vec::new();
+        }
+        let mut calls = match self.over() {
+            true => Vec::new(),
+            false => self.said_since(0),
+        };
+        for n in news {
+            if !calls.contains(n) {
+                calls.push(n.clone());
+            }
+        }
+        calls.retain(|n| match n.kind.as_str() {
             "tagged" | "reply" | "reviewed" => true,
             "changes" => self.mine,
             _ => false,
         });
+        calls.sort_by_key(|n| n.at);
+        calls
+    }
+
+    /// Where the list has it, given its `news`. What the user chose comes before anything
+    /// that asks for them: "needs" is only what they haven't chosen about.
+    pub fn place(&self, news: &[News]) -> &'static str {
         match self.mark.as_str() {
             "ignore" => "ignored",
-            _ if calls => "needs",
-            _ if self.requested && !self.over() => "needs",
             "watch" if !self.over() || !news.is_empty() => "watching",
+            _ if !self.calls(news).is_empty() => "needs",
+            _ if self.requested && !self.over() => "needs",
             _ if self.over() => "closed",
             _ if self.new => "new",
             _ => "open",
@@ -531,6 +563,7 @@ impl Kept {
             requested: self.requested,
             mine: self.mine,
             unread: self.new,
+            calls: self.calls(&news),
             news,
             created: self.created,
             updated: self.updated,
@@ -861,6 +894,9 @@ mod tests {
         assert_eq!(place(&inbox, 4), "open");
         inbox.pulls[3].mark = "watch".into();
         assert_eq!(place(&inbox, 4), "watching");
+        // One that asks for the user too: what they chose is where it is.
+        inbox.pulls[0].mark = "watch".into();
+        assert_eq!(place(&inbox, 1), "watching");
         inbox.pulls[0].mark = "ignore".into();
         assert_eq!(place(&inbox, 1), "ignored");
         // Reviewed, GitHub no longer asks for it.
@@ -877,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tag_calls_the_user_until_they_look_or_answer() {
+    fn a_tag_calls_the_user_until_they_choose_or_answer() {
         let mut inbox = Inbox::default();
         inbox.found(&lists(&[], &[pull(1, "ann")], None), NOW);
         say(
@@ -905,10 +941,36 @@ mod tests {
         // One from long before it was found has been dealt with, or won't be.
         say(&mut inbox, 1, vec![comment("ann", 16 * DAY, "@me ping")]);
         assert!(inbox.pulls[0].news().is_empty());
-        // Looked at here.
+        // Looked at here, it isn't news any more, but what to do with it is still to be
+        // chosen, and the list still says why.
         say(&mut inbox, 1, vec![comment("ann", 3600, "@me again")]);
         inbox.pulls[0].look(NOW);
-        assert_eq!(place(&inbox, 1), "open");
+        let view = inbox.pulls[0].view();
+        assert!(view.news.is_empty());
+        assert_eq!((view.place.as_str(), view.calls.len()), ("needs", 1));
+        assert_eq!(view.calls[0].text, "@me again");
+        // Chosen, it's where they put it, whoever tags them on it after.
+        inbox.pulls[0].mark = "watch".into();
+        say(
+            &mut inbox,
+            1,
+            vec![comment("ann", 3600, "@me again"), {
+                let mut later = comment("bo", 0, "@me and this?");
+                later["createdAt"] = json!("2026-12-30T00:00:00Z");
+                later
+            }],
+        );
+        let view = inbox.pulls[0].view();
+        assert_eq!((view.place.as_str(), view.calls.len()), ("watching", 0));
+        assert_eq!(view.news[0].kind, "tagged");
+        // The choice taken back, it's to be made again.
+        inbox.pulls[0].mark.clear();
+        assert_eq!(place(&inbox, 1), "needs");
+        // Merged, there's nothing left to choose once it's been looked at.
+        inbox.pulls[0].state = "merged".into();
+        assert_eq!(place(&inbox, 1), "needs");
+        inbox.pulls[0].look(NOW + 30 * DAY);
+        assert_eq!(place(&inbox, 1), "closed");
     }
 
     #[test]

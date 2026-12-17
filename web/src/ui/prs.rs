@@ -12,7 +12,7 @@ use crate::app::{App, ago};
 use crate::board::Show;
 use crate::host;
 use crate::icons::{I, icon};
-use crate::prs::{ASK, REVIEW_SAID, SECTIONS, Tab, beside, did, headline, section};
+use crate::prs::{ASK, REVIEW_SAID, SECTIONS, Tab, beside, did, headline, said_of, section};
 use crate::wire::{News, Prs, Pull, PullPage, Said, Told};
 
 // ---------------------------------------------------------------- the inbox
@@ -197,7 +197,7 @@ fn Section(place: &'static str, title: &'static str, open: bool, pulls: Vec<Pull
 #[component]
 fn Row(pull: Pull) -> Element {
     let app = use_context::<App>();
-    let top = headline(&pull.news).map(|(news, more)| (news.clone(), more));
+    let top = headline(&said_of(&pull)).map(|(news, more)| (news.clone(), more));
     let calls = pull.place == "needs";
     let (id, key_id) = (pull.id.clone(), pull.id.clone());
     rsx! {
@@ -243,8 +243,9 @@ fn Row(pull: Pull) -> Element {
                     }
                 }
             }
-            // A new one is there to be sorted: what to do with it is spelled out.
-            Marks { pull: pull.clone(), small: pull.place != "new", link: true }
+            // One that needs the user or is new is there to be sorted: what to do with it is
+            // spelled out.
+            Marks { pull: pull.clone(), small: !matches!(pull.place.as_str(), "needs" | "new"), link: true }
         }
     }
 }

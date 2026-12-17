@@ -2955,6 +2955,10 @@ body.prs .msg.user { border-color: rgba(167, 139, 250, 0.2); }
 .pr-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--fg-dim); font-size: 11.5px; line-height: 20px; white-space: nowrap; }
 .pr-tag svg { width: 11px; height: 11px; flex: none; }
 .pr-tag.ask, .pr-tag.tagged { border-color: rgba(224, 108, 117, 0.5); color: #f0a3a9; font-weight: 600; }
+/* Red is for what's still to be chosen about: the rest of the list says it calmly. */
+.pr-row:not(.calls) :is(.pr-news.k-tagged, .pr-news.k-reply) { background: var(--accent-soft); color: #d5c9fd; }
+.pr-row:not(.calls) .pr-at { background: var(--accent); }
+.pr-row:not(.calls) .pr-tag.ask { border-color: var(--border); color: var(--fg-dim); font-weight: inherit; }
 .pr-tag.approved { border-color: rgba(79, 191, 122, 0.4); color: var(--added); }
 .pr-tag.changes { border-color: var(--warn-line); color: var(--modified); }
 .pr-tag.done, .pr-tag.working, .pr-tag.fresh { border-color: var(--accent-line); color: var(--accent); }

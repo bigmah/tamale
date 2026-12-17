@@ -952,10 +952,10 @@ impl Desk {
     }
 }
 
-/// The list's order: what calls for the user first, then what's new, then what they watch;
-/// in each, what something happened on last comes first.
+/// The list's order: what the user watches first, then what asks for them and is still to be
+/// watched or ignored, then what's new; in each, what something happened on last comes first.
 fn sorted(mut pulls: Vec<wire::Pull>) -> Vec<wire::Pull> {
-    const PLACES: [&str; 6] = ["needs", "new", "watching", "open", "closed", "ignored"];
+    const PLACES: [&str; 6] = ["watching", "needs", "new", "open", "closed", "ignored"];
     let rank = |p: &wire::Pull| PLACES.iter().position(|place| *place == p.place);
     pulls.sort_by(|a, b| (rank(a), b.updated, &a.id).cmp(&(rank(b), a.updated, &b.id)));
     pulls
@@ -1000,7 +1000,7 @@ fn listing(prs: &wire::Prs, repo: &str) -> String {
         if pull.place != place {
             place = &pull.place;
             out.push_str(match place {
-                "needs" => "\n## Needs the user\n",
+                "needs" => "\n## Needs the user (not watched or ignored yet)\n",
                 "new" => "\n## New\n",
                 "watching" => "\n## Watching\n",
                 "open" => "\n## Open\n",
@@ -1033,6 +1033,11 @@ fn listing(prs: &wire::Prs, repo: &str) -> String {
         let news = happened(&pull.news);
         if !news.is_empty() {
             facts.push(format!("since the user looked: {news}"));
+        }
+        let mut calls = pull.calls.clone();
+        calls.retain(|call| !pull.news.contains(call));
+        if !calls.is_empty() {
+            facts.push(format!("the user has seen: {}", happened(&calls)));
         }
         out.push_str(&format!(
             "- {} “{}”: {}\n",
@@ -1094,8 +1099,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
     vec![
         tool(
             LIST,
-            "The inbox: every pull request in it, what calls for the user first, with what \
-             happened on each since they last looked.",
+            "The inbox: every pull request in it, what the user watches first, then what asks \
+             for them, with what happened on each since they last looked.",
             json!({ "repository": { "type": "string", "description": "Only this one's, as owner/name" } }),
             &[],
         ),
@@ -1108,9 +1113,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ),
         tool(
             MARK,
-            "Mark a pull request here, on this machine: `watch` keeps it at hand, `ignore` puts \
-             it out of the way so that nothing on it calls for the user, `none` takes the mark \
-             off. GitHub isn't told.",
+            "Mark a pull request here, on this machine: `watch` moves it to what the user is \
+             watching, `ignore` puts it out of the way, and `none` takes the mark off. With \
+             either mark, it no longer counts as needing them. GitHub isn't told.",
             json!({ "id": id, "mark": { "type": "string", "enum": ["watch", "ignore", "none"] } }),
             &["id", "mark"],
         ),
@@ -1181,7 +1186,9 @@ change, its conversation and what its reviewer says. You're who they ask about a
 what needs them, what came in, what to look at first, what a pull request is about.\n\n\
 What you can do:\n\
 - list_pull_requests shows the inbox, and read_pull_request one of them with its \
-conversation. Look before you answer; what you saw earlier may have changed.\n\
+conversation. Look before you answer; what you saw earlier may have changed. What's under \
+Needs the user asks for them and waits for one choice: watch it or ignore it. What's under \
+Watching they chose to keep up with, and what's new there matters to them too.\n\
 - mark_pull_request watches or ignores one, and follow_repository brings in a repository's \
 new ones. Both are this machine's alone. Do them when the user asks, not on your own.\n\
 - ask_reviewer asks the agent that has a pull request's code in front of it. Anything about \

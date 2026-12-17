@@ -45,9 +45,9 @@ just that one.
 
 | Section | What's in it |
 | --- | --- |
-| **Needs you** | Your review is asked for (or your team's), someone tagged you or a team of yours, someone answered a thread you're in, changes were asked for on your own, or your reviewer here has answered. |
+| **Watching** | The ones you chose to watch, whatever else is true of them. Your own are watched from the start. |
+| **Needs you** | In red: something on it asks for you, and you haven't chosen to watch or ignore it yet. Your review is asked for (or your team's), someone tagged you or a team of yours, someone answered a thread you're in, or your reviewer here has answered. |
 | **New** | Came in since you last looked. **Mark all as seen** moves them to Open. |
-| **Watching** | The ones you watch. Your own are watched from the start. |
 | **Open** | The rest. |
 | **Merged or closed lately** | Kept for 14 days. Folded. |
 | **Ignored** | Folded. |
@@ -59,10 +59,15 @@ Each row says what happened in a pill (**@ ann-lee tagged you: can you check the
 with the size, the checks, and whether it's approved. Click a repository's name at the top
 to list only its pull requests.
 
-**Watch** keeps one at hand. **Ignore** puts it away: nothing on it calls for you again, a
-tag included, until you bring it back.
+Go through **Needs you** and choose for each: **Watch** moves it to Watching, **Ignore** puts
+it away. Opening one isn't choosing, so it stays there until you do, or until you've answered
+on GitHub. One that was merged or closed only stays until you've looked at it.
 
-How many need you is also on the session's row in the desktop app and on your hub, which
+Once you've chosen, it doesn't come back to Needs you, even if you're tagged on it again. In
+Watching, its row says what's new since you last opened it. Press the same button again to
+take the choice back.
+
+How many need you, which is how many are still to be chosen about, is also on the session's row in the desktop app and on your hub, which
 marks it as waiting, and in the browser tab's title when one comes up while you're away.
 
 ## Reading one

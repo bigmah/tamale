@@ -66,9 +66,9 @@ pub enum Tab {
 /// The inbox's sections, in its order: the place tamale puts a pull request in, what it's
 /// called, and whether it starts out folded.
 pub const SECTIONS: [(&str, &str, bool); 6] = [
+    ("watching", "Watching", false),
     ("needs", "Needs you", false),
     ("new", "New", false),
-    ("watching", "Watching", false),
     ("open", "Open", false),
     ("closed", "Merged or closed lately", true),
     ("ignored", "Ignored", true),
@@ -141,6 +141,18 @@ pub fn headline(news: &[News]) -> Option<(&News, usize)> {
     };
     let top = news.iter().max_by_key(|n| (weight(n), n.at))?;
     Some((top, news.len() - 1))
+}
+
+/// What a row of the list has to say of `pull`: what asks for the user until they've chosen
+/// to watch or ignore it, though they've looked, and what's new.
+pub fn said_of(pull: &Pull) -> Vec<News> {
+    let mut all = pull.calls.clone();
+    for news in &pull.news {
+        if !all.contains(news) {
+            all.push(news.clone());
+        }
+    }
+    all
 }
 
 impl App {
@@ -512,20 +524,22 @@ mod tests {
                 pull("b#3", "b", "needs"),
                 pull("a#2", "a", "new"),
                 pull("a#9", "a", "ignored"),
+                pull("b#7", "b", "watching"),
             ],
             ..Prs::default()
         };
         let mut ui = InboxUi::default();
         let along = shown(&prs, &ui);
-        assert_eq!(along, ["a#1", "b#3", "a#2", "a#4"]);
+        assert_eq!(along, ["b#7", "a#1", "b#3", "a#2", "a#4"]);
         // Looked at, it isn't one that needs them any more; the next is still the next.
         prs.pulls[1].place = "open".into();
         let some = |id: &str| Some(id.to_string());
-        assert_eq!(beside(&prs, &along, "a#1"), (None, some("b#3")));
+        assert_eq!(beside(&prs, &along, "b#7"), (None, some("a#1")));
+        assert_eq!(beside(&prs, &along, "a#1"), (some("b#7"), some("b#3")));
         assert_eq!(beside(&prs, &along, "a#2"), (some("b#3"), some("a#4")));
         // One that's gone meanwhile is stepped over.
         prs.pulls.retain(|p| p.id != "b#3");
-        assert_eq!(beside(&prs, &along, "a#1"), (None, some("a#2")));
+        assert_eq!(beside(&prs, &along, "a#1"), (some("b#7"), some("a#2")));
         assert_eq!(beside(&prs, &along, "a#9"), (None, None));
         // What's listed is what's stepped through.
         ui.only = Some("a".into());
@@ -555,5 +569,13 @@ mod tests {
         let all = [news("comment", 5), news("push", 9)];
         assert_eq!(headline(&all).unwrap().0.kind, "push");
         assert!(headline(&[]).is_none());
+        // Looked at and not chosen about, it still says who asked; what's new and asks is
+        // said once.
+        let mut pull = pull("a#1", "a", "needs");
+        pull.calls = vec![news("tagged", 1), news("reply", 4)];
+        pull.news = vec![news("reply", 4), news("comment", 5)];
+        let said = said_of(&pull);
+        let (top, more) = headline(&said).unwrap();
+        assert_eq!((top.kind.as_str(), more), ("tagged", 2));
     }
 }

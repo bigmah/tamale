@@ -24,11 +24,11 @@ use crate::web::{Replier, wire};
 /// The inbox's colour.
 pub(super) const PRS: Color = Color::LightMagenta;
 
-/// What the panel lists, in its order: what needs the user first.
+/// What the panel lists, in the page's order: what the user watches first.
 const PLACES: [(&str, &str, &str); 4] = [
+    ("WATCHING", "watching", "○"),
     ("NEEDS YOU", "needs", "◆"),
     ("NEW", "new", "●"),
-    ("WATCHING", "watching", "○"),
     ("OPEN", "open", "·"),
 ];
 
@@ -260,7 +260,7 @@ impl App {
                         Style::new().fg(Color::White),
                     ),
                 ]));
-                let why = match pull.news.last() {
+                let why = match pull.calls.last().or(pull.news.last()) {
                     Some(news) if !news.who.is_empty() => format!(" · {} {}", news.who, news.kind),
                     Some(news) => format!(" · {}", news.kind),
                     None if pull.requested => " · review asked for".into(),
