@@ -393,6 +393,13 @@ async fn the_standby_is_running_but_isnt_a_session_to_list() {
         needs: false,
     });
     assert_eq!(standby_among(&list_in(&dir), 77), Some(5));
+    // So does which tamale it runs, for a newer one to see that it's to be replaced.
+    let listed = list_in(&dir);
+    assert!(
+        listed
+            .iter()
+            .all(|s| s.version == env!("CARGO_PKG_VERSION"))
+    );
     // And it's there for as long as it takes to be asked: see `main`, which never lets
     // one expire.
     drop((session, standby));

@@ -58,6 +58,12 @@ pub fn only_on(sessions: Vec<Session>, host: &str) -> Vec<Session> {
         .collect()
 }
 
+/// What a tamale says when it's asked to start something it doesn't know of, which one
+/// that's been running since before an update does however new the tamale on disk is. The
+/// desktop app knows the answer by its words, and asks another of that machine's, so they
+/// stay as every version since the first has had them.
+pub const UNKNOWN_START: &str = "The tamale there doesn't know how to start that. Update it.";
+
 /// A hub's list without the standbys: the sessions there are to show.
 pub fn shown(sessions: Vec<Session>) -> Vec<Session> {
     sessions

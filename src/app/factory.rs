@@ -318,10 +318,9 @@ impl App {
                     }
                     .boxed()
                 }
-                _ => futures::future::ready(problem(
-                    "The tamale there doesn't know how to start that. Update it.".into(),
-                ))
-                .boxed(),
+                _ => {
+                    futures::future::ready(problem(tamale_core::hub::UNKNOWN_START.into())).boxed()
+                }
             }
         }
         #[cfg(not(unix))]

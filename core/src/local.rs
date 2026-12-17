@@ -74,6 +74,10 @@ pub struct Status {
     /// leaves it out; `--json` says it's there, for the desktop app, which keeps it running.
     #[serde(default)]
     pub standby: bool,
+    /// The version of tamale it runs, which is the one it was started with: an update
+    /// changes the file, not what's running. Empty for one from before they said.
+    #[serde(default)]
+    pub version: String,
 }
 
 #[cfg(test)]
@@ -100,6 +104,7 @@ mod tests {
             needs: true,
             parent: "cd34".into(),
             standby: false,
+            version: "0.1.39".into(),
         };
         let written = serde_json::to_string(&status).unwrap();
         assert!(written.contains(r#""state":"NeedsApproval""#));
@@ -111,6 +116,7 @@ mod tests {
         .unwrap();
         assert_eq!((old.sid.as_str(), old.chef), ("", false));
         assert!(!old.dev && !old.factory && old.parent.is_empty() && !old.standby);
+        assert!(old.version.is_empty());
         // A standby says so.
         let standby: Status = serde_json::from_str(
             r#"{"id":2,"cwd":"/home/me","session_id":"","title":"","state":"Idle","attached":false,"since":0,"standby":true}"#,

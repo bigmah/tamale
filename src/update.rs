@@ -126,8 +126,33 @@ async fn update_tamale(
                  (`tamale ls` lists them)."
             );
         }
+        renew_standby(exe).await;
     }
     Ok(())
+}
+
+/// Has the tamale now at `exe` put a standby of its own in place of the one that's running,
+/// if one is. Nobody looks at a standby to end it, and left alone it would go on answering
+/// your other machines as the old version, which can't start what's new.
+#[cfg(unix)]
+async fn renew_standby(exe: &Path) {
+    if crate::background::running_standby().is_none() {
+        return;
+    }
+    let said = tokio::process::Command::new(exe)
+        .arg("standby")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+    match said {
+        Ok(said) if said.status.success() => {
+            print!("{}", String::from_utf8_lossy(&said.stdout));
+        }
+        _ => println!(
+            "This machine's standby still runs {CURRENT}: `tamale standby`, where \
+             TAMALE_HUB_KEY is set, puts a new one in its place."
+        ),
+    }
 }
 
 /// Brings the Mac app at `app` up to date, with the installer `release` has for it. That
@@ -207,6 +232,13 @@ fn install_dir(exe: &Path) -> Option<PathBuf> {
     (bin.file_name()? == "bin").then(|| bin.parent().map(Path::to_path_buf))?
 }
 
+/// Whether something that says it runs `version` was started by an older tamale than this
+/// one. Nothing said is older: it's from before they did.
+#[cfg(unix)]
+pub fn outdated(version: &str) -> bool {
+    newer(CURRENT, version)
+}
+
 /// Whether version `a` is newer than `b`, comparing dotted numbers (a pre-release suffix,
 /// like `-beta.1`, is ignored).
 fn newer(a: &str, b: &str) -> bool {
@@ -232,6 +264,17 @@ mod tests {
         assert!(newer("1.0", "0.9.9"));
         assert!(!newer("0.1.7", "0.1.7"));
         assert!(!newer("0.1.6", "0.1.7"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_an_older_tamale_started_is_outdated() {
+        assert!(outdated("0.0.1"));
+        // One from before they said which they were.
+        assert!(outdated(""));
+        assert!(!outdated(CURRENT));
+        // Started by a newer one than this, it's left alone.
+        assert!(!outdated("999.0.0"));
     }
 
     #[test]

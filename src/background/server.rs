@@ -182,6 +182,7 @@ impl Host {
                 needs: false,
                 parent: String::new(),
                 standby: false,
+                version: env!("CARGO_PKG_VERSION").into(),
             },
             idle_since: None,
             quit: false,
@@ -338,6 +339,7 @@ impl Host {
             needs,
             parent: self.status.parent.clone(),
             standby: self.status.standby,
+            version: self.status.version.clone(),
         };
         if status != self.status {
             self.status = status;

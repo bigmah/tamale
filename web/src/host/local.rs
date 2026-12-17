@@ -233,6 +233,10 @@ struct StandingBy {
     tried: Option<Instant>,
     /// Whether a try is under way.
     starting: bool,
+    /// Whether tamale has been asked for the standby since the app opened. It's asked once
+    /// even with one running, which may be from before an update: tamale then puts one of
+    /// its own in that one's place.
+    asked: bool,
     /// Whether why it wouldn't start has been said (once is enough).
     said: bool,
 }
@@ -266,10 +270,10 @@ impl StandingBy {
         }
     }
 
-    /// Whether to start it now: tamale has listed, it wasn't there, no try is under way
-    /// and the last one was long enough ago.
+    /// Whether to ask tamale for it now: tamale has listed, it wasn't there or hasn't been
+    /// asked for yet, no try is under way and the last one was long enough ago.
     fn due(&self, now: Instant) -> bool {
-        self.up == Some(false)
+        (self.up == Some(false) || self.up.is_some() && !self.asked)
             && !self.starting
             && self
                 .tried
@@ -296,7 +300,8 @@ fn standby_wanted(said: Option<&str>, checking: bool) -> bool {
 /// Makes sure this machine's standby is running, while there's a hub key for it to be
 /// reached with: called along with each look at this machine's sessions, whose list says
 /// whether it's there. It's started with `tamale web standby`, which finds one that's
-/// running already, and comes up behind the window, with nothing on screen. An isolated
+/// running already (or replaces it, if an older tamale started it, which is why it's run
+/// once whatever the list says), and comes up behind the window, with nothing on screen. An isolated
 /// machine keeps its standby too: it leaves the others alone, and they still reach it.
 pub async fn keep_standby() {
     if !standing_by().lock().unwrap().due(Instant::now()) {
@@ -324,7 +329,10 @@ pub async fn keep_standby() {
     standby.starting = false;
     match started {
         // The next list says it's there.
-        Ok(_) => standby.said = false,
+        Ok(_) => {
+            standby.said = false;
+            standby.asked = true;
+        }
         Err(why) if !standby.said => {
             standby.said = true;
             eprintln!("tamale: couldn't start this machine's standby: {why}");
@@ -541,6 +549,10 @@ mod tests {
         let mut standby = StandingBy::default();
         // Until tamale has listed, there's nothing to go by.
         assert!(!standby.due(at(0)));
+        // One that's running is asked for once all the same: it may be from before an update.
+        standby.seen(true, at(0));
+        assert!(standby.due(at(0)));
+        standby.asked = true;
         standby.seen(true, at(0));
         assert!(!standby.due(at(1)));
         // Missing: started at once, the first time.

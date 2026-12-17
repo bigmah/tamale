@@ -189,6 +189,8 @@ pub fn show(place: Place) {
     }
 }
 
+pub use tamale_core::hub::UNKNOWN_START;
+
 pub use super::hub::{
     HubSession, dirs_through, done_browsing, end_hub_session, forget_hub_sessions, has_hub,
     host_name, hub_sessions, isolated, old_host_name, open_hub_session, set_isolated,

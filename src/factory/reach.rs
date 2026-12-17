@@ -390,6 +390,7 @@ mod tests {
             needs: false,
             parent: String::new(),
             standby: false,
+            version: String::new(),
         }
     }
 

@@ -3022,6 +3022,7 @@ fn startup_mentions_only_sessions_there_are_to_go_back_to() {
         needs: false,
         parent: String::new(),
         standby: false,
+        version: String::new(),
     };
     let note = |sessions: &[Status]| {
         background::open_sessions_note(sessions, std::path::Path::new("/project"))
@@ -3087,6 +3088,7 @@ async fn sessions_picker_joins_stops_and_keeps_its_place() {
         needs: false,
         parent: String::new(),
         standby: false,
+        version: String::new(),
     };
     let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
@@ -3211,6 +3213,7 @@ async fn sessions_tab_lists_both_kinds_and_drives_a_remote_one() {
         needs: false,
         parent: String::new(),
         standby: false,
+        version: String::new(),
     }];
     app.on_app_event(AppEvent::HubSessions(Ok(vec![
         hub_session("aa", "this-box", "local one"),

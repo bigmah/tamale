@@ -127,9 +127,15 @@ pub async fn run_command(command: &Command) -> Result<()> {
 /// machine's standby is running, starting it if it isn't. It's a background session in
 /// your home directory that's on your hub from the start and in no list of sessions: what
 /// your other machines ask for a session here, or the factory, when nothing else of this
-/// machine's is connected to ask. There's one to a machine, so asking again finds it.
+/// machine's is connected to ask. There's one to a machine, so asking again finds it,
+/// unless it was started by an older tamale than this: it would go on answering as that
+/// one, so it's ended and a new one takes its place.
 async fn standby() -> Result<()> {
-    if let Some(id) = super::running_standby() {
+    let running = super::running_standby();
+    let old = running.filter(|id| {
+        super::status_of(*id).is_some_and(|status| crate::update::outdated(&status.version))
+    });
+    if let Some(id) = running.filter(|_| old.is_none()) {
         println!("The standby is already running here (session {id}).");
         return Ok(());
     }
@@ -146,6 +152,10 @@ async fn standby() -> Result<()> {
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
         .filter(|home| home.is_dir());
+    // Only now that a new one can be started.
+    if let Some(old) = old {
+        stop(old).await?;
+    }
     let id = start_only(["--standby"], home.as_deref(), &[], super::running_standby).await?;
     println!(
         "Started the standby (session {id}): your other machines can start sessions on {} now. `tamale standby off` stops it.",
@@ -649,6 +659,7 @@ mod tests {
             needs: false,
             parent: String::new(),
             standby: false,
+            version: String::new(),
         }]);
         assert!(
             !lines[0].contains('\u{1b}') && !lines[0].contains('\u{7}'),

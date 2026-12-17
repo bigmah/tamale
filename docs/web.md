@@ -469,8 +469,8 @@ set up with.
 
 **The app keeps this machine's standby running**, so that any machine with the app open can
 be started on from the others, whatever else runs there: with a hub key set, it starts the
-standby when it opens (`tamale web standby`) and looks every couple of seconds, with the
-list, that it's still there. It's a background tamale with nothing to show: no window, no
+standby when it opens (`tamale web standby`, which also replaces one that an older tamale
+started) and looks every couple of seconds, with the list, that it's still there. It's a background tamale with nothing to show: no window, no
 row in any list, nothing counted on a card. A machine with only its standby is a card that
 says nothing runs there, with **+** and the board ready; with a Mac's screen added as well,
 the one card has both. An [isolated](remote-access.md#an-isolated-machine) machine keeps its
@@ -483,7 +483,10 @@ without the app, `tamale standby` does the same by hand.
 
 With neither a session nor a standby there, the two buttons are dim and say what's missing:
 the app open on that machine with the same hub key, or a session of its on the hub. A
-tamale there too old to be asked doesn't answer, and the pane says to update it.
+tamale there too old to be asked doesn't answer, and the pane says to update it. One that
+answers that it doesn't know what it was asked for (it was started before an update that
+brought it) is passed over for the machine's next, and the pane says what to do there when
+none of them knows.
 With no session on screen (none
 is running, or the one that was has ended) its side says so, as the hub's does. They're
 ordinary background sessions: closing the window leaves them running, and `tamale attach`

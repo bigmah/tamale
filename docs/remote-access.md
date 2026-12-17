@@ -91,6 +91,12 @@ machine can always be started on, not only while something happens to be running
   `tamale standby off` stops it. It takes `TAMALE_HUB_KEY`, and says so without one.
 
 The standby stays until it's stopped, the machine restarts, or the hub turns its key away.
+An update replaces it: what's running goes on as the version it was started with, so a
+standby from before one couldn't start what's new. `tamale update` puts a new one in its
+place, the desktop app does when it's next opened, and so does `tamale standby` by hand,
+whenever the one that's running is older. Your sessions are left as they are, and go on as
+the old version until they end; one that's asked for something it doesn't know of is passed
+over for the next, the standby among them.
 `tamale ls --json` lists it, marked `"standby": true`; `tamale ls` doesn't.
 
 ## An isolated machine

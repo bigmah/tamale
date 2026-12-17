@@ -1436,8 +1436,8 @@ impl Rail {
 
     // ------------------------------------------------------------ on another machine
 
-    /// One of the sessions on `host` that can be asked for another (see [`asked_among`]).
-    fn asked_on(self, host: &str) -> Option<HubSession> {
+    /// The sessions on `host` that can be asked for another (see [`asked_among`]).
+    fn asked_on(self, host: &str) -> Vec<HubSession> {
         asked_among(self.there.peek().as_deref().unwrap_or_default(), host)
     }
 
@@ -1457,17 +1457,30 @@ impl Rail {
         if self.starting.peek().contains(&host) {
             return;
         }
-        let Some(through) = self.asked_on(&host) else {
+        let able = self.asked_on(&host);
+        if able.is_empty() {
             return say(format!(
                 "Nothing of tamale's is connected on {host} to ask. Open the app there, \
                  with the same hub key (or run `tamale standby` on it, or put a session \
                  of its on your hub), and it can start things from here."
             ));
-        };
+        }
         self.problem.set(None);
         self.starting.write().insert(host.clone());
         self.run(async move {
-            let started = host::start_through(&through.sid, what, &dir).await;
+            let mut started = Err(String::new());
+            for through in &able {
+                started = host::start_through(&through.sid, what, &dir).await;
+                // One that's been running since before an update doesn't know what's new,
+                // and has started nothing: another there may be from after it.
+                if !matches!(&started, Err(why) if why == host::UNKNOWN_START) {
+                    break;
+                }
+            }
+            let started = started.map_err(|why| match why.as_str() {
+                host::UNKNOWN_START => all_too_old(&host),
+                _ => why,
+            });
             let found = match started {
                 Ok(sid) => {
                     // It connects to the hub once it's up, and is listed once it has.
@@ -1735,12 +1748,23 @@ impl Rail {
     }
 }
 
-/// Which of `there`, the hub's list, to ask for a session on `host`: one that's connected,
-/// and encrypted, so that what it's asked is its own key's to ask. The factory or a session
+/// What's said when nothing connected on `host` knows how to start what it was asked for.
+/// Its tamale may well be up to date: what's running there is what was asked.
+fn all_too_old(host: &str) -> String {
+    format!(
+        "Everything of tamale's that's running on {host} was started by a version that can't \
+         do that yet, and goes on as that version after an update. On {host}, run `tamale \
+         update`, then `tamale standby off` and `tamale standby`, and try again."
+    )
+}
+
+/// Which of `there`, the hub's list, to ask for a session on `host`, in the order to ask
+/// them (the next only when one is too old to know the question): those that are connected,
+/// and encrypted, so that what's asked is its own key's to ask. The factory or a session
 /// of your own first, since what's started takes the backend of the one that's asked; then
 /// the machine's standby, which is there for this and starts things on the backend its
 /// machine is set up with; a worker last, which may be done before it has answered.
-fn asked_among(there: &[HubSession], host: &str) -> Option<HubSession> {
+fn asked_among(there: &[HubSession], host: &str) -> Vec<HubSession> {
     let mut able: Vec<&HubSession> = there
         .iter()
         .filter(|session| session.host == host && session.online && session.e2e)
@@ -1753,7 +1777,7 @@ fn asked_among(there: &[HubSession], host: &str) -> Option<HubSession> {
         };
         (rank, !session.factory, session.chef, &session.sid)
     });
-    able.first().map(|session| (*session).clone())
+    able.into_iter().cloned().collect()
 }
 
 /// Which of `there` to ask what's in a folder on `host`: any that's connected and
@@ -2421,7 +2445,7 @@ fn MachineCard(
     // Read here so what can be asked of it follows the hub's list.
     let _ = rail.there.read();
     // Something there is connected to ask for a session: always so here.
-    let reach = this || (!card.host.is_empty() && rail.asked_on(&card.host).is_some());
+    let reach = this || (!card.host.is_empty() && !rail.asked_on(&card.host).is_empty());
     let (has_factory, has_prs) = (group.factory, group.prs);
     let summary = group.summary();
     // Under its name: what its sessions call it, where that isn't what it's called here,
@@ -3341,6 +3365,7 @@ mod tests {
             needs: false,
             parent: String::new(),
             standby: false,
+            version: String::new(),
         }
     }
 
@@ -4190,7 +4215,10 @@ mod tests {
         assert_eq!((cards[1].group.sessions, cards[1].group.waiting), (0, 0));
         assert_eq!(cards[2].group.summary(), "1 session");
         // And they can be asked: the standby is what there is of the machine on the hub.
-        let asked = |host: &str| asked_among(&there, host).map(|session| session.sid);
+        let asked = |host: &str| {
+            let able = asked_among(&there, host);
+            able.first().map(|session| session.sid.clone())
+        };
         assert_eq!(asked("Tonys-Mac-mini.local").as_deref(), Some("b1"));
         assert_eq!(asked("studio").as_deref(), Some("b4"));
         assert_eq!(asked("nas"), None);
@@ -4214,11 +4242,18 @@ mod tests {
         };
         let by = standby("b1", host, true);
         let work = worker("a0", host, "s5");
-        let asked = |there: &[HubSession]| asked_among(there, host).map(|session| session.sid);
+        let asked = |there: &[HubSession]| {
+            let able = asked_among(there, host);
+            able.first().map(|session| session.sid.clone())
+        };
         // As it was before standbys: the factory, then a session of your own, so what's
         // started has the backend of the one asked.
         let all = [work.clone(), by.clone(), own.clone(), factory.clone()];
         assert_eq!(asked(&all).as_deref(), Some("s9"));
+        // The rest after it, for when it's been running since before an update and doesn't
+        // know what it's asked for.
+        let order: Vec<String> = asked_among(&all, host).into_iter().map(|s| s.sid).collect();
+        assert_eq!(order, ["s9", "s5", "b1", "a0"]);
         let no_factory = [work.clone(), by.clone(), own.clone()];
         assert_eq!(asked(&no_factory).as_deref(), Some("s5"));
         // Then the standby, before a worker, which may be done before it has answered.
