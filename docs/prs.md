@@ -21,7 +21,7 @@ what that login sees.
 
 Nothing here writes to GitHub: no comments, reviews, approvals, labels, merges or pushes,
 and no notification is marked as read. Where there's something to write, there's a link:
-**Open on GitHub**.
+**Open on GitHub**. The button beside it copies that link.
 
 That isn't left to an agent's good manners:
 

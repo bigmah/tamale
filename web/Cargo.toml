@@ -39,7 +39,7 @@ web-sys = { version = "0.3", features = [
     "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioParam",
     "AudioProcessingEvent", "AudioScheduledSourceNode", "BaseAudioContext", "BinaryType", "Blob", "BlobPropertyBag",
     "Clipboard", "CloseEvent", "CssStyleDeclaration", "Document", "DomRect", "DomTokenList", "Element", "Event",
-    "EventTarget", "GainNode", "Headers", "History", "HtmlElement", "HtmlInputElement",
+    "EventTarget", "GainNode", "Headers", "History", "HtmlDocument", "HtmlElement", "HtmlInputElement",
     "HtmlTextAreaElement", "IntersectionObserver", "IntersectionObserverEntry", "IntersectionObserverInit",
     "KeyboardEvent", "Location", "MediaDevices", "MediaQueryList", "MediaStream", "MediaStreamAudioSourceNode",
     "MediaStreamConstraints", "MediaStreamTrack", "MessageEvent", "Navigator", "NodeList", "Request", "RequestInit",

@@ -268,8 +268,55 @@ fn Marks(pull: Pull, small: bool, link: bool) -> Element {
                 if !small { span { if ignored { "Ignored" } else { "Ignore" } } }
             }
             if link {
+                CopyLink { url: pull.url.clone(), small: true }
                 a { class: "iconbtn sm pr-out", href: "{pull.url}", target: "_blank", rel: "noopener noreferrer", title: "Open on GitHub", "aria-label": "Open on GitHub", {icon(I::Open)} }
             }
+        }
+    }
+}
+
+/// Copies the address it has on GitHub, and says on itself how that went: a toast would be
+/// behind the pull request that's open.
+#[component]
+fn CopyLink(url: String, small: bool) -> Element {
+    // Which was copied and whether it was: the arrows put another pull request here.
+    let mut last = use_signal(|| None::<(String, bool)>);
+    let mut presses = use_signal(|| 0u32);
+    let went = last
+        .read()
+        .as_ref()
+        .filter(|(of, _)| *of == url)
+        .map(|(_, done)| *done);
+    let (look, said) = match went {
+        None => (I::Copy, "Copy its GitHub link"),
+        Some(true) => (I::Check, "Link copied"),
+        Some(false) => (I::Cross, "The browser blocked the clipboard"),
+    };
+    let class = match (small, went) {
+        (true, Some(true)) => "iconbtn sm pr-copy done",
+        (true, _) => "iconbtn sm pr-copy",
+        (false, Some(true)) => "iconbtn pr-copy done",
+        (false, _) => "iconbtn pr-copy",
+    };
+    rsx! {
+        button {
+            class,
+            title: said,
+            "aria-label": said,
+            onclick: move |_| {
+                let url = url.clone();
+                presses += 1;
+                let press = presses();
+                spawn(async move {
+                    let done = host::copy_text(&url).await;
+                    last.set(Some((url, done)));
+                    host::sleep(1800).await;
+                    if presses() == press {
+                        last.set(None);
+                    }
+                });
+            },
+            {icon(look)}
         }
     }
 }
@@ -398,6 +445,7 @@ pub fn PullDialog() -> Element {
                         button { class: "iconbtn sm", id: "pr-prev", title: "The one before it (←)", "aria-label": "The one before it", disabled: before.is_none(), onclick: move |_| app.step_pull(true), {icon(I::Back)} }
                         button { class: "iconbtn sm", id: "pr-next", title: "The one after it (→)", "aria-label": "The one after it", disabled: after.is_none(), onclick: move |_| app.step_pull(false), {icon(I::Chev)} }
                     }
+                    CopyLink { url: pull.url.clone(), small: false }
                     // Whatever there is to write is written there.
                     a { class: "btn primary pr-github", id: "pr-github", href: "{pull.url}", target: "_blank", rel: "noopener noreferrer", title: "Comment, review or merge it on GitHub", {icon(I::Open)} span { "Open on GitHub" } }
                     button { class: "iconbtn", id: "rv-close", title: "Close (esc)", "aria-label": "Close", onclick: move |_| app.close_pull(), {icon(I::Close)} }

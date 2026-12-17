@@ -515,12 +515,50 @@ pub fn set_value(id: &str, value: &str) {
 
 pub async fn copy_text(text: &str) -> bool {
     let clipboard = window().navigator().clipboard();
-    if get(&clipboard, "writeText").is_undefined() {
-        return false;
+    // Only a page that came over https or from this machine is given one.
+    if clipboard.is_undefined() || get(&clipboard, "writeText").is_undefined() {
+        return copy_selected(text);
     }
     wasm_bindgen_futures::JsFuture::from(clipboard.write_text(text))
         .await
         .is_ok()
+}
+
+/// Copies `text` as a person would, by selecting it: what's left to a page at a plain http
+/// address on the network. What had the focus gets it back.
+fn copy_selected(text: &str) -> bool {
+    let document = document();
+    let focused = document
+        .active_element()
+        .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+    let Some(field) = document
+        .create_element("textarea")
+        .ok()
+        .and_then(|e| e.dyn_into::<HtmlTextAreaElement>().ok())
+    else {
+        return false;
+    };
+    field.set_value(text);
+    field.set_read_only(true);
+    let style = field.style();
+    let _ = style.set_property("position", "fixed");
+    let _ = style.set_property("top", "0");
+    let _ = style.set_property("opacity", "0");
+    let Some(body) = document.body() else {
+        return false;
+    };
+    if body.append_child(&field).is_err() {
+        return false;
+    }
+    field.select();
+    let copied = document
+        .dyn_ref::<web_sys::HtmlDocument>()
+        .is_some_and(|d| d.exec_command("copy").unwrap_or(false));
+    field.remove();
+    if let Some(focused) = focused {
+        let _ = focused.focus();
+    }
+    copied
 }
 
 pub fn open_tab(url: &str) -> bool {

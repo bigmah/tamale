@@ -2966,6 +2966,7 @@ body.prs .msg.user { border-color: rgba(167, 139, 250, 0.2); }
 .pr-marks { display: flex; gap: 4px; flex: none; cursor: default; }
 .pr-marks .iconbtn { color: var(--fg-faint); }
 .pr-marks .iconbtn:hover { color: var(--fg); }
+.pr-copy.done, .pr-marks .pr-copy.done { color: var(--added); }
 .pr-marks .on { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 
 /* One, open. */
