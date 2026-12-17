@@ -23,6 +23,10 @@ const APP: &str = if cfg!(windows) {
 /// What cargo set for tamale's own build, which would put the app's somewhere else.
 const NOT_THE_APPS: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET"];
 
+/// Who signs the app (see `web/macos/sign.sh`), and the profile that lets them.
+const SIGNER: [&str; 2] = ["TAMALE_SIGN_IDENTITY", "TAMALE_TEAM"];
+const PROFILE: &str = "TAMALE_PROFILE";
+
 /// Builds the app if this tamale has its source, then becomes it. `args` are the app's own:
 /// an address `/web` printed opens that session.
 pub fn run(args: &[String]) -> Result<()> {
@@ -84,6 +88,17 @@ fn build(web: &Path) -> Result<PathBuf> {
     for name in NOT_THE_APPS {
         command.env_remove(name);
     }
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if signed_in_vain(set) {
+        eprintln!(
+            "{} is set without {PROFILE}, and macOS stops an app signed that way as it opens: \
+             signing it for this Mac only.",
+            SIGNER[0]
+        );
+        for name in SIGNER {
+            command.env_remove(name);
+        }
+    }
     // Kept in the macOS bundle, so the app opened from the Finder runs this tamale as well.
     if let Some(me) = tamale_bin() {
         command.env("TAMALE_BIN", me);
@@ -107,6 +122,14 @@ fn build(web: &Path) -> Result<PathBuf> {
         bail!("The desktop app was built, but isn't at {}.", app.display());
     }
     Ok(app)
+}
+
+/// Whether the app would be signed for a developer team without the profile that allows what
+/// it's signed with, which macOS kills at launch without a word. `web/macos/release.sh` takes
+/// the identity alone, since the app is signed again after, so it can be in the environment
+/// for that. `set` says whether a variable is.
+fn signed_in_vain(set: impl Fn(&str) -> bool) -> bool {
+    cfg!(target_os = "macos") && set(SIGNER[0]) && !set(PROFILE)
 }
 
 /// The executable of what was built: in a macOS bundle it's inside.
@@ -156,6 +179,20 @@ mod tests {
             executable(Path::new("/src/web/target/release/tamale-web")),
             Path::new("/src/web/target/release/tamale-web")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_team_signs_the_app_only_with_its_profile() {
+        let with = |names: &'static [&'static str]| signed_in_vain(|name| names.contains(&name));
+        assert!(with(&["TAMALE_SIGN_IDENTITY", "TAMALE_TEAM"]));
+        assert!(!with(&[
+            "TAMALE_SIGN_IDENTITY",
+            "TAMALE_TEAM",
+            "TAMALE_PROFILE"
+        ]));
+        assert!(!with(&["TAMALE_TEAM"]));
+        assert!(!with(&[]));
     }
 
     #[test]
