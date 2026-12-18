@@ -745,6 +745,9 @@ pub struct Rail {
     starting: Signal<HashSet<String>>,
     /// Whether this machine keeps to itself (`host::isolated`).
     isolated: Signal<bool>,
+    /// The session the Macs' screens took the place of, to go back to when they're put away.
+    #[cfg(target_os = "macos")]
+    before_macs: Signal<Option<Which>>,
 }
 
 impl Rail {
@@ -772,6 +775,8 @@ impl Rail {
             naming: Signal::new(None),
             starting: Signal::new(HashSet::new()),
             isolated: Signal::new(host::isolated()),
+            #[cfg(target_os = "macos")]
+            before_macs: Signal::new(None),
         };
         host::set_show(Rc::new(move || rail.shown()));
         let runtime = dioxus::core::Runtime::current();
@@ -1051,11 +1056,29 @@ impl Rail {
             return;
         }
         self.problem.set(None);
+        let before = self.on_screen();
+        self.before_macs.set(before);
         host::set_place(Place::default());
         self.stage.set(Stage::Macs);
         host::set_title("Remote Macs");
         if let Some(macs) = try_consume_context::<crate::macs::Macs>() {
             macs.show();
+        }
+    }
+
+    /// The button at the head of the pane: shows your other Macs' screens, or, while they're
+    /// shown, puts them away for the session they took the place of, if it's still listed.
+    #[cfg(target_os = "macos")]
+    fn toggle_macs(mut self) {
+        if *self.stage.peek() != Stage::Macs {
+            return self.open_macs();
+        }
+        let before = self.before_macs.take();
+        self.leave();
+        if let Some(session) =
+            before.and_then(|before| self.rows().into_iter().find(|s| s.which() == before))
+        {
+            self.open(session);
         }
     }
 
@@ -2370,10 +2393,14 @@ fn macs_button(rail: Rail, stage: Stage) -> Element {
             r#type: "button",
             class: if on { "rail-refresh on" } else { "rail-refresh" },
             id: "remote-macs",
-            title: "All your other Macs' screens side by side, and the way to add one  ⇧⌘M",
+            title: if on {
+                "Put your other Macs' screens away"
+            } else {
+                "All your other Macs' screens side by side, and the way to add one  ⇧⌘M"
+            },
             "aria-label": "Remote Macs",
             "aria-pressed": if on { "true" } else { "false" },
-            onclick: move |_| rail.open_macs(),
+            onclick: move |_| rail.toggle_macs(),
             {icon(I::Screens)}
         }
     }
