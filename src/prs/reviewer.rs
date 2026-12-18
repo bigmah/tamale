@@ -55,6 +55,35 @@ change as it stands answers it;\n\
 `CodeBlock` of markdown, ready to copy. Write them as I would, to the author: brief, specific, \
 kind, with no mention of who or what wrote them.";
 
+/// What the thread shows for a pattern audit, for which it's told [`AUDIT`].
+pub const AUDIT_SAID: &str = "Audit this pull request's patterns.";
+
+const AUDIT: &str = "Audit this pull request against the patterns already in place in this \
+repository: does it do things the way the rest of the code does, or does it do anything \
+weird? Read the whole change first. Then, for each thing it adds or changes, find the code \
+nearby that already does something like it (its neighbours in the same module, the other \
+callers, earlier code of the same kind) and compare: how things are named; how modules, \
+files and types are laid out; how errors are made, passed and shown; how state, config, \
+async work and locking are handled; which helpers and dependencies are used, and whether it \
+writes its own where one exists; how it's tested; how it's commented and documented, \
+`docs/` included. Base every claim on code you've read, with `path:line` for both the change \
+and the existing pattern it's measured against; don't judge by taste or by conventions from \
+elsewhere.\n\n\
+Reply with two sentences that say how well it fits (whether it reads as if it belongs, and \
+the one thing that most doesn't), then one artifact with:\n\
+- where it departs from an existing pattern, the most out of place first: for each, what the \
+codebase does (with an example from it as a `CodeBlock`), what this change does instead \
+(with its code), and whether the departure looks deliberate and justified or should follow \
+the pattern, as a `Callout`;\n\
+- anything weird, whether or not there's a pattern for it: dead or duplicated code, \
+reinvented helpers, odd dependencies, surprising side effects, code that's more clever or \
+more general than the rest, changes unrelated to what it says it does, leftover debugging. \
+Say so plainly if there's nothing; don't pad;\n\
+- what it does that matches well, briefly, so the departures are seen against it;\n\
+- comments I could leave, if any: each the file and line it goes on, then its text as a \
+`CodeBlock` of markdown, ready to copy. Write them as I would, to the author: brief, specific, \
+kind, pointing at the existing code to follow, with no mention of who or what wrote them.";
+
 /// Where its tools may read: the checkout, which a relative path is in, and the notes
 /// beside it.
 #[derive(Clone, Debug)]
@@ -220,9 +249,10 @@ pub async fn job(
 
 /// The conversation with a reviewer: what it's about first, then the thread, then `ask`.
 fn told(about: &str, thread: &[Told], ask: &str, head: &str) -> (Vec<Message>, String) {
-    let words = |text: &str| match text == REVIEW_SAID {
-        true => REVIEW.to_string(),
-        false => clip(text, MAX_SAID),
+    let words = |text: &str| match text {
+        REVIEW_SAID => REVIEW.to_string(),
+        AUDIT_SAID => AUDIT.to_string(),
+        _ => clip(text, MAX_SAID),
     };
     // What failed is nothing it said, nor is what was asked of it then.
     let mut kept: Vec<(&Told, &Told)> = Vec::new();
@@ -541,5 +571,7 @@ mod tests {
         let (history, prompt) = told("ABOUT", &[], REVIEW_SAID, "new");
         assert_eq!(history.len(), 1);
         assert!(prompt.starts_with("ABOUT\n\nReview this pull request for me"));
+        let (_, prompt) = told("ABOUT", &[], AUDIT_SAID, "new");
+        assert!(prompt.starts_with("ABOUT\n\nAudit this pull request against the patterns"));
     }
 }

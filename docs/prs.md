@@ -97,6 +97,14 @@ an artifact: what changes, the risks with the worst first (each with where it is
 would set it off), what the tests leave out, where to look closely yourself, what's still
 open in the conversation, and comments you could leave, ready to copy.
 
+**Pattern audit**, beside it, asks something narrower: does the change do things the way the
+rest of the code does? The reviewer finds the code nearby that already does the same kind of
+thing and writes up, as an artifact, where the change departs from it, the most out of place
+first (what the code does, with an example, against what the change does, and whether the
+departure looks deliberate), anything weird in it whether or not there's a pattern for it
+(reinvented helpers, odd dependencies, dead code, changes unrelated to what it says it does),
+what fits well, and comments you could leave.
+
 Or ask it something in the box. **Ask** in the code view quotes the line or selection you're
 on into the question. It remembers what was said about that pull request; **Start over**
 clears that. **Stop** stops it and puts your question back in the box. An answer about an

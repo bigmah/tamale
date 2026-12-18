@@ -240,6 +240,18 @@ async fn a_reviewer_reviews_answers_fails_and_stops() {
     assert!(desk.op(&ask("stop", "")).await.is_err());
     desk.op(&ask("fresh", "")).await.unwrap();
     assert_eq!(pull(&desk, 412).reviewer, "");
+
+    // A pattern audit is asked as a review is, and said to be ready by its name.
+    desk.set_run(stand_in::reviewer(Duration::ZERO));
+    desk.op(&ask("audit", "")).await.unwrap();
+    until(&desk, |desk| pull(desk, 412).reviewer == "done").await;
+    let thread = page(&desk, json!({ "op": "page", "id": id })).await.thread;
+    assert!(thread[0].user && thread[0].md == AUDIT_SAID);
+    let ready = said.lock().unwrap().clone();
+    assert_eq!(
+        ready.last(),
+        Some(&Ok(format!("The pattern audit of {id} is ready.")))
+    );
 }
 
 #[tokio::test]

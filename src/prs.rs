@@ -35,7 +35,7 @@ mod tests;
 
 use code::{Checkout, Place};
 use inbox::{Inbox, Kept, clip};
-use reviewer::{Job, REVIEW_SAID};
+use reviewer::{AUDIT_SAID, Job, REVIEW_SAID};
 
 /// How often GitHub is looked at, and how long at most between tries when it can't be.
 const EVERY: Duration = Duration::from_secs(75);
@@ -502,9 +502,9 @@ impl Desk {
         state.working.remove(id);
         let error = said.is_err();
         let (md, sha) = said.unwrap_or_else(|why| why);
-        let mut review = false;
+        let mut review = None;
         if let Some(kept) = state.kept(id) {
-            review = kept.thread.last().is_some_and(|t| t.md == REVIEW_SAID);
+            review = kept.thread.last().map(|t| t.md.clone());
             kept.thread.push(Told {
                 md,
                 error,
@@ -515,8 +515,13 @@ impl Desk {
         }
         state.bump(id);
         self.commit(state);
-        if review && !error {
-            (self.notify)(Some(Ok(format!("The review of {id} is ready."))));
+        let ready = match review.as_deref() {
+            Some(REVIEW_SAID) => "review",
+            Some(AUDIT_SAID) => "pattern audit",
+            _ => "",
+        };
+        if !ready.is_empty() && !error {
+            (self.notify)(Some(Ok(format!("The {ready} of {id} is ready."))));
         }
     }
 
@@ -729,6 +734,10 @@ impl Desk {
             "review" => {
                 self.ask(&id()?, REVIEW_SAID)?;
                 done("Its reviewer is on it.")
+            }
+            "audit" => {
+                self.ask(&id()?, AUDIT_SAID)?;
+                done("Its reviewer is checking it against the code's patterns.")
             }
             "ask" => {
                 self.ask(&id()?, &text("text"))?;

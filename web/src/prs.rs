@@ -24,6 +24,9 @@ pub const ASK: &str = "pr-say";
 /// What the thread shows for a full review (tamale's `reviewer::REVIEW_SAID`).
 pub const REVIEW_SAID: &str = "Review this pull request.";
 
+/// What the thread shows for a pattern audit (tamale's `reviewer::AUDIT_SAID`).
+pub const AUDIT_SAID: &str = "Audit this pull request's patterns.";
+
 /// What's open over the inbox, and how the list is shown.
 #[derive(Clone, PartialEq, Default, Debug)]
 pub struct InboxUi {
@@ -423,6 +426,15 @@ impl App {
         self.prs_op(json!({ "op": "review", "id": id }));
     }
 
+    /// Has the open pull request checked against the patterns already in its code.
+    pub fn audit_pull(mut self) {
+        let Some(id) = self.inbox.peek().open.clone() else {
+            return;
+        };
+        self.inbox.write().tab = Tab::Reviewer;
+        self.prs_op(json!({ "op": "audit", "id": id }));
+    }
+
     /// Asks the open pull request's reviewer `text`.
     pub fn ask_reviewer(mut self, text: &str) {
         let text = text.trim().to_string();
@@ -449,7 +461,7 @@ impl App {
         let asked = {
             let inbox = self.inbox.peek();
             let last = inbox.page.as_ref().and_then(|page| page.thread.last());
-            last.filter(|told| told.user && told.md != REVIEW_SAID)
+            last.filter(|told| told.user && told.md != REVIEW_SAID && told.md != AUDIT_SAID)
                 .map(|told| told.md.clone())
         };
         if let Some(asked) = asked

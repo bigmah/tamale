@@ -12,7 +12,7 @@ use crate::app::{App, ago};
 use crate::board::Show;
 use crate::host;
 use crate::icons::{I, icon};
-use crate::prs::{ASK, REVIEW_SAID, SECTIONS, Tab, beside, did, headline, said_of, section};
+use crate::prs::{ASK, AUDIT_SAID, REVIEW_SAID, SECTIONS, Tab, beside, did, headline, said_of, section};
 use crate::wire::{News, Prs, Pull, PullPage, Said, Told};
 
 // ---------------------------------------------------------------- the inbox
@@ -421,6 +421,9 @@ pub fn PullDialog() -> Element {
     let reviewed = page
         .as_ref()
         .is_some_and(|p| p.thread.iter().any(|t| t.user && t.md == REVIEW_SAID));
+    let audited = page
+        .as_ref()
+        .is_some_and(|p| p.thread.iter().any(|t| t.user && t.md == AUDIT_SAID));
     let fetch = pull.id.clone();
     rsx! {
         div { class: "pickmask rv-mask", id: "pull",
@@ -490,6 +493,7 @@ pub fn PullDialog() -> Element {
                                 }
                                 if ui.say.trim().is_empty() {
                                     button { class: if reviewed { "btn" } else { "btn primary" }, id: "pr-review", title: "An agent reads the change and the code around it, and writes up what it does, its risks and what to check", onclick: move |_| app.review_pull(), {icon(I::Spark)} span { if reviewed { "Review again" } else { "Review it" } } }
+                                    button { class: "btn", id: "pr-audit", title: "An agent checks whether the change follows the patterns already in the code, and what it does that's out of place", onclick: move |_| app.audit_pull(), {icon(I::Target)} span { if audited { "Audit again" } else { "Pattern audit" } } }
                                 } else {
                                     button { class: "btn primary", id: "pr-send", title: "Ask (⏎)", onclick: move |_| app.send_to_reviewer(), {icon(I::Chat)} span { "Ask" } }
                                 }
