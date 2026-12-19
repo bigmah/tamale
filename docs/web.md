@@ -523,6 +523,28 @@ small and slow on purpose, a few frames a second without sound, and
 slower still while you're on a session or they're on another page; the Mac that's open gets
 the full rate and its sound.
 
+<a id="more-screens"></a>A Mac has more screens than one, if you want them: one for a
+browser, say, and one for everything else. **More → Another screen of this Mac** gives it a
+screen beside its desktop, as if a monitor had been plugged in to the right of it, and a
+tile of its own for it here, named after the Mac ("mini · screen 2"). Up to three beside
+the desktop. Each is opened up, minimized and disconnected by itself, and what you type
+and click goes to the one that's open; a window is on whichever screen you put it on there,
+dragged across from the desktop as to any second monitor. A screen fits this window when
+it's opened up, as the desktop of a Mac with no monitor does. It's the Mac's, with the
+Mac's access key: forgetting the Mac takes its screens with it, and a screen's own
+**Remove this screen…** (on its tile, or in its *More*) takes only its tile, which leaves
+the screen on that Mac with the windows on it for as long as the Mac is shared, to be added
+again as it was. (A Mac with a monitor of its own drops a screen nobody is looking at after
+a few seconds.) Each screen of a Mac shows one viewer at a time, so two of your Macs can be
+on two screens of a third. Your camera and microphone still go to the Mac once, not once a
+screen: by the one that's opened up, and by its desktop while none is. It takes this version of tamale on the Mac that's shared as well:
+one that's older, or a Mac shared by the RemoteMac app, has its desktop only, and the menu
+doesn't offer another.
+
+What's on the clipboard goes with you: text copied on this Mac is that Mac's to paste once
+its screen is opened up, whether it was copied before or after, and what's copied there is
+here. Plain text only.
+
 **Share this Mac…**, beside *Add a Mac* and in this machine's ⋯, lets another Mac do the
 same with this one. It shows this Mac's access key, what macOS has to allow for it (Screen
 Recording, Accessibility) and what has to be installed for a viewer's microphone and camera
@@ -540,7 +562,9 @@ the install and has a row of its own if it was refused.
 It's [remote_mac](https://github.com/bigmah/remote_mac) in Rust, linked into the app
 (`web/src/macs.rs`, over its `remotemac` crate), so a Mac running the RemoteMac app is one
 of them, either way round. The Macs talk to each other directly, on one network, never
-through a hub. The pictures aren't in the page: the app draws them over it, each where the
+through a hub. Sound each way is held only as long as the network between them is uneven:
+a few hundredths of a second on a quiet one, more for a while after it stalls, and back
+down within seconds once it's steady. The pictures aren't in the page: the app draws them over it, each where the
 page left an empty box, so nothing of the page can be over one: a dialog takes the pictures
 under it away, and the menus over an open Mac are the system's own.
 `web/bundle-desktop.sh` puts what macOS asks about in the bundle and, where Xcode and

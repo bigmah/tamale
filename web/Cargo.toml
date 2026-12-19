@@ -80,7 +80,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 ] }
 block2 = "0.6"
 # Remote Macs (src/macs.rs): other Macs' screens in the window, and this one shared.
-remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "01cb6b925bc4792a7eb788328a929e7685664293" }
+remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "6b18d3ddaef716802b7ce41148b4f9f1f0709758" }
 
 # `--release` is the desktop app's: built for speed. The page is built for size, which
 # tamale's build.rs asks for when it builds this crate for the browser.

@@ -110,6 +110,15 @@ struct Saved {
     /// been: naming it from its card says so, as does adding it from one.
     #[serde(default)]
     machine: String,
+    /// Which of its Mac's screens this is: 0 its desktop, and 1 and up a screen of its own
+    /// beside that, which the Mac makes for whoever looks at it. Each is kept, and shown, as
+    /// the Mac it's a screen of is: a tile of its own, connected to by itself.
+    #[serde(default)]
+    screen: u8,
+    /// For a screen beside the desktop: the id of the one that is its Mac's desktop, whose
+    /// access key is the Mac's. Empty for a desktop.
+    #[serde(default)]
+    of: String,
 }
 
 /// What a machine's card in the pane asks about its screen.
@@ -133,6 +142,16 @@ impl Saved {
                 domain: domain.clone(),
             }),
             None => Target::parse(&self.address),
+        }
+    }
+
+    /// What its Mac's access key is kept under: its own id, or for a screen beside the
+    /// desktop the desktop's.
+    fn key_id(&self) -> &str {
+        if self.of.is_empty() {
+            &self.id
+        } else {
+            &self.of
         }
     }
 
@@ -172,6 +191,12 @@ struct Seen {
     host: Option<String>,
     /// Whether it has a camera, and a microphone, for this Mac's to be.
     takes: (bool, bool),
+    /// How many screens beside its desktop it shows.
+    screens: u8,
+    /// For a screen beside a desktop: what shares its Mac turned out to be from before a Mac
+    /// had such screens, and took this connection for one to its desktop, in place of the
+    /// one there was. For a desktop: that it was taken from it ([`took_its_own`]).
+    took: bool,
     /// Whether an app there is using them now.
     wants: (bool, bool),
     /// Whether this Mac's are going there now.
@@ -365,6 +390,36 @@ fn fresh_id(taken: &[Saved]) -> String {
         }
         n += 1;
     }
+}
+
+/// Whether the connection to the desktop kept as `desktop` was taken from it by one to a
+/// screen beside it: what shares that Mac is from before there were such screens, took the
+/// second connection for another viewer of its desktop, and dropped the first. Both have
+/// ended by then, the screen's for good.
+fn took_its_own(saved: &[Saved], seen: &HashMap<String, Seen>, desktop: &str) -> bool {
+    let took = |mac: &Saved| seen.get(&mac.id).is_some_and(|seen| seen.took);
+    let ended = |mac: &Saved| seen.get(&mac.id).is_none_or(|seen| seen.session.is_none());
+    let of_it = |mac: &&Saved| mac.screen > 0 && mac.of == desktop;
+    saved
+        .iter()
+        .any(|mac| mac.id == desktop && took(mac) && ended(mac))
+        && saved.iter().filter(of_it).any(took)
+        && saved
+            .iter()
+            .filter(of_it)
+            .filter(|mac| took(mac))
+            .all(ended)
+}
+
+/// The number of the next screen beside its desktop for the Mac whose desktop is kept as
+/// `desktop`: the lowest of 1 to `shows` (how many that Mac shows) that isn't among `saved`
+/// already. None once it has them all, or shows none.
+fn next_screen(saved: &[Saved], desktop: &str, shows: u8) -> Option<u8> {
+    (1..=shows).find(|number| {
+        !saved
+            .iter()
+            .any(|mac| mac.of == desktop && mac.screen == *number)
+    })
 }
 
 /// How sharp the picture of the Mac that's opened up is: what the store calls each, what
@@ -713,6 +768,8 @@ impl Macs {
         self.saved
             .read()
             .iter()
+            // A screen beside a Mac's desktop is no machine: it's among the tiles.
+            .filter(|mac| mac.screen == 0)
             .map(|mac| {
                 let seen = seen.get(&mac.id).cloned().unwrap_or_default();
                 let (state, says) = standing(&seen.phase);
@@ -902,7 +959,7 @@ impl Macs {
         {
             return;
         }
-        let Some(key) = keys::load(&mac.id) else {
+        let Some(key) = keys::load(mac.key_id()) else {
             self.seen.write().insert(
                 mac.id.clone(),
                 Seen {
@@ -916,7 +973,7 @@ impl Macs {
             return;
         };
         let session = with_viewer(|viewer| {
-            let session = viewer.connect(mac.target(), &key);
+            let session = viewer.connect_screen(mac.target(), &key, mac.screen);
             viewer.set_uplink(session, mac.camera.uplink(), mac.mic.uplink());
             session
         });
@@ -984,8 +1041,22 @@ impl Macs {
                 self.keep();
             }
         }
+        let (desktop, number) = self
+            .saved
+            .peek()
+            .iter()
+            .find(|mac| mac.id == id)
+            .map(|mac| (mac.key_id().to_string(), mac.screen))
+            .unwrap_or_default();
         let mut all = self.seen.write();
+        // What shares a Mac and knows nothing of screens beside its desktop shows one
+        // viewer at a time: this connection has just taken the desktop's place.
+        let lacking = matches!(&event, Event::Host { extra_screens, .. } if *extra_screens < number)
+            && all
+                .get(&desktop)
+                .is_some_and(|seen| seen.session.is_some() || seen.took);
         let Some(seen) = all.get_mut(&id) else { return };
+        seen.took |= lacking || matches!(&event, Event::State(State::Closed(Reason::Replaced)));
         match event {
             Event::State(State::Connecting) => seen.phase = Phase::Connecting,
             Event::State(State::Live) => seen.phase = Phase::Live,
@@ -1003,7 +1074,9 @@ impl Macs {
                         key: true,
                     },
                     Reason::Replaced => Phase::Ended {
-                        why: "Another Mac connected to it: it shows one at a time.".into(),
+                        why:
+                            "Another Mac connected to this screen of it: each shows one at a time."
+                                .into(),
                         key: false,
                     },
                     Reason::Host(why) => Phase::Ended { why, key: false },
@@ -1013,9 +1086,11 @@ impl Macs {
                 name,
                 has_camera,
                 has_microphone,
+                extra_screens,
             } => {
                 seen.host = Some(name);
                 seen.takes = (has_camera, has_microphone);
+                seen.screens = extra_screens;
             }
             Event::StreamSize { width, height, .. } => seen.picture = Some((width, height)),
             Event::DeviceDemand { camera, mic } => seen.wants = (camera, mic),
@@ -1024,6 +1099,21 @@ impl Macs {
                 seen.rate = Some((stats.fps, stats.latency_ms, stats.bitrate_mbps));
             }
             Event::MinimizeRequested => {}
+        }
+        // The desktop is given back what a screen of its own took from it: that screen's
+        // connection has ended by now, with why.
+        let saved = self.saved.peek().clone();
+        let back = took_its_own(&saved, &all, &desktop);
+        if back {
+            for mac in saved.iter().filter(|mac| mac.key_id() == desktop) {
+                if let Some(seen) = all.get_mut(&mac.id) {
+                    seen.took = false;
+                }
+            }
+        }
+        drop(all);
+        if back {
+            self.again(&desktop);
         }
     }
 
@@ -1121,6 +1211,8 @@ impl Macs {
                     ..Seen::default()
                 },
             );
+        } else if chosen == "screen-add" {
+            self.add_screen(id);
         } else if chosen == "forget" {
             self.asking.set(Some(Ask::Forget(id.to_string())));
         }
@@ -1129,6 +1221,60 @@ impl Macs {
         let _ = document::eval(
             "const more = document.getElementById('mac-more'); if (more) more.value = '';",
         );
+    }
+
+    /// Gives the Mac that `id` is, or is a screen of, another screen beside its desktop: the
+    /// lowest number it hasn't one of here, as a tile of its own after the Mac's others, and
+    /// connects to it. Nothing if it has as many as it shows.
+    fn add_screen(mut self, id: &str) {
+        let saved = self.saved.peek().clone();
+        let Some(desktop) = saved
+            .iter()
+            .find(|mac| mac.id == id)
+            .and_then(|mac| saved.iter().find(|base| base.id == mac.key_id()))
+            .cloned()
+        else {
+            return;
+        };
+        let shows = self
+            .seen
+            .peek()
+            .iter()
+            .filter(|(of, _)| {
+                saved
+                    .iter()
+                    .any(|mac| mac.id == **of && mac.key_id() == desktop.id)
+            })
+            .map(|(_, seen)| seen.screens)
+            .max()
+            .unwrap_or(0);
+        let Some(number) = next_screen(&saved, &desktop.id, shows) else {
+            return;
+        };
+        let screen = Saved {
+            id: fresh_id(&saved),
+            name: format!("{} · screen {}", desktop.name, number + 1),
+            screen: number,
+            of: desktop.id.clone(),
+            // A screen is no machine in the pane, and what the Mac calls itself is its
+            // desktop's to keep.
+            machine: String::new(),
+            called: String::new(),
+            ..desktop.clone()
+        };
+        {
+            let mut all = self.saved.write();
+            let after = all
+                .iter()
+                .rposition(|mac| mac.key_id() == desktop.id)
+                .map_or(all.len(), |at| at + 1);
+            all.insert(after, screen.clone());
+        }
+        self.keep();
+        // Back among the tiles, where the new one is.
+        self.minimize();
+        self.connect(&screen);
+        self.draw();
     }
 
     fn set_viewer(self) {
@@ -1260,6 +1406,8 @@ impl Macs {
                     mic: Sends::Auto,
                     called: String::new(),
                     machine: machine.clone(),
+                    screen: 0,
+                    of: String::new(),
                 };
                 self.saved.write().push(mac.clone());
                 self.keep();
@@ -1278,19 +1426,54 @@ impl Macs {
                             .into(),
                     );
                 }
-                if let Err(why) = keys::save(&id, &key) {
+                // The key is the Mac's: every screen of it that's kept is connected to
+                // with it.
+                let saved = self.saved.peek().clone();
+                let Some(of) = saved
+                    .iter()
+                    .find(|mac| mac.id == id)
+                    .map(|mac| mac.key_id().to_string())
+                else {
+                    return self.asking.set(None);
+                };
+                if let Err(why) = keys::save(&of, &key) {
                     return self.say(format!("The key couldn't be kept in your keychain: {why}"));
                 }
                 self.asking.set(None);
-                self.again(&id);
+                for mac in saved.iter().filter(|mac| mac.key_id() == of) {
+                    let ended = matches!(
+                        self.seen.peek().get(&mac.id).map(|seen| &seen.phase),
+                        Some(Phase::Ended { key: true, .. })
+                    );
+                    if mac.id == id || ended {
+                        self.again(&mac.id);
+                    }
+                }
             }
             Some(Ask::Forget(id)) => {
-                self.disconnect(&id);
-                keys::forget(&id);
-                self.saved.write().retain(|mac| mac.id != id);
+                // A Mac goes with the screens beside its desktop, and its key with it; one
+                // of those screens goes by itself.
+                let gone: Vec<Saved> = self
+                    .saved
+                    .peek()
+                    .iter()
+                    .filter(|mac| mac.id == id || mac.of == id)
+                    .cloned()
+                    .collect();
+                for mac in &gone {
+                    self.disconnect(&mac.id);
+                    if mac.of.is_empty() {
+                        keys::forget(&mac.id);
+                    }
+                }
+                self.saved
+                    .write()
+                    .retain(|mac| !gone.iter().any(|gone| gone.id == mac.id));
                 self.keep();
                 self.asking.set(None);
-                self.peeked.write().retain(|peeked| *peeked != id);
+                self.peeked
+                    .write()
+                    .retain(|peeked| !gone.iter().any(|gone| gone.id == *peeked));
                 self.draw();
             }
             Some(Ask::NewKey) => {
@@ -1833,8 +2016,8 @@ fn Tile(mac: Saved, seen: Seen, wide: f64) -> Element {
                 button {
                     r#type: "button",
                     class: "iconbtn sm mac-forget",
-                    title: "Forget this Mac",
-                    "aria-label": "Forget {mac.name}",
+                    title: if mac.screen == 0 { "Forget this Mac" } else { "Remove this screen" },
+                    "aria-label": if mac.screen == 0 { "Forget {mac.name}" } else { "Remove {mac.name}" },
                     onclick: move |_| macs.asking.set(Some(Ask::Forget(forget_id.clone()))),
                     {icon(I::Trash)}
                 }
@@ -1887,6 +2070,8 @@ fn Opened(mac: Saved) -> Element {
         _ => String::new(),
     };
     let (key_id, again_id, more_id) = (mac.id.clone(), mac.id.clone(), mac.id.clone());
+    // Another screen beside its desktop, while it shows more of them than are kept here.
+    let another = live && next_screen(&macs.saved.read(), mac.key_id(), seen.screens).is_some();
     let quality = macs.quality.read().clone();
     let display = macs.display.read().clone();
     let shortcuts = macs.shortcuts.read().clone();
@@ -1924,7 +2109,7 @@ fn Opened(mac: Saved) -> Element {
             select {
                 class: "mac-pick more",
                 id: "mac-more",
-                title: "Which of its displays, where ⌘Tab and the like go, disconnect, forget",
+                title: "Which of its displays, where ⌘Tab and the like go, another screen of it, disconnect, forget",
                 "aria-label": "More",
                 onchange: move |ev| macs.more(&more_id, &ev.value()),
                 option { value: "", hidden: true, selected: true, "More" }
@@ -1950,8 +2135,11 @@ fn Opened(mac: Saved) -> Element {
                     }
                 }
                 optgroup { label: "{mac.name}",
+                    if another {
+                        option { value: "screen-add", "Another screen of this Mac" }
+                    }
                     option { value: "disconnect", "Disconnect" }
-                    option { value: "forget", "Forget…" }
+                    option { value: "forget", if mac.screen == 0 { "Forget…" } else { "Remove this screen…" } }
                 }
             }
         }
@@ -2295,19 +2483,28 @@ pub fn Asked() -> Element {
             )
         }
         Ask::Forget(id) => {
-            let name = macs
-                .saved
-                .read()
-                .iter()
-                .find(|mac| mac.id == *id)
-                .map(|mac| mac.name.clone())
-                .unwrap_or_default();
-            (
-                format!("Forget “{name}”?"),
-                "It's taken off the list, and its access key out of your keychain.".to_string(),
-                "Forget",
-                true,
-            )
+            let saved = macs.saved.read();
+            let mac = saved.iter().find(|mac| mac.id == *id);
+            let name = mac.map(|mac| mac.name.clone()).unwrap_or_default();
+            let screens = saved.iter().filter(|mac| mac.of == *id).count();
+            match mac.map_or(0, |mac| mac.screen) {
+                0 => (
+                    format!("Forget “{name}”?"),
+                    match screens {
+                        0 => "It's taken off the list, and its access key out of your keychain.".to_string(),
+                        1 => "It's taken off the list with the screen beside its desktop, and its access key out of your keychain.".to_string(),
+                        _ => "It's taken off the list with the screens beside its desktop, and its access key out of your keychain.".to_string(),
+                    },
+                    "Forget",
+                    true,
+                ),
+                _ => (
+                    format!("Remove “{name}”?"),
+                    "It's taken off the list. On its Mac the screen stays while the Mac is shared, with what's on it: add it again and it's as you left it.".to_string(),
+                    "Remove",
+                    true,
+                ),
+            }
         }
         Ask::NewKey => (
             "Give this Mac a new access key?".to_string(),
@@ -2446,6 +2643,8 @@ mod tests {
             mic: Sends::Auto,
             called: String::new(),
             machine: String::new(),
+            screen: 0,
+            of: String::new(),
         };
         assert!(
             matches!(mac.target(), Target::Address { ref host, port: 5000 } if host == "10.0.0.7")
@@ -2471,8 +2670,109 @@ mod tests {
                 mic: Sends::Auto,
                 called: String::new(),
                 machine: String::new(),
+                screen: 0,
+                of: String::new(),
             });
         }
+    }
+
+    /// A Mac's screens beside its desktop are kept as it is, each under an id of its own and
+    /// with its Mac's key; the next to add is the lowest number that Mac shows and isn't
+    /// kept, and one from before there were any is a desktop.
+    #[test]
+    fn a_screen_beside_a_desktop_is_kept_with_its_macs_key_and_the_lowest_free_number() {
+        let old: Vec<Saved> = serde_json::from_value(json!([
+            {"id": "m1", "name": "mini", "address": "mini.local"},
+        ]))
+        .unwrap();
+        assert_eq!(
+            (old[0].screen, old[0].of.as_str(), old[0].key_id()),
+            (0, "", "m1")
+        );
+
+        let screen = |id: &str, of: &str, number: u8| Saved {
+            id: id.into(),
+            screen: number,
+            of: of.into(),
+            ..old[0].clone()
+        };
+        assert_eq!(screen("m2", "m1", 1).key_id(), "m1");
+        // It shows none (or hasn't said): there's none to add.
+        assert_eq!(next_screen(&old, "m1", 0), None);
+        assert_eq!(next_screen(&old, "m1", 3), Some(1));
+        let mut saved = old.clone();
+        saved.push(screen("m2", "m1", 1));
+        saved.push(screen("m3", "m1", 3));
+        // Another Mac's screens are its own.
+        saved.push(screen("m9", "m8", 2));
+        assert_eq!(next_screen(&saved, "m1", 3), Some(2));
+        saved.push(screen("m4", "m1", 2));
+        assert_eq!(next_screen(&saved, "m1", 3), None);
+        assert_eq!(next_screen(&saved, "m8", 3), Some(1));
+        // And they go back as they came.
+        let again: Vec<Saved> =
+            serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(again, saved);
+    }
+
+    /// What shares a Mac and is from before it had screens beside its desktop takes a
+    /// connection to one for another viewer of the desktop, and drops the one there was.
+    /// Once both have ended the desktop is connected to again; a desktop another Mac took
+    /// is left to it.
+    #[test]
+    fn a_desktop_is_given_back_what_a_screen_of_its_own_took() {
+        let saved: Vec<Saved> = serde_json::from_value(json!([
+            {"id": "m1", "name": "mini", "address": "mini.local"},
+            {"id": "m2", "name": "mini 2", "address": "mini.local", "screen": 1, "of": "m1"},
+            {"id": "m3", "name": "studio", "address": "studio.local"},
+        ]))
+        .unwrap();
+        let seen = |session: Option<u64>, took: bool| Seen {
+            session,
+            took,
+            ..Seen::default()
+        };
+        let all = |desktop: Seen, screen: Seen| {
+            HashMap::from([
+                ("m1".to_string(), desktop),
+                ("m2".to_string(), screen),
+                ("m3".to_string(), seen(Some(9), false)),
+            ])
+        };
+        // Both taken and both ended: the desktop's to have again.
+        assert!(took_its_own(
+            &saved,
+            &all(seen(None, true), seen(None, true)),
+            "m1"
+        ));
+        // The screen's connection hasn't ended yet, or the desktop's hasn't been dropped.
+        assert!(!took_its_own(
+            &saved,
+            &all(seen(None, true), seen(Some(2), true)),
+            "m1"
+        ));
+        assert!(!took_its_own(
+            &saved,
+            &all(seen(Some(1), false), seen(None, true)),
+            "m1"
+        ));
+        // Another Mac took the desktop: no screen of its own did.
+        assert!(!took_its_own(
+            &saved,
+            &all(seen(None, true), seen(Some(2), false)),
+            "m1"
+        ));
+        assert!(!took_its_own(
+            &saved,
+            &all(seen(None, true), seen(None, false)),
+            "m1"
+        ));
+        // And a Mac with no screens beside its desktop is never given it back.
+        assert!(!took_its_own(
+            &saved,
+            &all(seen(None, true), seen(None, true)),
+            "m3"
+        ));
     }
 
     /// All of a page's tiles are in sight at once, as wide as that allows.
