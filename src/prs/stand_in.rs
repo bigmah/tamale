@@ -57,7 +57,13 @@ pub fn comment(who: &str, secs: u64, body: &str) -> Value {
 impl GitHub {
     /// An empty one, with a repository that has three branches to propose.
     pub fn new() -> Arc<Self> {
-        let dir = std::env::temp_dir().join(format!("tamale-prs-{}", crate::session::new_id()));
+        // Tests make these side by side, and two ids made in the same microsecond are one.
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tamale-prs-{}-{}",
+            crate::session::new_id(),
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(dir.join("acme/api.git/src")).unwrap();
         let here = Self {
             dir,
