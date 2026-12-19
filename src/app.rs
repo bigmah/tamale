@@ -364,6 +364,9 @@ pub struct App {
     turn_failed: bool,
     /// Assistant entry created by the in-flight request, dropped if the request is retried.
     attempt_entry: Option<usize>,
+    /// The entry the `artifact` tool put its artifact in, while it's the last one: what the
+    /// model says next is an entry of its own, not more of that one.
+    shown_artifact: Option<usize>,
     tick: usize,
     /// When the current run began, for the activity animation and elapsed time.
     busy_since: Option<std::time::Instant>,
@@ -518,6 +521,7 @@ impl App {
             goal: None,
             turn_failed: false,
             attempt_entry: None,
+            shown_artifact: None,
             tick: 0,
             busy_since: None,
             step_since: None,
@@ -842,7 +846,9 @@ impl App {
             model: self.settings.model.name.clone(),
             config: self.settings.turn_config(0),
         })
-        .with_steering(self.queued.clone());
+        .with_steering(self.queued.clone())
+        // The guide is in the instructions of a turn whose reply is written for a page.
+        .with_artifacts(self.writes_for_web());
         if let Some(kitchen) = self.kitchen_tools() {
             return ctx.with_chef(kitchen).interactive();
         }
@@ -1024,15 +1030,20 @@ impl App {
             }
             return;
         }
+        // An artifact the tool showed is whole: only while it's still the last entry does
+        // it keep the next words out.
+        let last = self.entries.len().checked_sub(1);
+        self.shown_artifact = self.shown_artifact.filter(|i| Some(*i) == last);
+        let streaming = matches!(self.entries.last(), Some(Entry::Assistant(_)))
+            && self.shown_artifact.is_none();
         let new_step = match &event {
             // Streaming into the reply that's already shown continues the step.
-            AgentEvent::TextDelta(_) => {
-                self.joining.is_none() && !matches!(self.entries.last(), Some(Entry::Assistant(_)))
-            }
+            AgentEvent::TextDelta(_) => self.joining.is_none() && !streaming,
             AgentEvent::History(_)
             | AgentEvent::Usage(_)
             | AgentEvent::SubagentUsage(_)
             | AgentEvent::WorkerStarted { .. }
+            | AgentEvent::Artifact(_)
             | AgentEvent::Dev(_) => false,
             _ => true,
         };
@@ -1052,7 +1063,7 @@ impl App {
                 }
             }
             AgentEvent::TextDelta(delta) => match self.entries.last_mut() {
-                Some(Entry::Assistant(text)) => {
+                Some(Entry::Assistant(text)) if streaming => {
                     text.push_str(&delta);
                     self.transcript.append_to(self.entries.len() - 1);
                 }
@@ -1061,6 +1072,15 @@ impl App {
                     self.entries.push(Entry::Assistant(delta));
                 }
             },
+            // Kept as a reply keeps one, so the terminal, the page and every other viewer
+            // show it as they show those. Its call is the entry before, still running.
+            AgentEvent::Artifact(document) => {
+                self.attempt_entry = None;
+                self.joining = None;
+                self.shown_artifact = Some(self.entries.len());
+                self.entries
+                    .push(Entry::Assistant(crate::web::fenced_artifact(&document)));
+            }
             AgentEvent::ToolCall {
                 name,
                 summary,

@@ -54,6 +54,143 @@ pub fn artifact_guide() -> String {
     }
 }
 
+/// The tool that shows an artifact: every session has it, whether or not its replies are
+/// written for the web UI, so asking for an artifact (the page's button does) works in a
+/// session whose instructions don't carry the guide. It's run by the turn (see
+/// `agent::TurnCtx`), which puts the document in the conversation as the block a reply
+/// would have had it in ([`fenced`]): every viewer draws it as it draws those.
+pub const TOOL: &str = "artifact";
+
+pub fn tool_definition() -> rig_core::completion::ToolDefinition {
+    rig_core::completion::ToolDefinition {
+        name: TOOL.into(),
+        description: "Show the user an artifact: a page of its own in the conversation \
+            (cards, tables, charts, diagrams, diffs, code, a lesson to work through), which \
+            tamale draws from an OpenUI Lang document. Use it when the user asks for an \
+            artifact, or to be taught something as a lesson. The document follows tamale's \
+            artifact guide. If your instructions don't include that guide, call this first \
+            without `document`: the result is the guide and nothing is shown. Then call it \
+            with the document. A document with mistakes isn't shown: the result lists them, \
+            so fix them and call again. To revise an artifact, send the whole updated \
+            document. When your instructions do include the guide, they ask for the \
+            artifact in a fenced `openui` block in your reply: write it there, where the \
+            user watches it being drawn, and don't call this as well."
+            .into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "document": {
+                    "type": "string",
+                    "description": "The whole OpenUI Lang program, from its `title = \"…\"` line on, without a code fence around it. Leave it out to read the artifact guide."
+                }
+            }
+        }),
+    }
+}
+
+/// What a call to [`TOOL`] comes to.
+#[derive(Debug, PartialEq)]
+pub enum ToolCall {
+    /// The document is fit to show, and what to answer once it is.
+    Show { document: String, answer: String },
+    /// Nothing to show: the guide that was asked for, or what's wrong with the document.
+    Answer { text: String, is_error: bool },
+}
+
+/// Said before the guide when [`TOOL`] hands it over: the guide is written for a reply in
+/// the web UI, and this reader isn't writing one.
+const TOOL_GUIDE_PREFACE: &str = "This is tamale's artifact guide. It's written for replies \
+that carry their artifact themselves, so read it with these differences: here the artifact \
+goes in this tool's `document` argument, the program alone with no code fence, wherever the \
+guide says to write a fenced `openui` block; make one because the user asked for it, not \
+because an answer is long; and the few sentences the guide puts before the artifact go in \
+your reply after the call, without repeating what the artifact shows.";
+
+/// Reads a call to [`TOOL`]. `guided` is whether the turn's instructions carry the guide
+/// already.
+pub fn tool_call(args: &Value, guided: bool) -> ToolCall {
+    let document = args
+        .get("document")
+        .and_then(Value::as_str)
+        .map(unfenced)
+        .unwrap_or_default();
+    if document.is_empty() {
+        let text = if guided {
+            "The artifact guide is already in your instructions, under \"Web UI artifacts\". \
+             Nothing was shown: write the artifact as it says."
+                .to_string()
+        } else {
+            format!("{TOOL_GUIDE_PREFACE}\n\n{}", artifact_guide().trim())
+        };
+        return ToolCall::Answer {
+            text,
+            is_error: false,
+        };
+    }
+    let problems = openui::problems(&document);
+    if !problems.is_empty() {
+        let mut text = String::from(
+            "Not shown: the document has mistakes, and tamale leaves out what it can't read.\n",
+        );
+        for problem in &problems {
+            text.push_str(&format!("- {problem}\n"));
+        }
+        text.push_str(if guided {
+            "Fix them and call again with the whole document."
+        } else {
+            "Fix them and call again with the whole document. Called without `document`, \
+             this returns the artifact guide, which lists the components and their arguments."
+        });
+        return ToolCall::Answer {
+            text,
+            is_error: true,
+        };
+    }
+    let title = render::artifact_title(&document).unwrap_or_else(|| "Artifact".into());
+    ToolCall::Show {
+        answer: format!(
+            "Shown to the user as the artifact \"{title}\", in the conversation. Don't repeat \
+             what it shows: end with a summary of at most three sentences."
+        ),
+        document,
+    }
+}
+
+/// A document without the code fence it may have been handed over in.
+fn unfenced(document: &str) -> String {
+    let text = document.trim();
+    let Some(mark) = text.chars().next().filter(|c| *c == '`' || *c == '~') else {
+        return text.to_string();
+    };
+    let run = text.chars().take_while(|c| *c == mark).count();
+    let fence = &text[..run];
+    if run < 3 || !text.ends_with(fence) || text.len() < run * 2 {
+        return text.to_string();
+    }
+    // The opening fence's line (its info string) goes, and the closing fence.
+    match text[run..text.len() - run].split_once('\n') {
+        Some((_info, body)) => body.trim().to_string(),
+        None => text.to_string(),
+    }
+}
+
+/// `document` as the block a reply carries an artifact in, which is how the conversation
+/// keeps one that [`TOOL`] showed. The fence is longer than any run of backticks that
+/// starts one of the document's lines, so nothing in it ends the block early.
+pub fn fenced(document: &str) -> String {
+    let longest = document
+        .lines()
+        .map(|line| line.trim_start().chars().take_while(|c| *c == '`').count())
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    format!(
+        "{fence}{}\n{}\n{fence}",
+        render::ARTIFACT_INFO,
+        document.trim()
+    )
+}
+
 /// Where a session's artifacts are saved: `<sessions>/<id>/artifacts/`.
 pub fn artifact_dir(session_id: &str) -> Option<PathBuf> {
     Some(crate::session::dir()?.join(session_id).join("artifacts"))

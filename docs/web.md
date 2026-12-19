@@ -117,7 +117,7 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   It works through a hub too: pullspace is part of the page's module, which comes through
   the tunnel (gzipped, cached by the browser), and the repository's files come over the
   session's socket, end-to-end encrypted like everything else on it.
-- **Artifacts.** During a web session replies are brief: a few sentences, or a list of at
+- <a id="artifacts"></a>**Artifacts.** During a web session replies are brief: a few sentences, or a list of at
   most 10 items. A longer answer (more than 10 items, or tables, diagrams or long code) comes
   as a sentence or three of summary followed by an artifact that carries all of it,
   interactive when that helps (diagrams, steps, tabs, diffs, charts, filters, follow-up
@@ -171,7 +171,10 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   expand it (`Esc` closes) or open it in a new tab. Back in the terminal, each artifact is
   collapsed to one line with its title. The sparkle button beside Send asks for one in a
   tap ("Can you generate an artifact for this?"), as in the iOS app; it hides while you
-  type.
+  type. It works in every session, not only one started with `/web`: a session whose
+  instructions don't carry the artifact guide (one opened in the desktop app, a dev, the
+  factory) has the [`artifact` tool](tools.md), which hands it the guide and shows what it
+  then writes.
 - **Artifact guide.** How to write artifacts lives in a guide (`src/web/artifact.md`: the
   output contract, OpenUI Lang's syntax, how to design one so its first screen is the
   answer, which diagram and which components fit which kind of answer, how to quote code

@@ -12,6 +12,7 @@
 | `agent` | Hand a self-contained task to a subagent and get back its report |
 | `worker` | Hand a spec to a separate session that works on it in a git worktree, and get back its summary |
 | `ask_user` | Ask you 1–4 multiple-choice questions and wait for your answers |
+| `artifact` | Show you an [artifact](web.md#artifacts): a page of its own in the conversation, drawn from an OpenUI Lang document |
 
 `grep` and `glob` are built into the binary; no `rg` installation is needed. They
 respect `.gitignore`, `.ignore`, and global Git ignores, skip hidden files, and
@@ -47,6 +48,18 @@ and the agent is instructed to cite source URLs.
 whether by address, by a name that resolves there or by a redirect. A page on the web can't
 redirect it to this machine or its network either. Local servers stay reachable when asked for
 directly, as `http://localhost:3000` is.
+
+`artifact` is how a session shows an [artifact](web.md#artifacts) when its replies aren't
+written for the web UI, so that asking for one (the sparkle button does) gets one in any
+session you can talk to: one opened in the desktop app or from the hub, a dev, the factory,
+a chef, the pull request inbox. Called without a document it answers with the artifact
+guide, which such a session's instructions don't carry; called with one it checks it, and
+either shows it in the conversation, where every viewer draws it as it draws an artifact a
+reply carried, or answers with what's wrong in it so the model can fix that and call again.
+Nothing is shown that can't be read. A session started with `/web` has the guide in its
+instructions and writes its artifacts into its replies, where you watch them being drawn;
+it has the tool too, and is told not to use both. It reads and writes nothing, so it's
+never asked about, and [`read-only` mode](permissions.md) allows it.
 
 ## Subagents
 

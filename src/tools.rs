@@ -34,16 +34,19 @@ pub fn definitions_for(role: crate::agent::Role) -> Vec<ToolDefinition> {
         Role::Chef => {
             let mut defs = crate::chef::definitions();
             defs.push(ask::definition());
+            defs.push(crate::web::artifact_tool());
             with_descriptions(defs)
         }
         Role::Factory => {
             let mut defs = crate::factory::definitions();
             defs.push(ask::definition());
+            defs.push(crate::web::artifact_tool());
             with_descriptions(defs)
         }
         Role::Prs => {
             let mut defs = crate::prs::definitions();
             defs.push(ask::definition());
+            defs.push(crate::web::artifact_tool());
             with_descriptions(defs)
         }
         Role::Reviewer => {
@@ -171,6 +174,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
     });
     defs.push(crate::worker::definition());
     defs.extend(crate::tickets::definitions());
+    defs.push(crate::web::artifact_tool());
     with_descriptions(defs)
 }
 
@@ -221,6 +225,10 @@ pub fn describe(name: &str, args: &Value) -> String {
         crate::worker::TOOL => "Hand a spec to a worker".into(),
         name if crate::tickets::is_tool(name) => crate::tickets::describe(name, args),
         ASK_USER => "Ask you a question".into(),
+        crate::web::ARTIFACT_TOOL => match args.get("document").and_then(Value::as_str) {
+            Some(document) if !document.trim().is_empty() => "Show an artifact".into(),
+            _ => "Read the artifact guide".into(),
+        },
         _ => match crate::permissions::mcp_tool(name) {
             // `mcp__slack__search_messages` → "slack: search messages".
             Some((server, tool)) => format!("{server}: {}", tool.replace('_', " ")),
@@ -261,6 +269,12 @@ pub fn summarize(name: &str, args: &Value) -> String {
         }
         name if crate::tickets::is_tool(name) => crate::tickets::summarize(name, args),
         ASK_USER => ask::summarize(args),
+        // The document is in the conversation once it's shown, so its title says enough.
+        crate::web::ARTIFACT_TOOL => args
+            .get("document")
+            .and_then(Value::as_str)
+            .and_then(crate::web::artifact_title)
+            .unwrap_or_default(),
         _ => args.to_string(),
     }
 }
@@ -562,6 +576,41 @@ mod tests {
             assert!(def.parameters["properties"]["description"].is_object());
             assert_eq!(def.parameters["required"][0], "description", "{}", def.name);
         }
+    }
+
+    #[test]
+    fn every_session_a_person_talks_to_can_show_an_artifact() {
+        use crate::agent::Role;
+        let has = |role| {
+            let defs = definitions_for(role);
+            let def = defs.iter().find(|d| d.name == crate::web::ARTIFACT_TOOL)?;
+            // The label comes first as on any tool, and the document may be left out.
+            assert_eq!(def.parameters["required"], json!(["description"]));
+            assert!(def.parameters["properties"]["document"].is_object());
+            Some(())
+        };
+        for role in [
+            Role::Coder,
+            Role::Dev,
+            Role::Worker,
+            Role::Chef,
+            Role::Factory,
+            Role::Prs,
+        ] {
+            assert!(has(role).is_some(), "{role:?}");
+        }
+        // A reviewer's instructions always carry the guide, and its tools only read code.
+        assert!(has(Role::Reviewer).is_none());
+        let shown = json!({ "document": "title = \"Sync flow\"\nroot = Card([])" });
+        assert_eq!(
+            describe(crate::web::ARTIFACT_TOOL, &shown),
+            "Show an artifact"
+        );
+        assert_eq!(summarize(crate::web::ARTIFACT_TOOL, &shown), "Sync flow");
+        assert_eq!(
+            describe(crate::web::ARTIFACT_TOOL, &json!({})),
+            "Read the artifact guide"
+        );
     }
 
     #[test]

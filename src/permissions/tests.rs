@@ -450,4 +450,14 @@ fn writing_tickets_from_a_session_is_asked_about_like_an_edit() {
         assert_eq!(read, Decision::Allow, "{mode:?}");
     }
     assert!(Rule::parse("read_tickets").is_ok());
+    // Nor does showing an artifact, which only adds a page to the conversation.
+    for mode in [Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::ReadOnly] {
+        settings.mode = mode;
+        let show = Policy::new(&settings, "/repo".into()).check(
+            crate::web::ARTIFACT_TOOL,
+            &json!({ "document": "root = Card([])" }),
+        );
+        assert_eq!(show, Decision::Allow, "{mode:?}");
+    }
+    assert!(Rule::parse(crate::web::ARTIFACT_TOOL).is_ok());
 }

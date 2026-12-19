@@ -32,6 +32,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "agent",
     // Questions only reach the user; their answers are the result.
     "ask_user",
+    // An artifact is a page in the conversation: showing one changes nothing.
+    crate::web::ARTIFACT_TOOL,
     // A chef's looking: listing sessions, reading them, side questions and factories'
     // boards, which change nothing there (see `crate::chef`).
     crate::chef::LIST,

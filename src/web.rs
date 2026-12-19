@@ -45,7 +45,9 @@ pub enum HubState<'a> {
     Connecting(Option<String>),
 }
 pub use artifacts::{
-    ARTIFACT_PROMPT, EXTENSION as ARTIFACT_EXTENSION, artifact_dir, artifact_guide,
+    ARTIFACT_PROMPT, EXTENSION as ARTIFACT_EXTENSION, TOOL as ARTIFACT_TOOL,
+    ToolCall as ArtifactCall, artifact_dir, artifact_guide, fenced as fenced_artifact,
+    tool_call as artifact_call, tool_definition as artifact_tool,
 };
 pub use gemini::child_env as gemini_env;
 pub use render::{artifact_marker, artifact_title, is_artifact};

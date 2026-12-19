@@ -97,6 +97,9 @@ pub enum AgentEvent {
     },
     /// One of a dev's own tools ran: where its ticket stands now.
     Dev(crate::dev::Note),
+    /// The `artifact` tool showed an artifact: its OpenUI Lang document, which the
+    /// conversation keeps as a reply keeps one (see [`crate::web::fenced_artifact`]).
+    Artifact(String),
     /// The `/goal` checker's final answer, sent instead of `Done` when it finishes.
     GoalChecked {
         answer: String,
@@ -136,6 +139,11 @@ pub struct TurnCtx {
     /// In a pull request's reviewer, the only tools it has and the only place they reach
     /// (see [`crate::prs::reviewer`]).
     pub fence: Option<crate::prs::reviewer::Fence>,
+    /// Whether the turn can show an artifact (the `artifact` tool), and if so whether its
+    /// instructions carry the artifact guide, which the tool hands over when they don't.
+    /// `None` where there's no conversation for one to go in: subagents, `-p` runs, turns
+    /// run apart from the conversation.
+    pub artifacts: Option<bool>,
 }
 
 /// Messages queued by the user during a turn, shared between the UI and the running turn.
@@ -171,7 +179,15 @@ impl TurnCtx {
             factory: None,
             prs: None,
             fence: None,
+            artifacts: None,
         }
+    }
+
+    /// Lets the model show artifacts in the conversation. `guided` is whether the turn's
+    /// instructions carry the artifact guide (`TurnConfig::web_ui`).
+    pub fn with_artifacts(mut self, guided: bool) -> Self {
+        self.artifacts = Some(guided);
+        self
     }
 
     /// Makes the turn a dev's: it has a dev's tools as well as a coding agent's.
@@ -338,6 +354,10 @@ the user how to proceed."
         if name == tools::ASK_USER {
             return self.ask_user(&args, tx).await;
         }
+        // Every kind of session can show an artifact, the ones with only their own tools too.
+        if name == crate::web::ARTIFACT_TOOL {
+            return self.show_artifact(&args, tx).await;
+        }
         // A chef has only its own tools, and they're only a chef's: a model that calls one
         // from history (or invents it) is told so instead of running it.
         match (&self.chef, crate::chef::is_tool(name)) {
@@ -475,6 +495,7 @@ the user how to proceed."
             factory: None,
             prs: None,
             fence: None,
+            artifacts: None,
         };
         subagent.run(&args, ctx, workspace, tx).await
     }
@@ -499,6 +520,34 @@ the user how to proceed."
                 (answer.to_string(), false)
             }
             Err(problem) => (problem, true),
+        }
+    }
+
+    /// Runs the `artifact` tool: hands over the artifact guide, or checks the document and
+    /// has the conversation show it.
+    async fn show_artifact(
+        &self,
+        args: &Value,
+        tx: &mpsc::UnboundedSender<AgentEvent>,
+    ) -> (String, bool) {
+        let Some(guided) = self.artifacts else {
+            return (
+                "Error: an artifact can't be shown from here (a subagent, a -p run or a side \
+                 question), since no one reads this conversation as a page. Put what it would \
+                 have shown in your reply instead."
+                    .into(),
+                true,
+            );
+        };
+        if let Err(denied) = self.authorize(crate::web::ARTIFACT_TOOL, args, tx).await {
+            return (denied, true);
+        }
+        match crate::web::artifact_call(args, guided) {
+            crate::web::ArtifactCall::Show { document, answer } => {
+                let _ = tx.send(AgentEvent::Artifact(document));
+                (answer, false)
+            }
+            crate::web::ArtifactCall::Answer { text, is_error } => (text, is_error),
         }
     }
 

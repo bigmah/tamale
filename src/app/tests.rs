@@ -5436,3 +5436,86 @@ async fn a_typed_answer_is_drawn_where_its_cursor_is_however_the_question_wraps(
         );
     }
 }
+
+#[tokio::test]
+async fn an_artifact_the_tool_shows_is_kept_as_a_reply_keeps_one() {
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let (mut app, _rx) = App::new_with_channel(
+        client,
+        test_settings("test-model"),
+        Workspace::current().unwrap(),
+    );
+    app.task = Some(tokio::spawn(std::future::pending()));
+    let document = "title = \"Sync flow\"\nroot = Card([CardHeader(\"How sync works\")])";
+    app.on_agent(app.turn, AgentEvent::TextDelta("Here it comes.".into()));
+    app.on_agent(
+        app.turn,
+        AgentEvent::ToolCall {
+            name: crate::web::ARTIFACT_TOOL.into(),
+            summary: "Sync flow".into(),
+            description: "Show the sync flow".into(),
+        },
+    );
+    app.on_agent(app.turn, AgentEvent::Artifact(document.into()));
+    app.on_agent(
+        app.turn,
+        AgentEvent::ToolResult {
+            output: "Shown.".into(),
+            is_error: false,
+        },
+    );
+    // What the model says next is its own entry: the artifact's block stays whole, and a
+    // request that's retried drops only its own words.
+    app.on_agent(app.turn, AgentEvent::TextDelta("It has ".into()));
+    app.on_agent(app.turn, AgentEvent::TextDelta("three steps.".into()));
+    let texts = |app: &App| -> Vec<String> {
+        app.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Assistant(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let block = format!("```openui\n{document}\n```");
+    assert_eq!(
+        texts(&app),
+        ["Here it comes.", block.as_str(), "It has three steps."]
+    );
+    // Its call finished, though the artifact came after it in the list.
+    assert!(app.entries.iter().any(|e| matches!(
+        e,
+        Entry::Tool { name, output: Some((out, false)), .. }
+            if name == crate::web::ARTIFACT_TOOL && out == "Shown."
+    )));
+    app.on_agent(
+        app.turn,
+        AgentEvent::Retry {
+            attempt: 1,
+            delay: std::time::Duration::ZERO,
+            error: "try again".into(),
+        },
+    );
+    assert_eq!(texts(&app), ["Here it comes.", block.as_str()]);
+
+    // The terminal names it on one line, as it does a reply's.
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let screen: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(screen.contains("Artifact · Sync flow"), "{screen}");
+    // And a page is sent it as an artifact to draw.
+    let view = app.web_view();
+    let sent = view
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Assistant(text) if crate::web::is_artifact("openui") && text == &block))
+        .count();
+    assert_eq!(sent, 1);
+    app.on_agent(app.turn, AgentEvent::Done);
+}

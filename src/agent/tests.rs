@@ -1062,3 +1062,84 @@ async fn ask_user_waits_for_answers_only_when_someone_can_answer() {
     assert!(is_error && output.contains("dismissed"), "{output}");
     answering.await.unwrap();
 }
+
+#[tokio::test]
+async fn the_artifact_tool_gives_the_guide_then_shows_the_document() {
+    let call = |id: &str, args: serde_json::Value| {
+        RawStreamingChoice::ToolCall(RawStreamingToolCall::new(
+            id,
+            crate::web::ARTIFACT_TOOL.into(),
+            args,
+        ))
+    };
+    let document = "title = \"Sync flow\"\nroot = Card([CardHeader(\"How sync works\")])";
+    let responses = || {
+        vec![
+            vec![call("guide", json!({ "description": "Read the guide" }))],
+            vec![call(
+                "broken",
+                json!({ "description": "Show it", "document": "root = Nope()" }),
+            )],
+            vec![call(
+                "shown",
+                json!({ "description": "Show it", "document": document }),
+            )],
+            vec![RawStreamingChoice::Message("There it is.".into())],
+        ]
+    };
+    // What the calls came to, and the documents shown, for a turn with `ctx`.
+    async fn turn(
+        responses: Vec<Vec<RawStreamingChoice>>,
+        ctx: TurnCtx,
+    ) -> (Vec<(String, bool)>, Vec<String>) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(run(
+            Model::new(responses),
+            vec![Message::user("Can you generate an artifact for this?")],
+            Settings::default().turn_config(0),
+            Workspace::current().unwrap(),
+            ctx,
+            tx,
+        ));
+        let (mut results, mut shown) = (Vec::new(), Vec::new());
+        while let Some(event) = rx.recv().await {
+            match event {
+                AgentEvent::ToolResult { output, is_error } => results.push((output, is_error)),
+                AgentEvent::Artifact(document) => shown.push(document),
+                AgentEvent::Approve { .. } => panic!("showing an artifact is never asked about"),
+                AgentEvent::Done => break,
+                _ => {}
+            }
+        }
+        (results, shown)
+    }
+    // Even where every edit and command is asked about, and whatever else the role has.
+    let asking = || {
+        let policy = Policy::new(&Settings::default().permissions, std::env::temp_dir());
+        TurnCtx::new(policy.shared(), None)
+    };
+
+    // A session whose instructions have no guide: the first call hands it over, a document
+    // with mistakes comes back with them, and the good one is shown once.
+    let (results, shown) = turn(responses(), asking().with_artifacts(false)).await;
+    assert_eq!(shown, [document]);
+    assert_eq!(results.len(), 3);
+    assert!(results[0].0.contains("## Components") && !results[0].1);
+    assert!(results[1].0.starts_with("Not shown") && results[1].1);
+    assert!(results[2].0.contains("\"Sync flow\"") && !results[2].1);
+
+    // One written for the web has the guide already, and still shows what it's handed.
+    let (results, shown) = turn(responses(), asking().with_artifacts(true)).await;
+    assert_eq!(shown, [document]);
+    assert!(results[0].0.contains("already in your instructions"));
+    assert!(!results[0].0.contains("## Components"));
+
+    // Where no one reads the conversation as a page (a subagent, a -p run), it says so.
+    let (results, shown) = turn(responses(), asking()).await;
+    assert!(shown.is_empty());
+    assert!(
+        results
+            .iter()
+            .all(|(text, error)| *error && text.contains("can't be shown"))
+    );
+}

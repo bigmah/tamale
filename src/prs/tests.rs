@@ -293,8 +293,13 @@ async fn its_agent_looks_marks_follows_and_asks() {
         .into_iter()
         .map(|d| d.name)
         .collect();
-    assert_eq!(names, [LIST, READ, MARK, FOLLOW, ASK, "ask_user"]);
-    assert!(names.iter().all(|n| is_tool(n) || n == "ask_user"));
+    let shows = crate::web::ARTIFACT_TOOL;
+    assert_eq!(names, [LIST, READ, MARK, FOLLOW, ASK, "ask_user", shows]);
+    assert!(
+        names
+            .iter()
+            .all(|n| is_tool(n) || n == "ask_user" || n == shows)
+    );
 }
 
 #[tokio::test]

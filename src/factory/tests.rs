@@ -1042,7 +1042,9 @@ async fn a_factorys_turn_offers_only_its_own_tools_and_a_tickets_text_isnt_the_s
     for tool in ["bash", "edit_file", "worker", "message_session"] {
         assert!(!names.contains(&tool), "{tool}");
     }
-    assert_eq!(names.len(), definitions().len() + 1);
+    // Besides its own: questions for the user, and an artifact to show them.
+    assert!(names.contains(&crate::web::ARTIFACT_TOOL));
+    assert_eq!(names.len(), definitions().len() + 2);
     // Every tool's `description` is the label of the step, so a ticket's is its `details`.
     let write = defs.iter().find(|d| d.name == WRITE_TICKET).unwrap();
     assert!(write.parameters["properties"]["details"].is_object());

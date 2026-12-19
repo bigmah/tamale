@@ -3000,3 +3000,65 @@ fn write_embedded_page() {
         .unwrap_or_else(|_| SHOWCASE_ARTIFACT.to_string());
     std::fs::write(out, super::artifacts::embedded_page(&source)).unwrap();
 }
+
+#[test]
+fn the_artifact_tool_hands_over_the_guide_checks_the_document_and_shows_it() {
+    use super::artifacts::{ToolCall, fenced, tool_call};
+    use serde_json::json;
+    // With no document, a turn whose instructions lack the guide is given it, with what
+    // differs from a reply in the web UI said first; one that has it is told where.
+    let ToolCall::Answer { text, is_error } = tool_call(&json!({}), false) else {
+        panic!("nothing to show");
+    };
+    assert!(!is_error);
+    assert!(text.contains("this tool's `document` argument"));
+    assert!(text.contains(artifact_guide().trim()));
+    let ToolCall::Answer { text, is_error } = tool_call(&json!({ "document": "  " }), true) else {
+        panic!("nothing to show");
+    };
+    assert!(!is_error && text.contains("already in your instructions"));
+    assert!(!text.contains("## Components"));
+
+    // A document that would be drawn with parts left out isn't shown: the call says what.
+    let broken = "title = \"x\"\nroot = Card([NoSuchThing(\"a\"), Callout()])";
+    let ToolCall::Answer { text, is_error } = tool_call(&json!({ "document": broken }), false)
+    else {
+        panic!("a broken document was shown");
+    };
+    assert!(is_error && text.starts_with("Not shown"), "{text}");
+    for problem in openui::problems(broken) {
+        assert!(text.contains(&problem), "{problem}");
+    }
+    assert!(matches!(
+        tool_call(&json!({ "document": "nothing here" }), true),
+        ToolCall::Answer { is_error: true, .. }
+    ));
+
+    // A good one is shown, with or without a fence around it, and the answer names it.
+    for document in [
+        LONG_ARTIFACT.to_string(),
+        format!("```openui\n{}\n```", LONG_ARTIFACT.trim()),
+        format!("\n````\n{}\n````\n", LONG_ARTIFACT.trim()),
+    ] {
+        let ToolCall::Show { document, answer } = tool_call(&json!({ "document": document }), true)
+        else {
+            panic!("a good document wasn't shown");
+        };
+        assert_eq!(document, LONG_ARTIFACT.trim());
+        let title = openui::title(LONG_ARTIFACT).unwrap();
+        assert!(answer.contains(&format!("\"{title}\"")), "{answer}");
+    }
+
+    // In the conversation it's the block a reply carries one in: every viewer reads it back
+    // whole, whatever backticks its lines start with.
+    for document in [
+        LONG_ARTIFACT.trim().to_string(),
+        "title = \"Fences\"\nroot = Card([CodeBlock(\"md\", \"a\n```\nb\n````\nc\")])".to_string(),
+    ] {
+        let reply = fenced(&document);
+        let (md, blocks) = render::split_artifacts(&reply);
+        assert_eq!(blocks, [(format!("{document}\n"), true)], "{reply}");
+        assert_eq!(md.trim(), render::artifact_marker(0));
+        assert!(!crate::agent::ends_in_open_fence(&reply));
+    }
+}
