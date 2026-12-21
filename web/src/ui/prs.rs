@@ -12,7 +12,9 @@ use crate::app::{App, ago};
 use crate::board::Show;
 use crate::host;
 use crate::icons::{I, icon};
-use crate::prs::{ASK, AUDIT_SAID, REVIEW_SAID, SECTIONS, Tab, beside, did, headline, said_of, section};
+use crate::prs::{
+    ASK, AUDIT_SAID, REVIEW_SAID, SECTIONS, Tab, beside, did, headline, said_of, section,
+};
 use crate::wire::{News, Prs, Pull, PullPage, Said, Told};
 
 // ---------------------------------------------------------------- the inbox
