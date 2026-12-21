@@ -585,17 +585,13 @@ the claude-code backend)"
     /// Available models as (id, display name). Empty means "use the built-in list".
     pub async fn list_models(&self) -> Result<Vec<(String, String)>, String> {
         match self {
-            Self::Api(client) => client
-                .list_models()
-                .await
-                .map(|list| {
-                    list.data
-                        .into_iter()
-                        .map(|m| (m.id.clone(), m.name.unwrap_or(m.id)))
-                        .collect()
-                })
-                .map_err(|e| e.to_string()),
-            // Claude Code has no model listing; it accepts the same model ids.
+            Self::Api(client) => api_models(client).await,
+            // Claude Code has no model listing, but it accepts the API's model ids: with an
+            // API key they're the API's list, so a model that comes out is offered at once.
+            Self::ClaudeCode(_) if api_key_set() => {
+                let client = anthropic::Client::from_env().map_err(|e| e.to_string())?;
+                api_models(&client).await
+            }
             Self::ClaudeCode(_) | Self::Unset => Ok(Vec::new()),
             Self::Codex(codex) => codex.list_models().await.map_err(|e| format!("{e:#}")),
             Self::Antigravity(antigravity) => antigravity
@@ -605,6 +601,20 @@ the claude-code backend)"
             Self::Compat(compat) => compat.list_models().await.map_err(|e| format!("{e:#}")),
         }
     }
+}
+
+/// The Anthropic API's models (`/v1/models`) as (id, display name).
+async fn api_models(client: &anthropic::Client) -> Result<Vec<(String, String)>, String> {
+    client
+        .list_models()
+        .await
+        .map(|list| {
+            list.data
+                .into_iter()
+                .map(|m| (m.id.clone(), m.name.unwrap_or(m.id)))
+                .collect()
+        })
+        .map_err(|e| e.to_string())
 }
 
 fn no_backend(tx: &mpsc::UnboundedSender<AgentEvent>) {

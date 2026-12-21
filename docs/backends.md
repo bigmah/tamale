@@ -77,7 +77,8 @@ The `claude-code` backend runs `claude -p` headlessly for each turn, so it needs
 - **Settings**: `--model`/`/model`, `--effort`/`/effort` and `agent.max_tokens` are passed
   through; `/thinking off` sets `MAX_THINKING_TOKENS=0`. Claude Code handles its own
   retries and in-run context management; tamale still auto-compacts between turns.
-  The model picker shows the built-in model list (Claude Code has no model listing).
+  Claude Code has no model listing, so while `ANTHROPIC_API_KEY` is set the model picker
+  shows the API's (`/v1/models`); otherwise it shows the built-in list.
 
 ### When a sign-in runs out
 
