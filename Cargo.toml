@@ -44,6 +44,12 @@ unicode-width = "0.2.3"
 qrcode = { version = "0.14.1", default-features = false }
 sha2 = "0.10"
 base64 = "0.22"
+# The factory's calendars (src/factory/calendar.rs). calcard reads iCalendar text, event by
+# event, and knows the time zone names calendars use, Windows' among them; rrule says when a
+# recurring event is on; chrono is the dates and times both speak, and this machine's zone.
+calcard = { version = "0.3.14", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rrule = "0.14"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 # build.rs: builds web/ and browser/client for the browser and embeds them.
@@ -55,6 +61,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 rqrr = "0.10"
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

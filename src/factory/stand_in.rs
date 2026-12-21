@@ -6,10 +6,17 @@
 //! something to read), and on a verdict ships it or goes another round. What's said to it
 //! about a review it takes into its conversation and replies to, as a dev would. Two of
 //! them have a ticket queued behind the one they're on.
+//!
+//! Some of the tickets are planned for days around today, and there are calendars with
+//! made-up meetings around it beside them. Those are fetched as any are, from a server here
+//! ([`feeds`]): nothing leaves the machine.
 
 use std::path::Path;
 use std::time::Duration;
 
+use axum::extract::Path as UrlPath;
+use axum::http::StatusCode;
+use chrono::{Datelike, TimeDelta, Weekday};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -146,6 +153,18 @@ impl Shop {
             "Tidy the README badges",
             json!({ "project": "web", "effort": "S" }),
         );
+        ticket(
+            "Write the changelog for 2.4",
+            json!({ "project": "docs", "effort": "S", "repos": ["~/dev/docs"], "description": "What changed since 2.3, for people who use it.", "acceptance": "- Every merged change a user would notice is in it" }),
+        );
+        ticket(
+            "Retry webhooks that time out",
+            json!({ "project": "api", "effort": "M", "repos": ["~/dev/api"], "description": "A webhook that gets no answer in 10 seconds is dropped. Try it again, a few times, further and further apart.", "acceptance": "- A webhook that times out is tried 5 times over an hour\n- One that's answered isn't sent again" }),
+        );
+        ticket(
+            "Keyboard shortcuts in the editor",
+            json!({ "project": "web", "effort": "M", "repos": ["~/dev/web"], "description": "Bold, italic, link and save, as everywhere else.", "acceptance": "- `?` lists them\n- They don't get in the way of the browser's own" }),
+        );
         let (mut lines, mut inboxes) = (Vec::new(), Vec::new());
         {
             let mut state = shop.state.lock().unwrap();
@@ -250,6 +269,9 @@ impl Shop {
             );
             set(&mut state, "T-9", Status::Ready, "", "", 3000);
             set(&mut state, "T-10", Status::Ready, "dev-2", "", 5000);
+            set(&mut state, "T-11", Status::Backlog, "", "", 10_000);
+            set(&mut state, "T-12", Status::Backlog, "", "", 11_000);
+            set(&mut state, "T-13", Status::Backlog, "", "", 12_000);
             // What the one that failed left, to be picked up from.
             let failed = state.board.ticket_mut("T-7").unwrap();
             failed.round = 1;
@@ -357,6 +379,35 @@ impl Shop {
             state.board.enqueue("dev-2", "T-10", None);
             shop.commit(&mut state);
         }
+        // Planned around today: what's in hand now, one that was done on its day and one
+        // that wasn't, more on one day of this week than a month's cell has room for, and
+        // one later on. T-7, T-8 and T-10 are planned for no day.
+        let today = calendar::today();
+        let full = match today.weekday() {
+            Weekday::Sun => 0,
+            _ => 1,
+        };
+        for (id, days) in [
+            ("T-1", 0),
+            ("T-2", 0),
+            ("T-6", -1),
+            ("T-4", -2),
+            ("T-3", full),
+            ("T-5", full),
+            ("T-9", full),
+            ("T-11", full),
+            ("T-12", full),
+            ("T-13", 9),
+        ] {
+            let day = (today + TimeDelta::days(days)).to_string();
+            shop.write_ticket(&json!({ "ticket": id, "day": day }))
+                .unwrap();
+        }
+        let site = feeds();
+        for name in ["Work", "Personal", "Team"] {
+            let address = format!("{site}/{}/private-5ad1f0/basic.ics", name.to_lowercase());
+            shop.calendars.put(name, &address);
+        }
         for (id, inbox) in lines.into_iter().zip(inboxes) {
             let weak = Arc::downgrade(&shop);
             let (worktree, base) = (worktree.display().to_string(), base.to_string());
@@ -364,6 +415,92 @@ impl Shop {
         }
         shop
     }
+}
+
+/// Serves the made-up calendars on this machine, for as long as the runtime goes on, and
+/// says where. There's a `work` and a `personal`; any other isn't found, which is how a
+/// calendar whose address was reset looks.
+fn feeds() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    let feed = async |UrlPath((name, _)): UrlPath<(String, String)>| match name.as_str() {
+        "work" => Ok(work()),
+        "personal" => Ok(personal()),
+        _ => Err(StatusCode::NOT_FOUND),
+    };
+    let app = axum::Router::new().route("/{name}/{key}/basic.ics", axum::routing::get(feed));
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    site
+}
+
+/// The text of a feed with `events`: each one's title, the property its start is written as,
+/// how many days from today that is and its time, and the rest of its lines.
+fn feed(events: &[(&str, &str, i64, &str, &str)]) -> String {
+    let today = calendar::today();
+    let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//stand-in//EN\r\n");
+    for (n, (title, start, days, time, rest)) in events.iter().enumerate() {
+        let day = (today + TimeDelta::days(*days)).format("%Y%m%d");
+        text.push_str(&format!(
+            "BEGIN:VEVENT\r\nUID:{n}@stand-in\r\nSUMMARY:{title}\r\n{start}:{day}{time}\r\n\
+             {rest}\r\nEND:VEVENT\r\n"
+        ));
+    }
+    text + "END:VCALENDAR\r\n"
+}
+
+/// A calendar of meetings: every day's, two at the same time, one in another time zone, a
+/// day that's all of one thing and three that are. The times without a zone are on at that
+/// hour wherever this runs.
+fn work() -> String {
+    let date = "DTSTART;VALUE=DATE";
+    feed(&[
+        (
+            "Standup",
+            "DTSTART",
+            -30,
+            "T093000",
+            "DURATION:PT15M\r\nRRULE:FREQ=DAILY",
+        ),
+        ("Retro", "DTSTART", -1, "T160000", "DURATION:PT1H"),
+        ("Design review", "DTSTART", 0, "T110000", "DURATION:PT1H"),
+        (
+            "Interview\\, backend",
+            "DTSTART",
+            0,
+            "T113000",
+            "DURATION:PT1H",
+        ),
+        ("Planning", "DTSTART", 1, "T140000", "DURATION:PT90M"),
+        (
+            "Call with the London office",
+            "DTSTART;TZID=GMT Standard Time",
+            2,
+            "T160000",
+            "DURATION:PT45M\r\nRRULE:FREQ=WEEKLY",
+        ),
+        ("Offsite", date, 1, "", "DURATION:P3D"),
+        ("Release day", date, 0, "", "DURATION:P1D"),
+    ])
+}
+
+/// A calendar of the rest: an evening, a birthday that comes every year, and a night.
+fn personal() -> String {
+    let date = "DTSTART;VALUE=DATE";
+    feed(&[
+        ("Dentist", "DTSTART", 0, "T081500", "DURATION:PT45M"),
+        (
+            "Dinner with Ana",
+            "DTSTART",
+            1,
+            "T190000",
+            "DURATION:PT2H30M",
+        ),
+        ("Ben's birthday", date, 2, "", "RRULE:FREQ=YEARLY"),
+        ("Night train", "DTSTART", 4, "T224000", "DURATION:PT8H15M"),
+        ("", "DTSTART", -3, "T120000", "DURATION:PT1H"),
+    ])
 }
 
 /// One stand-in dev: what it's sent, and what it says back, a step at a time.

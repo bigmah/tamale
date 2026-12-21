@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::view::truncate_chars;
 use super::{App, AppEvent};
-use crate::factory::Shop;
+use crate::factory::{Shop, reply};
 use crate::session::Entry;
 use crate::web::wire;
 
@@ -95,38 +95,25 @@ impl App {
         }
     }
 
-    /// One thing the page's board asked for (see [`Shop::op`]). Resolves to the reply.
+    /// One thing the page's board asked for (see [`Shop::reply`]). Resolves to the reply.
     pub fn factory_op(&self, seq: u64, request: Value) -> BoxFuture<'static, Value> {
         let Some(shop) = self.factory_tools() else {
-            return async move {
-                json!({ "t": "factory_op", "seq": seq, "ok": false,
-                        "error": "This session isn't the factory." })
-            }
-            .boxed();
+            return async move { reply(seq, Err("This session isn't the factory.".into())) }
+                .boxed();
         };
         // A draft is the factory's model's to write, not the board's to do.
         if request["op"] == "draft" {
             let draft = self.draft_ticket(&shop, &request);
             return async move {
-                match draft.await {
-                    Ok(draft) => json!({ "t": "factory_op", "seq": seq, "ok": true,
-                                         "message": "Drafted.", "draft": draft }),
-                    Err(error) => {
-                        json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error })
-                    }
-                }
+                let drafted = draft.await;
+                reply(
+                    seq,
+                    drafted.map(|draft| json!({ "message": "Drafted.", "draft": draft })),
+                )
             }
             .boxed();
         }
-        async move {
-            match shop.op(&request).await {
-                Ok(message) => {
-                    json!({ "t": "factory_op", "seq": seq, "ok": true, "message": message })
-                }
-                Err(error) => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error }),
-            }
-        }
-        .boxed()
+        async move { shop.reply(seq, &request).await }.boxed()
     }
 
     /// Fills a ticket's form from a note of the user's (the page's `draft`): a run of its

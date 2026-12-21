@@ -520,6 +520,10 @@ pub struct Ticket {
     /// user chose it for this ticket.
     #[serde(skip_serializing_if = "is_false")]
     pub skip_review: bool,
+    /// The day the user planned it for, `YYYY-MM-DD` in the factory machine's own time zone;
+    /// empty if none. A plan and nothing more: nothing starts because of it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub day: String,
     /// The description, the acceptance criteria and the ship plan as a page shows them:
     /// their markdown drawn. Empty where nothing is written, and from a board that's only
     /// read (a chef's, one on disk).
@@ -574,6 +578,38 @@ pub struct Left {
     /// What the user says to whoever picks it up: what they've fixed, what to do differently.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub say: String,
+}
+
+/// A calendar of the user's that a factory's page shows beside the tickets, as its replies
+/// about calendars list it. The address it's read from is a secret and never sent.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Calendar {
+    /// What it's removed by. It isn't given to another one after.
+    pub id: u32,
+    pub name: String,
+    /// Where it's read from: the address's host, and nothing more of it.
+    pub host: String,
+    /// When it was last read, in Unix seconds; 0 if it never was.
+    pub fetched: u64,
+    /// Why it couldn't be read the last time, in words, if it couldn't. What it said before
+    /// still shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Something in one of the user's calendars: one time it's on, for one that recurs.
+#[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Meeting {
+    /// Its calendar's name.
+    pub calendar: String,
+    pub title: String,
+    /// When it starts and ends, on the clocks of the factory's machine: `YYYY-MM-DDTHH:MM`.
+    /// For an all-day one its first and its last day, `YYYY-MM-DD`: the same for one day.
+    pub start: String,
+    pub end: String,
+    pub all_day: bool,
 }
 
 /// What a dev put up for a go or a no go.

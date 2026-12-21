@@ -13,8 +13,12 @@
 //! every dev on the board (`reach`): one on this machine directly, one on another through
 //! the hub, as the chef reaches sessions. A dev says where it is with its ticket (its
 //! phase), and the ticket's card moves by that.
+//!
+//! The page shows the tickets on a calendar too: a ticket can be planned for a day, which
+//! starts nothing, and the user's own calendars are shown beside them ([`calendar`]).
 
 mod board;
+pub mod calendar;
 pub mod draft;
 #[cfg(unix)]
 mod reach;
@@ -700,6 +704,9 @@ pub struct Shop {
     path: PathBuf,
     hub: HubSettings,
     state: Mutex<State>,
+    /// The user's calendars, for the page alone. They have a lock of their own, so the board
+    /// goes on while a feed is slow.
+    calendars: calendar::Calendars,
     /// Counts changes; a tool that waits on a dev watches it.
     changes: watch::Sender<u64>,
     notify: Notify,
@@ -753,6 +760,7 @@ impl Shop {
     ) -> Result<Arc<Self>, String> {
         let board = Board::load(&path).map_err(|e| format!("{e:#}"))?;
         Ok(Arc::new(Self {
+            calendars: calendar::Calendars::beside(&path),
             path,
             hub,
             state: Mutex::new(State {
@@ -922,6 +930,7 @@ impl Shop {
     pub fn write_ticket(&self, request: &Value) -> Result<String, String> {
         let fields: Fields = serde_json::from_value(request.clone())
             .map_err(|e| format!("That ticket doesn't read: {e}"))?;
+        fields.check()?;
         let status = match arg(request, "status") {
             "" => None,
             text => {
@@ -1949,6 +1958,18 @@ impl Shop {
     }
 
     // ------------------------------------------------------------ the page's board
+
+    /// Answers one thing the page asks: what [`Self::op`] does, or something about the
+    /// calendars, whose answer has more to it than a line. The reply is whole, as it's sent.
+    pub async fn reply(self: &Arc<Self>, seq: u64, request: &Value) -> Value {
+        let done = if calendar::Calendars::has(arg(request, "op")) {
+            self.calendars.op(request).await
+        } else {
+            let said = self.op(request).await;
+            said.map(|message| json!({ "message": message }))
+        };
+        reply(seq, done)
+    }
 
     /// One thing the page's board asks for: `op` says what, the rest of `request` is its
     /// arguments. The answer is a line to show, or why it couldn't be done.
@@ -3227,6 +3248,17 @@ async fn launch(
     }
 }
 
+/// The reply to something the page asked, numbered `seq`: `message` and whatever goes with
+/// it in `done`, or why it couldn't be done.
+pub fn reply(seq: u64, done: Result<Value, String>) -> Value {
+    let ok = done.is_ok();
+    let mut reply = done.unwrap_or_else(|error| json!({ "error": error }));
+    reply["t"] = json!("factory_op");
+    reply["seq"] = json!(seq);
+    reply["ok"] = json!(ok);
+    reply
+}
+
 /// What a session started from this one is given to use `backend` too: `--backend`, and
 /// the login's directory where it isn't the CLI's default. Nothing with no backend, or one
 /// that isn't signed in (a session started in the background would stop at that, with no
@@ -3286,6 +3318,7 @@ fn ticket_view(ticket: &Ticket, here: bool) -> wire::Ticket {
         ship_plan: ticket.ship_plan.clone(),
         acceptance: ticket.acceptance.clone(),
         skip_review: ticket.skip_review,
+        day: ticket.day.clone(),
         description_html: String::new(),
         acceptance_html: String::new(),
         ship_plan_html: String::new(),

@@ -377,6 +377,8 @@ fn factory_messages() -> (Value, Value) {
             ticket("T-1", "Write the changelog", "backlog", 1),
             Ticket {
                 dev: "dev-1".into(),
+                // Planned for a day, which is fixed as the sample is checked in.
+                day: "2023-11-16".into(),
                 ..ticket("T-2", "Paginate search", "ready", 2)
             },
             Ticket {

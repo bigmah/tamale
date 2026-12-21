@@ -5017,7 +5017,7 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
         // What's lined up for a dev, on its line and on the ticket's.
         "next: T-3",
         "dev-1 · queued #1",
-        "10 tickets",
+        "13 tickets",
         "1 in review",
     ] {
         assert!(text.contains(shown), "no {shown:?} in:\n{text}");
@@ -5036,7 +5036,7 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
     );
     let view = app.web_view();
     assert!(view.status.factory);
-    assert_eq!(view.factory.as_ref().unwrap().tickets.len(), 10);
+    assert_eq!(view.factory.as_ref().unwrap().tickets.len(), 13);
     assert_eq!(view.reviews.len(), 1);
     assert_eq!(view.reviews[0].ticket, "T-1");
     drop(view);
@@ -5051,6 +5051,12 @@ async fn a_factory_shows_its_board_beside_a_welcome() {
         (&reply["seq"], &reply["ok"]),
         (&serde_json::json!(7), &serde_json::json!(true))
     );
+    // So is what it asks of the calendars, which comes beside the message.
+    let calendars = app
+        .factory_op(9, serde_json::json!({ "op": "calendars" }))
+        .await;
+    assert_eq!(calendars["message"], "3 calendars.");
+    assert_eq!(calendars["calendars"][0]["name"], "Work");
     let refused = app
         .factory_op(
             8,

@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::web::wire::Left;
@@ -90,6 +91,10 @@ pub struct Ticket {
     /// for. Off unless the user asked for it, and absent from the file while it's off.
     #[serde(skip_serializing_if = "is_false")]
     pub skip_review: bool,
+    /// The day it's planned for, `YYYY-MM-DD` where the factory runs; empty if none. It's a
+    /// plan and nothing more: nothing starts because of it, and its dev isn't told.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub day: String,
     pub status: Status,
     /// The dev it's assigned to, by its id here; empty if none.
     pub dev: String,
@@ -204,9 +209,30 @@ pub struct Fields {
     pub ship_plan: Option<String>,
     pub acceptance: Option<String>,
     pub skip_review: Option<bool>,
+    /// The day it's planned for (see [`Ticket::day`]); empty takes it off its day.
+    pub day: Option<String>,
 }
 
 impl Fields {
+    /// Why these can't be written to a ticket, if they can't: the day isn't one.
+    pub fn check(&self) -> Result<(), String> {
+        match self.day.as_deref().map(str::trim) {
+            None | Some("") => Ok(()),
+            Some(day) => date(day).map(|_| ()),
+        }
+    }
+
+    /// Whether these only plan a ticket (or take it off its day), which leaves the ticket
+    /// itself as it was.
+    fn only_plans(&self) -> bool {
+        self.day.is_some()
+            && *self
+                == Fields {
+                    day: self.day.clone(),
+                    ..Fields::default()
+                }
+    }
+
     fn apply(self, ticket: &mut Ticket) {
         let set = |slot: &mut String, value: Option<String>| {
             if let Some(value) = value {
@@ -219,6 +245,7 @@ impl Fields {
         set(&mut ticket.description, self.description);
         set(&mut ticket.ship_plan, self.ship_plan);
         set(&mut ticket.acceptance, self.acceptance);
+        set(&mut ticket.day, self.day);
         if let Some(repos) = self.repos {
             ticket.repos = repos
                 .iter()
@@ -438,17 +465,22 @@ impl Board {
         self.tickets.last()
     }
 
-    /// Rewrites the fields given of ticket `id`. Whether there was one.
+    /// Rewrites the fields given of ticket `id`. Whether there was one. Planning it for a
+    /// day isn't news of the ticket: `updated` stays, which orders the columns and says when
+    /// a done one was done.
     pub fn edit_ticket(&mut self, id: &str, fields: Fields, now: u64) -> bool {
         let Some(ticket) = self.ticket_mut(id) else {
             return false;
         };
         let title = ticket.title.clone();
+        let planned = fields.only_plans();
         fields.apply(ticket);
         if ticket.title.is_empty() {
             ticket.title = title;
         }
-        ticket.updated = now;
+        if !planned {
+            ticket.updated = now;
+        }
         true
     }
 
@@ -491,6 +523,16 @@ pub fn ticket_id(key: &str) -> String {
     } else {
         key.to_string()
     }
+}
+
+/// The calendar date `text` writes as `YYYY-MM-DD`, or why it's none.
+pub fn date(text: &str) -> Result<NaiveDate, String> {
+    let text = text.trim();
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        // As it's written, and no other way (`2026-1-2`): days are compared as text.
+        .filter(|day| day.to_string() == text)
+        .ok_or_else(|| format!("“{text}” isn't a day. Write one like 2026-12-24."))
 }
 
 /// The last part of a path.
@@ -770,6 +812,71 @@ mod tests {
         assert_eq!(ticket.repos, ["~/dev/api"]);
         assert_eq!((ticket.created, ticket.updated), (10, 20));
         assert!(!board.edit_ticket("9", Fields::default(), 20));
+    }
+
+    #[test]
+    fn a_ticket_is_planned_for_a_day_and_an_older_board_reads_and_saves_without_one() {
+        let dir = std::env::temp_dir().join(format!("tamale-board-{}", crate::session::new_id()));
+        let path = dir.join("factory").join("board.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = r#"{ "tickets": [{ "id": "T-1", "title": "Rate limits", "status": "done",
+            "created": 10, "updated": 15 }], "devs": [], "next_ticket": 1, "next_dev": 0 }"#;
+        std::fs::write(&path, old).unwrap();
+        let mut board = Board::load(&path).unwrap();
+        assert_eq!(board.tickets[0].day, "");
+        board.save(&path).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("\"day\""), "{written}");
+
+        let on = |day: &str| Fields {
+            day: Some(day.into()),
+            ..Fields::default()
+        };
+        // Set, moved, and left by an edit that doesn't give it. Planning it says nothing
+        // new of the ticket, which was done when it was.
+        assert!(board.edit_ticket("1", on("2026-12-24"), 20));
+        assert!(board.edit_ticket("1", on(" 2026-12-28 "), 21));
+        assert_eq!(
+            (board.tickets[0].day.as_str(), board.tickets[0].updated),
+            ("2026-12-28", 15)
+        );
+        assert!(board.edit_ticket("1", fields("Rate limits on search"), 22));
+        assert_eq!(
+            (board.tickets[0].day.as_str(), board.tickets[0].updated),
+            ("2026-12-28", 22)
+        );
+        // It's on disk, and goes to the trash and back with the ticket.
+        board.save(&path).unwrap();
+        let mut board = Board::load(&path).unwrap();
+        assert_eq!(board.tickets[0].day, "2026-12-28");
+        assert!(board.trash_ticket("1", 30));
+        assert_eq!(board.trashed("1").unwrap().day, "2026-12-28");
+        assert_eq!(board.restore_ticket("1", 40).unwrap().day, "2026-12-28");
+        // Its dev is told nothing of it.
+        assert!(!board.tickets[0].prompt().contains("2026-12-28"));
+        // Cleared, it's gone from the file too.
+        assert!(board.edit_ticket("1", on(""), 50));
+        assert_eq!(board.tickets[0].updated, 40);
+        let written = serde_json::to_string(&board).unwrap();
+        assert!(!written.contains("\"day\""), "{written}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_day_there_is_is_a_day() {
+        assert_eq!(date(" 2028-02-29 ").unwrap().to_string(), "2028-02-29");
+        for not in [
+            "2026-02-30",
+            "2026-13-01",
+            "2026-1-2",
+            "tomorrow",
+            "24.12.2026",
+            "2026-12-24T09:00",
+            "+2026-12-24",
+            "",
+        ] {
+            assert!(date(not).unwrap_err().contains("isn't a day"), "{not}");
+        }
     }
 
     #[test]

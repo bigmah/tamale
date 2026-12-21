@@ -206,6 +206,105 @@ fn a_ticket_is_written_assigned_and_moved_by_hand_until_a_dev_has_it() {
     assert_eq!(read.devs.len(), 1);
 }
 
+/// What the page asks to plan `ticket` for `day`, and the reply.
+async fn plan(bench: &Bench, ticket: &str, day: &str) -> Value {
+    let request = json!({ "op": "save", "ticket": ticket, "day": day });
+    bench.shop.reply(1, &request).await
+}
+
+#[tokio::test]
+async fn planning_a_ticket_for_a_day_changes_nothing_else_about_it() {
+    let bench = bench();
+    let dev = bench.dev("~/dev/api");
+    let busy = bench.ticket("Rate limits");
+    let queued = bench.ticket("Dark mode");
+    bench.shop.start_ticket(&busy, Some(&dev)).unwrap();
+    bench.running(&dev, true);
+    bench.says(&dev, &busy, "working", 1, "");
+    bench.shop.queue(&queued, Some(&dev), None).await.unwrap();
+    // Long enough ago that a change to it would show.
+    let as_it_was = {
+        let mut state = bench.shop.state.lock().unwrap();
+        for ticket in &mut state.board.tickets {
+            ticket.updated -= 1000;
+        }
+        state.board.clone()
+    };
+    let sent = bench.sent.lock().unwrap().len();
+    // The day aside, the board stays as it was, whatever the ticket is at: ready and in its
+    // dev's queue, or being worked on.
+    let without_days = || {
+        let mut board = bench.shop.state.lock().unwrap().board.clone();
+        for ticket in &mut board.tickets {
+            ticket.day.clear();
+        }
+        board
+    };
+    let day = |id: &str| {
+        let view = bench.shop.view();
+        let ticket = view.tickets.iter().find(|t| t.id == id).unwrap();
+        ticket.day.clone()
+    };
+    for id in [&busy, &queued] {
+        for to in ["2026-12-24", "2026-12-28", ""] {
+            assert_eq!(plan(&bench, id, to).await["ok"], true);
+            assert_eq!(day(id), to);
+            assert_eq!(without_days(), as_it_was, "{id} to {to:?}");
+        }
+    }
+    assert_eq!(bench.shop.view().devs[0].queue, [queued.as_str()]);
+    assert_eq!(bench.sent.lock().unwrap().len(), sent, "no dev hears of it");
+
+    // It's there when the factory starts again, and through the trash and back.
+    plan(&bench, &queued, "2026-12-24").await;
+    let read = Board::load(&bench.dir.join("board.json")).unwrap();
+    assert_eq!(read.ticket(&queued).unwrap().day, "2026-12-24");
+    bench.shop.delete_ticket(&queued).unwrap();
+    assert_eq!(bench.shop.view().trash[0].day, "2026-12-24");
+    bench.shop.restore_ticket(&queued).unwrap();
+    assert_eq!(day(&queued), "2026-12-24");
+    // A dev that's sent it isn't told the day.
+    bench.says(&dev, &busy, "failed", 1, "");
+    bench.running(&dev, false);
+    bench.says(&dev, &busy, "idle", 0, "");
+    bench.shop.start_ticket(&queued, Some(&dev)).unwrap();
+    assert!(!bench.last_sent().1.to_string().contains("2026-12-24"));
+    assert_eq!(day(&queued), "2026-12-24");
+}
+
+#[tokio::test]
+async fn a_day_that_isnt_one_is_refused_and_nothing_is_written() {
+    let bench = bench();
+    let ticket = bench.ticket("Rate limits");
+    plan(&bench, &ticket, "2026-12-24").await;
+    let before = bench.shop.state.lock().unwrap().board.clone();
+    for not in ["2026-02-30", "tomorrow", "2026-2-3"] {
+        let refused = plan(&bench, &ticket, not).await;
+        assert_eq!(
+            refused["error"],
+            format!("“{not}” isn't a day. Write one like 2026-12-24.")
+        );
+        // Not the rest of an edit either, nor a new ticket.
+        for request in [
+            json!({ "ticket": ticket, "day": not, "title": "Other", "status": "done" }),
+            json!({ "title": "New", "day": not }),
+        ] {
+            assert!(bench.shop.write_ticket(&request).is_err());
+        }
+    }
+    assert!(
+        bench
+            .shop
+            .write_ticket(&json!({ "ticket": ticket, "day": 3 }))
+            .is_err()
+    );
+    assert_eq!(bench.shop.state.lock().unwrap().board, before);
+    // A new one can be planned as it's written.
+    let request = json!({ "title": "New", "day": "2026-12-31" });
+    bench.shop.write_ticket(&request).unwrap();
+    assert_eq!(bench.shop.view().tickets[1].day, "2026-12-31");
+}
+
 #[test]
 fn starting_a_ticket_sends_it_to_its_dev_which_then_moves_it() {
     let bench = bench();
@@ -1597,4 +1696,69 @@ async fn a_queue_waits_for_a_dev_that_hasnt_been_heard_from() {
     assert_eq!(bench.tickets_sent(), ["T-1"]);
     bench.shop.heard(&dev, Heard::Approval(false));
     assert_eq!(bench.tickets_sent(), ["T-1", "T-2"]);
+}
+
+/// The factory that's looked at while its page is worked on has every case a calendar has
+/// to show, whatever day it's looked at.
+#[tokio::test]
+async fn the_stand_in_factory_has_tickets_and_meetings_around_today() {
+    let dir = std::env::temp_dir().join(format!("tamale-stand-in-{}", crate::session::new_id()));
+    let shop = Shop::stand_in(&dir, &std::env::temp_dir(), &"a".repeat(40), |_| {});
+    let today = calendar::today();
+    let day = |days: i64| (today + chrono::TimeDelta::days(days)).to_string();
+
+    let tickets = shop.view().tickets;
+    let planned = |status: &str, day: &str| {
+        let on = tickets
+            .iter()
+            .filter(|t| t.status == status && t.day == day);
+        on.count()
+    };
+    assert_eq!(planned("working", &day(0)), 1);
+    assert_eq!(planned("done", &day(-1)), 1);
+    assert_eq!(planned("backlog", &day(-2)), 1, "left over");
+    assert!(tickets.iter().filter(|t| t.day.is_empty()).count() >= 3);
+    let mut per_day = HashMap::new();
+    for ticket in tickets.iter().filter(|t| !t.day.is_empty()) {
+        *per_day.entry(ticket.day.as_str()).or_insert(0) += 1;
+    }
+    assert!(per_day.values().any(|n| *n >= 5), "{per_day:?}");
+    // Planning them left what's lined up as it was.
+    assert_eq!(shop.view().devs[0].queue, ["T-3"]);
+
+    let request = json!({ "op": "events", "from": day(-7), "to": day(7) });
+    let reply = shop.reply(1, &request).await;
+    assert_eq!(reply["today"], day(0));
+    let calendars: Vec<wire::Calendar> =
+        serde_json::from_value(reply["calendars"].clone()).unwrap();
+    let went: Vec<_> = (calendars.iter())
+        .map(|c| (c.name.as_str(), c.fetched > 0, c.error.is_some()))
+        .collect();
+    assert_eq!(
+        went,
+        [
+            ("Work", true, false),
+            ("Personal", true, false),
+            ("Team", false, true)
+        ]
+    );
+    let events: Vec<wire::Meeting> = serde_json::from_value(reply["events"].clone()).unwrap();
+    let called = |title: &str| -> Vec<&wire::Meeting> {
+        events.iter().filter(|event| event.title == title).collect()
+    };
+    assert_eq!(called("Standup").len(), 15);
+    let (review, interview) = (called("Design review")[0], called("Interview, backend")[0]);
+    assert!(review.start < interview.start && interview.start < review.end);
+    assert_eq!(called("Release day")[0].start, day(0));
+    let offsite = called("Offsite")[0];
+    assert_eq!(
+        (&offsite.start, &offsite.end, offsite.all_day),
+        (&day(1), &day(3), true)
+    );
+    let train = called("Night train")[0];
+    assert_eq!((&train.start[..10], &train.end[..10]), (&*day(4), &*day(5)));
+    assert_eq!(called("Call with the London office").len(), 1);
+    assert_eq!(called("Ben's birthday").len(), 1);
+    assert_eq!(called("Busy").len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

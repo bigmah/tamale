@@ -84,6 +84,7 @@
         "acceptance": "- It works\n- Tests pass",
         "acceptance_html": "<ul><li>It works</li><li>Tests pass</li></ul>",
         "created": 1700000002,
+        "day": "2023-11-16",
         "description": "Paginate search, as described.",
         "description_html": "<p>Paginate search, as described.</p>",
         "dev": "dev-1",

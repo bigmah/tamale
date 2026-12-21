@@ -1886,8 +1886,9 @@ fn fake_on_hub(server: &mut Server, label: Label) {
 
 /// A factory's page, on a board with tickets in every column and stand-in devs that go
 /// through the motions of a ticket (see `factory::stand_in`): start one, give a verdict,
-/// ask a question, and they answer a few seconds later. Prints `URL=<url>`, `OP=…` for
-/// what the board asks and `DEV … <- …` for what a dev is sent, and serves for
+/// ask a question, and they answer a few seconds later. Its calendars have made-up meetings
+/// around today. Prints `URL=<url>`, `OP=…` for what the board asks (but for a calendar's
+/// address, which is a secret) and `DEV … <- …` for what a dev is sent, and serves for
 /// TAMALE_FAKE_SECONDS (default 120). TAMALE_FAKE_EMPTY starts on an empty board.
 /// `cargo test --bin tamale fake_factory_page -- --ignored --nocapture`
 #[tokio::test]
@@ -1921,7 +1922,7 @@ async fn fake_factory_page() {
                 summary: String::new(),
                 description: "Look at the board".into(),
                 output: Some((
-                    "10 tickets (1 in review, 2 working, 3 ready, 2 in the backlog)".into(),
+                    "13 tickets (1 in review, 2 working, 3 ready, 5 in the backlog)".into(),
                     false,
                 )),
             },
@@ -2001,21 +2002,26 @@ async fn fake_factory_page() {
                     let replier = server.replier();
                     tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                        let reply = match crate::factory::draft::parse(&format!("```json\n{said}\n```")) {
-                            Ok(draft) if !note.contains("fail") => json!({ "t": "factory_op", "seq": seq, "ok": true, "message": "Drafted.", "draft": draft }),
-                            _ => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": "The draft didn't come back as a ticket. Try again, or write it here." }),
+                        let drafted = match crate::factory::draft::parse(&format!("```json\n{said}\n```")) {
+                            Ok(draft) if !note.contains("fail") => Ok(json!({ "message": "Drafted.", "draft": draft })),
+                            _ => Err("The draft didn't come back as a ticket. Try again, or write it here.".into()),
                         };
-                        replier.send(tab, reply.to_string());
+                        replier.send(tab, crate::factory::reply(seq, drafted).to_string());
                     });
                 }
                 WebEvent::FactoryOp { tab, seq, request } => {
-                    println!("OP={request}");
-                    let reply = match shop.op(&request).await {
-                        Ok(message) => json!({ "t": "factory_op", "seq": seq, "ok": true, "message": message }),
-                        Err(error) => json!({ "t": "factory_op", "seq": seq, "ok": false, "error": error }),
-                    };
-                    server.replier().send(tab, reply.to_string());
-                    server.sync(board(&entries, &shop));
+                    let mut told = request.clone();
+                    if told["url"].is_string() {
+                        told["url"] = "…".into();
+                    }
+                    println!("OP={told}");
+                    // On its own, as a session answers: a slow feed isn't the board's to wait
+                    // for. What changes on the board is synced as it's heard of above.
+                    let (shop, replier) = (shop.clone(), server.replier());
+                    tokio::spawn(async move {
+                        let reply = shop.reply(seq, &request).await;
+                        replier.send(tab, reply.to_string());
+                    });
                 }
                 WebEvent::Send(text) => println!("SEND={text:?}"),
                 _ => {}
