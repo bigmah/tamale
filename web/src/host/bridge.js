@@ -60,6 +60,7 @@
       hidden: document.hidden,
       width: window.innerWidth,
       height: window.innerHeight,
+      zone: -new Date().getTimezoneOffset(),
       boxes,
       gaps,
       tops,
@@ -70,13 +71,15 @@
   let told = null;
   const refresh = () => {
     const seen = snapshot();
-    told = [seen.hidden, seen.focus];
+    told = [seen.hidden, seen.focus, seen.zone];
     return tell("snapshot", seen, true);
   };
   // Whether the window can be seen, and has the focus, can change without an event the app
   // hears of (a webview isn't always told), and the app waits on them: checked now and then.
+  // So is the clock's zone, which summer time and a journey change.
   setInterval(() => {
-    if (!told || told[0] !== document.hidden || told[1] !== document.hasFocus()) refresh();
+    const now = [document.hidden, document.hasFocus(), -new Date().getTimezoneOffset()];
+    if (!told || now.some((is, i) => is !== told[i])) refresh();
   }, 1000);
 
   const keyOf = (ev) => {

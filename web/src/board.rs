@@ -14,7 +14,7 @@ use crate::host;
 use crate::wire::{Dev, Factory, FactoryDev, Ticket};
 
 /// How long the factory gets to answer the board. Starting a dev waits for it to come up.
-const OP_TIMEOUT: u64 = 30_000;
+pub(crate) const OP_TIMEOUT: u64 = 30_000;
 
 /// How long the factory gets to draft a ticket from a note: it may read the repository
 /// first (tamale's `factory::draft::TIMEOUT`, and a little for the way there and back).
@@ -793,8 +793,9 @@ impl App {
         self.board.write().devs_folded = host::store_get("devsFolded")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| self.media.peek().tight);
-        // The board is what a factory is for, so it's what its page opens on: the chat is
-        // a switch away, beside it or in its place.
+        self.set_up_calendar();
+        // The board, or its calendar, is what a factory is for, so it's what its page opens
+        // on: the chat is a switch away, beside it or in its place.
         self.set_view(View::Code, false);
     }
 

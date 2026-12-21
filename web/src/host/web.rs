@@ -193,6 +193,11 @@ pub fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 
+/// How far ahead of UTC the clock here is now, in minutes.
+pub fn zone() -> f64 {
+    -js_sys::Date::new_0().get_timezone_offset()
+}
+
 pub async fn sleep(ms: u64) {
     gloo_timers::future::TimeoutFuture::new(ms.min(u32::MAX as u64) as u32).await;
 }

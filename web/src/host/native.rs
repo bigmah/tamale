@@ -40,6 +40,8 @@ struct Seen {
     hidden: bool,
     width: f64,
     height: f64,
+    /// How far ahead of UTC its clock is, in minutes.
+    zone: f64,
     /// The boxes the app measures, by id: left, top, width, height.
     boxes: HashMap<String, (f64, f64, f64, f64)>,
     /// How far each scroller is from its end, by id.
@@ -57,6 +59,7 @@ impl Default for Seen {
             hidden: false,
             width: 1280.0,
             height: 860.0,
+            zone: 0.0,
             boxes: HashMap::new(),
             gaps: HashMap::new(),
             tops: HashMap::new(),
@@ -359,6 +362,11 @@ pub fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+/// How far ahead of UTC the clock here is now, in minutes, as the window has it.
+pub fn zone() -> f64 {
+    state(|s| s.seen.zone)
 }
 
 pub async fn sleep(ms: u64) {

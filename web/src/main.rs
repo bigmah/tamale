@@ -7,6 +7,7 @@
 
 mod app;
 mod board;
+mod calendar;
 mod conn;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop;

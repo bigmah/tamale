@@ -1,6 +1,7 @@
 //! The page: the top bar, the chat and the code side by side (or one of them), and the
 //! overlays.
 
+mod calendar;
 mod codebar;
 mod dock;
 pub(crate) mod factory;
@@ -73,7 +74,10 @@ fn start(mut app: App) {
         while let Some(event) = rx.next().await {
             match event {
                 HostEvent::Back => app.back(),
-                HostEvent::Wake => app.check_connection(),
+                HostEvent::Wake => {
+                    app.check_connection();
+                    app.look_at_clock();
+                }
                 HostEvent::Focus => app.focused(),
                 HostEvent::Media => {
                     let now = Media::now();
@@ -145,6 +149,7 @@ fn on_key(app: App, key: &Key) -> bool {
         || board.open.is_some()
         || board.draft.is_some()
         || board.devs
+        || app.calendars.peek().is_some()
         || app.inbox.peek().open.is_some();
     // A box open under the top bar has the keys first: Esc shuts it, and the effort
     // levels take the arrows, Enter and the digits.
@@ -173,6 +178,8 @@ fn on_key(app: App, key: &Key) -> bool {
             app.close_backends();
         } else if app.mcp.peek().open {
             app.close_mcp();
+        } else if app.calendars.peek().is_some() {
+            app.close_calendars();
         } else if board.repos.is_some() {
             app.close_repo_picker();
         } else if board.draft.is_some() {
@@ -359,6 +366,7 @@ fn Page() -> Element {
                 factory::EditorDialog {}
                 factory::DevsDialog {}
                 factory::TrashDialog {}
+                calendar::CalendarsDialog {}
             }
             if prs { prs::PullDialog {} }
             // A ticket's repositories in a factory, and in any session the directory

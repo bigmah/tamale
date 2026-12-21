@@ -6,6 +6,7 @@
 use dioxus::prelude::*;
 use serde_json::json;
 
+use super::calendar::{CalendarView, Switch};
 use super::panels::{Seam, Which};
 use super::thread::{Aside, Prose};
 use crate::app::{App, ago, spawn_session};
@@ -94,7 +95,7 @@ fn queue_hint(dev: &str, on: &str, ahead: usize) -> String {
 
 // ---------------------------------------------------------------- the board
 
-/// The board: the tickets in their columns, and the devs.
+/// The board: the tickets in their columns, or on the days of the calendar, and the devs.
 #[component]
 pub fn Board() -> Element {
     let app = use_context::<App>();
@@ -120,12 +121,13 @@ pub fn Board() -> Element {
     .filter(|(_, n, _)| *n > 0)
     .collect();
     let empty = loaded && factory.tickets.is_empty();
+    let calendar = app.calendar.read().shown;
     rsx! {
         div { class: "b-hdr",
             span { class: "b-mark", "🏭" }
-            span { class: "b-title", "Board" }
+            Switch {}
             if !factory.host.is_empty() {
-                span { class: "b-host", id: "b-host", title: "This factory's machine: its board, and the devs it starts, are for the work done here", {icon(I::Machine)} "{factory.host}" }
+                span { class: "b-host", id: "b-host", title: "This factory's machine: its board, and the devs it starts, are for the work done here", {icon(I::Machine)} span { "{factory.host}" } }
             }
             div { class: "b-stats", id: "b-stats",
                 for (st, n, label) in stats {
@@ -143,7 +145,9 @@ pub fn Board() -> Element {
                 span { "Ticket" }
             }
         }
-        if empty {
+        if calendar {
+            CalendarView { factory: factory.clone() }
+        } else if empty {
             div { class: "b-empty", id: "b-empty",
                 div { class: "b-empty-mark", "🏭" }
                 h2 { "Nothing on the board yet" }
@@ -273,9 +277,16 @@ fn SkipBadge(shipped: bool) -> Element {
     }
 }
 
-/// One ticket's card, with what can be done with it where it is.
+/// One ticket's card, with what can be done with it where it is. The calendar has it `slim`,
+/// for a day's column, and there any ticket can be dragged: its day is the user's to change
+/// whoever has it. `late` is what's said of one whose day has passed.
 #[component]
-fn Card(ticket: Ticket, changed: bool) -> Element {
+pub(super) fn Card(
+    ticket: Ticket,
+    changed: bool,
+    #[props(default)] slim: bool,
+    #[props(default)] late: Option<String>,
+) -> Element {
     let mut app = use_context::<App>();
     // How many times a new dev was picked: the picker is made again each time.
     let mut picks = use_signal(|| 0u32);
@@ -321,10 +332,10 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
         (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
     rsx! {
         div {
-            class: format!("tk st-{status}{}", if changed { " changed" } else { "" }),
+            class: format!("tk st-{status}{}{}", if changed { " changed" } else { "" }, if slim { " slim" } else { "" }),
             "data-id": "{id}",
             tabindex: "0",
-            draggable: if by_hand { "true" } else { "false" },
+            draggable: if by_hand || slim { "true" } else { "false" },
             onclick: move |_| app.open_ticket(&open_id),
             onkeydown: move |ev: Event<KeyboardData>| if ev.key() == Key::Enter { app.open_ticket(&key_id) },
             ondragstart: move |_| app.board.write().dragging = Some(drag_id.clone()),
@@ -341,6 +352,7 @@ fn Card(ticket: Ticket, changed: bool) -> Element {
                 }
             }
             div { class: "tk-title", "{ticket.title}" }
+            if let Some(late) = &late { div { class: "tk-late", title: "Planned for a day that has passed, and not done", {icon(I::History)} "{late}" } }
             if !note.is_empty() { div { class: "tk-note", "{note}" } }
             if !seen.step.is_empty() { div { class: "tk-step", span { class: "tk-spin" } span { "{seen.step}" } } }
             for warning in seen.warnings() {
@@ -680,6 +692,7 @@ fn DevPill(dev: FactoryDev, elsewhere: bool) -> Element {
     let app = use_context::<App>();
     let stands = standing(&dev);
     let takes = takes_dragged(&app);
+    let dragging = app.board.read().dragging.is_some();
     // How many of its elements what's dragged has entered and not left (see `DevCard`).
     let mut inside = use_signal(|| 0i32);
     use_effect(move || {
@@ -708,7 +721,8 @@ fn DevPill(dev: FactoryDev, elsewhere: bool) -> Element {
                 }
             },
             ondragover: move |ev| {
-                if takes {
+                // One that can't be queued can be dropped too, to be told why it can't.
+                if dragging {
                     ev.prevent_default();
                 }
             },
@@ -759,6 +773,7 @@ fn DevCard(
     let stands = standing(&dev);
     let takes = takes_dragged(&app);
     let dragged = app.board.read().dragging.clone();
+    let dragging = dragged.is_some();
     // Whether what's dragged is over the card: how many of its elements it has entered and
     // not left, since going from one to the next inside it is a leave and an enter. And
     // the row of its queue it's over, if it's over one.
@@ -813,7 +828,8 @@ fn DevCard(
                 }
             },
             ondragover: move |ev| {
-                if takes {
+                // One that can't be queued can be dropped too, to be told why it can't.
+                if dragging {
                     ev.prevent_default();
                     // Past the rows, it's the card it's over.
                     if row.peek().is_some() {

@@ -10,6 +10,7 @@ use futures_channel::oneshot;
 use serde_json::{Value, json};
 
 use crate::board::BoardUi;
+use crate::calendar::{CalendarUi, CalendarsUi};
 use crate::host::{self, Place};
 use crate::html;
 use crate::voice::Voice;
@@ -320,6 +321,8 @@ pub enum Layer {
     Devs,
     /// The factory's trash: tickets taken off the board.
     Trash,
+    /// The calendars a factory's page shows meetings of.
+    Calendars,
     /// A pull request, open over the inbox.
     Pull,
 }
@@ -423,6 +426,10 @@ pub struct App {
     /// What's open over the board, and the tickets that just moved.
     pub board: Signal<BoardUi>,
     pub tickets_changed: Signal<HashSet<String>>,
+    /// The board's tickets by their days, with the meetings beside them; and the calendars
+    /// those are from, while they're open.
+    pub calendar: Signal<CalendarUi>,
+    pub calendars: Signal<Option<CalendarsUi>>,
     /// Where a dev is with its ticket, in a dev.
     pub dev: Signal<Option<Dev>>,
     pub conn_view: Signal<ConnView>,
@@ -645,6 +652,8 @@ impl App {
             inbox: Signal::new(Default::default()),
             board: Signal::new(BoardUi::default()),
             tickets_changed: Signal::new(HashSet::new()),
+            calendar: Signal::new(CalendarUi::default()),
+            calendars: Signal::new(None),
             dev: Signal::new(None),
             conn_view: Signal::new(ConnView {
                 kind: "",
@@ -1503,6 +1512,7 @@ impl App {
             Some(Layer::RepoPicker) => self.close_repo_picker(),
             Some(Layer::Devs) => self.close_devs(),
             Some(Layer::Trash) => self.close_trash(),
+            Some(Layer::Calendars) => self.close_calendars(),
             Some(Layer::Pull) => self.close_pull(),
             None => {}
         }

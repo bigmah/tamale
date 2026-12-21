@@ -65,6 +65,7 @@ pub enum I {
     Pause,
     Down,
     Grip,
+    Calendar,
 }
 
 fn paths(i: I) -> &'static [&'static str] {
@@ -86,6 +87,11 @@ fn paths(i: I) -> &'static [&'static str] {
         I::Down => &["M8 3v10M3.5 8.5 8 13l4.5-4.5"],
         // Six dots to take hold of.
         I::Grip => &["M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01"],
+        // A month's page, with the two rings it hangs by.
+        I::Calendar => &[
+            "M3.25 3.5h9.5c.41 0 .75.34.75.75v8.5c0 .41-.34.75-.75.75h-9.5a.75.75 0 0 1-.75-.75v-8.5c0-.41.34-.75.75-.75Z",
+            "M2.5 6.75h11M5.5 2v2.75M10.5 2v2.75",
+        ],
         // Three dots, each a line too short to be anything else.
         I::More => &["M3.5 8h.01M8 8h.01M12.5 8h.01"],
         // Two screens side by side.

@@ -178,9 +178,11 @@ The queue is kept with the board, so it's still there after the factory restarts
 
 ## The board
 
-The factory's page opens on the board. The switch in the top bar shows the chat instead, or
-the two side by side; `⌘B` flips between the board and the chat. The iPhone app has a board
-of its own, with the same actions: see [The factory](ios.md#the-factory) there.
+The factory's page opens on the board, or on [the calendar](#the-calendar) if that's what
+you last had there: **Board / Calendar**, in its header, goes between the two. The switch in
+the top bar shows the chat instead, or the two side by side; `⌘B` flips between the board and
+the chat. The iPhone app has a board of its own, with the same actions: see [The
+factory](ios.md#the-factory) there.
 
 - **Columns**: Backlog, In progress, Review, Done. Drag a card between Backlog, In progress
   and Done, or use the buttons on it. A ticket only reaches Review through a dev.
@@ -293,6 +295,61 @@ request's number, whether a login exists, a picture kept in the repository.
 Any session's artifact can show one (the `PullRequest` component): ask "show me the pull
 request for this branch before you open it".
 
+## The calendar
+
+The board shows what there is to do. The calendar, the other half of the switch in the
+page's header, shows when: the same tickets on the days you plan them for, with your own
+meetings beside them, since those decide which day a ticket fits. Plan a little for each
+day, and on the day itself open the calendar, give each of today's tickets a dev and start
+it.
+
+A day is a plan and nothing more. **Nothing starts by itself** because its day has come, a
+dev isn't told the day, and a ticket keeps its place on the board and in a queue whatever
+day it's on.
+
+- **Plan a ticket** by dragging it onto a day: from **Unplanned**, the list of tickets that
+  aren't done and have no day, or from another day to move it. Drag it back to **Unplanned**
+  to take its day off. Any ticket can be moved like this, whoever has it and wherever it is
+  on the board.
+- **Start from there.** The cards are the board's: a backlog one has **Pick up**, a ready one
+  its dev picker and **Start** or **Queue**, and a click opens the ticket. The devs are along
+  the bottom and the trash is in the header, to drop a ticket on as from the board.
+- **A day** has its meetings, with the time they take in all, then its tickets: what waits on
+  you first, what's done last. Two meetings at the same time are counted once in that time,
+  and all-day ones aren't counted.
+- **Left over**, on today, has the tickets whose day has passed and that aren't done, with the
+  day each was for. They're marked on that day as well. Drag one onto today's own list, or
+  any other day, to plan it again.
+- **Week** and **Month** choose how much is shown. A month's day has as many tickets as fit
+  and says how many more there are; click the day to go to its week. **Today** comes back to
+  today. The page remembers which of the two you had, and always opens on today.
+- On a narrow screen the week is a day at a time, and **Unplanned** is a line under it that
+  unfolds.
+
+Days are those of the factory's machine, wherever you look from.
+
+### Your meetings
+
+**Calendars**, over the days, is where you add the calendars your meetings are in: a name, and
+the address of the calendar's ICS feed. Meetings are to look at. tamale only reads a
+calendar, and changes nothing in it.
+
+- **Google Calendar**: Settings → the calendar, under *Settings for my calendars* →
+  *Integrate calendar* → **Secret address in iCal format**.
+- **Outlook**, on the web: Settings → Calendar → *Shared calendars* → **Publish a calendar**,
+  then copy its **ICS** link.
+
+Each calendar has a colour. The factory asks for a feed again when it's been a quarter of an
+hour and the calendar is on your screen, or at once on **Refresh**. When one can't be read,
+**Calendars** has a mark, and says why inside; the meetings it had before stay. Google and
+Outlook can take a while themselves to put a new meeting in a feed.
+
+> [!WARNING]
+> Such an address is a secret: anyone who has it can read the calendar. tamale keeps it on
+> the factory's machine, in a file only you can read. It's never shown again, on the page or
+> anywhere else, and neither it nor your meetings are given to the factory's agent. If one
+> gets out, reset it where you got it, then remove the calendar here and add it again.
+
 ## Devs
 
 A dev is a tamale session in a repository, and works in that repository: start one in each
@@ -399,6 +456,9 @@ does the same from a script: `add`, `list`, `show`, `edit` and `rm`. See
 - The board is one file, `factory/board.json` beside your saved sessions, its trash in it. A
   machine has one factory, which is its only writer: tickets written from elsewhere are
   handed to it, or written while it isn't running, under its lock.
+- The day a ticket is planned for is on the board with it. The addresses of your calendars
+  are in a file of their own beside it, `factory/calendars.json`, that only you can read.
+  Meetings are kept in memory only, and asked for again once the factory restarts.
 - Stopping the factory keeps the board, and devs keep working. What they did while it was
   stopped shows when it's back.
 - A worker's branch is `tamale/<name>` and its worktree `.tamale/worktrees/<name>` in the
@@ -416,3 +476,7 @@ does the same from a script: `add`, `list`, `show`, `edit` and `rm`. See
   is busy.
 - The terminal's board panel shows each dev's queue; queueing and reordering are done on
   the page or by asking the factory.
+- The calendar is on the factory's page only: the iPhone app and the terminal's board panel
+  don't show it, or the day a ticket is planned for.
+- A ticket doesn't start on its day: you start it. It has a day and no time of day.
+- Calendars are only read: a ticket isn't put in yours.

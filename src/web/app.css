@@ -2865,6 +2865,207 @@ span.dc-chip { padding: 0; gap: 0; overflow: hidden; }
   .b-devs-hdr .k-stat.st-working { display: none; }
 }
 
+/* ---------- the factory's calendar ---------- */
+
+/* The board or the calendar, in the header they share: by their icons alone where there
+   isn't room for the words beside the rest of it (the chat may be next to it). */
+#board:not(.inbox) .b-hdr { container: b-hdr / inline-size; }
+@container b-hdr (max-width: 740px) {
+  .b-switch span { display: none; }
+}
+/* On a phone everything in it still fits: the machine's name gives way first. */
+@container b-hdr (max-width: 540px) {
+  .b-mark, #b-new span { display: none; }
+  .b-host { flex: 0 1 auto; min-width: 48px; }
+  .b-host span { overflow: hidden; text-overflow: ellipsis; }
+  .b-stats { flex: none; }
+}
+.viewsw.b-switch { margin-left: 0; }
+.b-switch button { min-width: 0; padding: 0 9px; font-size: 12.5px; font-weight: 600; }
+.b-switch svg { width: 13px; height: 13px; }
+
+/* The board's tickets by day: the ones with none beside the days, and a week of columns or
+   a month of cells. The devs stay under them. */
+.cal { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.cal-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; flex: none; padding: 10px 12px 0; }
+.cal-nav { display: flex; align-items: center; gap: 2px; }
+.cal-range { flex: 1 1 auto; min-width: 0; color: var(--fg-bright); font-size: 15px; font-weight: 620; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.cal-tools { display: flex; align-items: center; gap: 8px; }
+.viewsw.cal-span { margin-left: 0; }
+.cal-span button { padding: 0 10px; font-size: 12px; }
+.cal-tools .btn.sm { height: 28px; padding: 0 10px; }
+.cal-nav .btn.sm { height: 28px; padding: 0 11px; }
+.cal-refresh.on svg { animation: spin 800ms linear infinite; }
+.btn.sm.alert { border-color: var(--warn-line); }
+.cal-alert { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--modified); }
+.cal-problem { flex: none; padding: 7px 14px 0; color: var(--fg-dim); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.cal-body { flex: 1; min-height: 0; display: flex; gap: 8px; padding: 10px 12px 12px; }
+
+.cal-un { flex: 0 0 204px; }
+.cal .b-cards { padding: 2px 6px 8px; gap: 6px; scrollbar-width: thin; overscroll-behavior: contain; }
+.cal-un-fold { display: flex; align-items: center; gap: 8px; width: 100%; height: 100%; text-align: left; }
+.cal-un-fold svg { width: 12px; height: 12px; color: var(--fg-faint); transition: transform var(--quick) var(--ease); }
+.cal-un-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+/* A card as a day's column has room for it. */
+.tk.slim { gap: 4px; padding: 7px 8px 8px 11px; }
+.tk.slim .tk-title { font-size: 12.5px; }
+.tk.slim .tk-note { font-size: 11.5px; }
+/* What doesn't fit beside the rest goes under it, at the same edge. */
+.tk.slim .tk-foot { flex-wrap: wrap; justify-content: flex-end; }
+.tk.slim .tk-foot > .spacer { display: none; }
+.tk.slim .tk-foot > :first-child { margin-right: auto; }
+.tk.slim .tk-assign { flex: 1 1 100%; max-width: none; }
+.tk.slim .tk-queued { padding: 0 6px; font-size: 11px; }
+.tk.slim .tk-queued svg { display: none; }
+.tk.slim.st-done { background: none; }
+.tk.slim.st-done .tk-title { color: var(--fg-dim); font-weight: 450; }
+.tk.slim.st-done .tk-note { display: none; }
+/* Its day has passed: not a fault of anyone's, so it isn't red. */
+.tk-late { display: flex; align-items: center; gap: 5px; color: var(--modified); font-size: 11.5px; }
+.tk-late svg { width: 11px; height: 11px; }
+
+/* A week, a column to a day, Monday first. It goes sideways where it doesn't fit. */
+.cal-week { flex: 1; min-width: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(158px, 1fr); gap: 8px; overflow-x: auto; overscroll-behavior-x: contain; }
+.cal-day-hdr { flex: none; padding: 8px 8px 6px 10px; }
+.cal-day-name { display: flex; align-items: center; gap: 6px; min-height: 20px; white-space: nowrap; }
+.cal-date { color: var(--fg-bright); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* The days line up under their heads, once any of them has this. */
+.cal-week:has(.cal-busy) .cal-day-hdr { min-height: 52px; }
+.cal-busy { margin-top: 2px; color: var(--fg-dim); font-size: 11.5px; }
+.cal-day.today:not(.droppable) { border-color: var(--accent-line); }
+.cal-day.today .b-col-name { color: var(--accent); }
+.cal-day.today .cal-date { padding: 0 7px; border-radius: 999px; background: var(--accent); color: var(--on-accent); line-height: 20px; }
+
+/* A meeting has the colour of its calendar, none of which is a ticket's. It's to look at:
+   nothing happens to it here. */
+.cal-t0 { --cal: 79, 198, 208; }
+.cal-t1 { --cal: 236, 148, 210; }
+.cal-t2 { --cal: 190, 208, 98; }
+.cal-t3 { --cal: 214, 174, 136; }
+.cal-t4 { --cal: 136, 234, 192; }
+.cal-t5 { --cal: 212, 122, 226; }
+.cal-meet { display: flex; flex-direction: column; gap: 4px; flex: none; margin: 0 2px 4px; cursor: default; }
+.cal-all { padding: 1px 7px; border-radius: 4px; background: rgba(var(--cal), 0.17); color: rgb(var(--cal)); font-size: 11.5px; font-weight: 600; line-height: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-slot {
+  padding-left: 7px;
+  border-left: 2px solid rgb(var(--cal));
+  color: var(--fg);
+  font-size: 11.5px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.cal-when { color: rgb(var(--cal)); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* What wasn't done on its day, over what today has of its own. */
+.cal-left { display: flex; flex-direction: column; gap: 6px; flex: none; padding: 5px; margin: 0 -3px 2px; border: 1px solid rgba(226, 179, 76, 0.3); border-radius: var(--r); background: var(--warn-bg); }
+.cal-left h3 { display: flex; align-items: center; gap: 6px; color: var(--modified); font-size: 11.5px; font-weight: 650; }
+.cal-left h3 svg { width: 12px; height: 12px; }
+.cal-left h3 .b-col-n { margin-left: auto; }
+
+/* A month: whole weeks, as high as there's room for. The names stay as it's scrolled. */
+.cal-month { container: month / inline-size; flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: auto; grid-auto-rows: minmax(90px, 1fr); gap: 4px; overflow-y: auto; scroll-padding-top: 20px; scrollbar-width: thin; }
+.cm-name { position: sticky; top: 0; z-index: 1; padding: 0 0 3px 7px; background: var(--bg); color: var(--fg-dim); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.06em; }
+.cm-day { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 4px 5px; border: 1px solid var(--border-soft); border-radius: var(--r); background: var(--bg-1); overflow: hidden; cursor: pointer; transition: border-color var(--quick) var(--ease), background var(--quick) var(--ease); }
+.cm-day:hover { border-color: var(--line); }
+.cm-day.outside { background: none; }
+.cm-day.outside .cm-num { color: var(--fg-faint); font-weight: 500; }
+.cm-day.outside .cm-meet { color: var(--fg-faint); }
+.cm-day.outside .cm-chip { background: var(--bg-1); }
+.cm-day.outside .cm-title { color: var(--fg-dim); }
+.cm-day.today { border-color: var(--accent-line); }
+.cm-day.droppable { border-style: dashed; border-color: var(--line); }
+.cm-day.over { border-color: var(--accent); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg-1); }
+.cm-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 18px; flex: none; }
+.cm-num { padding: 0 3px; border-radius: 999px; color: var(--fg-bright); font-size: 12px; font-weight: 620; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cm-num:hover { color: var(--accent); }
+.cm-day.today .cm-num { min-width: 22px; padding: 0 6px; background: var(--accent); color: var(--on-accent); }
+.cm-meet { min-width: 0; color: var(--fg-dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.cm-left { display: flex; align-items: center; gap: 4px; flex: none; padding-left: 3px; color: var(--modified); font-size: 11px; line-height: 14px; white-space: nowrap; }
+.cm-left svg { width: 11px; height: 11px; }
+/* As many lines as fit are drawn (see `MonthDay`, which has these heights). */
+.cm-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+.cm-chip {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 5px 0 8px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  overflow: hidden;
+}
+.cm-chip::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--k-color, var(--line)); }
+.cm-chip:hover { background: var(--bg-4); }
+.cm-chip:focus-visible { outline-offset: -2px; }
+.cm-chip .tk-id { font-size: 10.5px; color: var(--fg-dim); }
+.cm-chip svg { width: 11px; height: 11px; margin-left: auto; color: var(--modified); }
+.cm-title { min-width: 0; color: var(--fg); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-chip.st-ready { --k-color: var(--fg-dim); }
+.cm-chip.st-working { --k-color: var(--accent); }
+.cm-chip.st-shipping { --k-color: var(--violet); }
+.cm-chip.st-review, .cm-chip.st-failed { --k-color: var(--deleted); }
+.cm-chip.st-review { background: rgba(224, 108, 117, 0.16); }
+.cm-chip.st-done { --k-color: var(--added); background: none; }
+.cm-chip.st-done .cm-title { color: var(--fg-dim); }
+.cm-more { flex: none; height: 18px; padding-left: 8px; color: var(--fg-dim); font-size: 11px; line-height: 18px; white-space: nowrap; }
+.cm-day.touch .cm-chip { height: 28px; }
+.cm-day.touch .cm-more { height: 28px; line-height: 28px; }
+
+/* Where a cell is about as wide as an id (a phone, or with the chat beside it), that's what
+   its tickets are, and the meetings' time goes under their count. */
+@container month (max-width: 640px) {
+  .cm-name { padding-left: 4px; font-size: 10px; letter-spacing: 0.02em; }
+  .cm-day { padding: 3px 2px; border-radius: 5px; }
+  .cm-top { flex-wrap: wrap; gap: 0 2px; }
+  .cm-meet { display: contents; color: var(--fg-dim); font-size: 10px; }
+  .cm-sep { display: none; }
+  .cm-n { padding-right: 3px; }
+  .cm-time { flex: 1 0 100%; padding-left: 3px; white-space: nowrap; }
+  .cm-left span { display: none; }
+  .cm-chip { gap: 2px; padding: 0 3px 0 7px; }
+  .cm-title { display: none; }
+  .cm-more { padding-left: 3px; font-size: 10.5px; }
+}
+
+/* The calendars that are read. */
+.cal-swatch { flex: none; width: 11px; height: 11px; border-radius: 3px; background: rgb(var(--cal)); }
+.cals-sure { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cals-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.cals-name { flex: 1 1 120px; }
+.cals-url { flex: 3 1 240px; }
+.cals-form .btn { height: 32px; }
+#calendars .dv-hint b { color: var(--fg-dim); font-weight: 600; }
+
+@media (pointer: coarse) {
+  .b-switch button { min-width: 40px; }
+  .cal-nav .btn.sm, .cal-tools .btn.sm { height: 34px; }
+  .cal-nav .iconbtn { width: 36px; height: 36px; }
+  .cm-num { min-width: 30px; line-height: 24px; text-align: left; }
+  .cm-day.today .cm-num { min-width: 30px; text-align: center; }
+  .cal-month { grid-auto-rows: minmax(128px, 1fr); }
+  .cals-form .btn, .cals-form input { height: 40px; }
+}
+
+@media (max-width: 760px) {
+  .cal-bar { gap: 8px; padding: 8px 10px 0; }
+  .cal-range { font-size: 14px; }
+  .cal-tools { flex: 1 1 100%; }
+  .cal-tools .btn.sm:first-of-type { margin-left: auto; }
+  /* A day to a screen, with the ones that have none in a line under it. */
+  .cal-body { flex-direction: column; padding: 8px 10px 10px; }
+  .cal-un { order: 1; flex: none; max-height: 46%; }
+  .cal-un .b-col-hdr { padding-left: 8px; }
+  .cal-week { grid-auto-columns: 100%; }
+  .cal-month { gap: 2px; }
+}
+
 /* ---------- pull requests ---------- */
 
 /* The inbox of pull requests (src/prs.rs): the same page in violet, with the list where a
