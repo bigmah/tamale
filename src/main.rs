@@ -16,6 +16,7 @@ mod dirs;
 mod factory;
 mod isolation;
 mod permissions;
+mod power;
 mod prs;
 #[cfg(unix)]
 mod remote;
@@ -286,6 +287,8 @@ async fn start(cli: cli::Cli) -> Result<()> {
             config: settings.turn_config(0),
             workspace,
         };
+        let mut awake = power::Awake::default();
+        awake.keep(settings.agent.keep_awake);
         return print_mode(backend, turn, ctx, cli.yes).await;
     }
 
@@ -709,8 +712,11 @@ async fn run(
     let mut web_dirty = false;
     let mut next_web = tokio::time::Instant::now();
 
+    let mut awake = power::Awake::default();
+
     let result = async {
         while !app.should_quit {
+            awake.keep(app.keeps_awake());
             screen.sync(&mut app);
             if app.should_quit {
                 break;

@@ -71,6 +71,30 @@ public struct Factory: Codable, Equatable, Sendable {
         return out
     }
 
+    /// The repositories the board's tickets are for, by name, and last the tickets with none:
+    /// the order every section has them in, as on the web board.
+    public func repos() -> [BoardRepo] {
+        let keys = Set(tickets.map(\.repoKey))
+        func tail(_ key: String, _ parts: Int) -> String {
+            key.split(separator: "/").suffix(parts).joined(separator: "/")
+        }
+        return keys.map { key in
+            let short = tail(key, 1)
+            let shared = keys.filter { tail($0, 1) == short }.count > 1
+            return BoardRepo(id: key, name: key.isEmpty ? "No repository" : tail(key, shared ? 2 : 1))
+        }
+        .sorted { ($0.id.isEmpty ? 1 : 0, $0.name.lowercased(), $0.id) < ($1.id.isEmpty ? 1 : 0, $1.name.lowercased(), $1.id) }
+    }
+
+    /// A section's tickets by the repository they're for, those it has any of.
+    public func byRepo(_ statuses: [String]) -> [(repo: BoardRepo, tickets: [Ticket])] {
+        let all = column(statuses)
+        return repos().compactMap { repo in
+            let of = all.filter { $0.repoKey == repo.id }
+            return of.isEmpty ? nil : (repo, of)
+        }
+    }
+
     /// Devs by the machine they run on: the factory's own first, then the others by name.
     public static func byMachine(_ devs: [FactoryDev], this: String) -> [(host: String, devs: [FactoryDev])] {
         var machines: [(host: String, devs: [FactoryDev])] = []
@@ -84,6 +108,29 @@ public struct Factory: Codable, Equatable, Sendable {
         return machines.sorted { a, b in
             (a.host != this ? 1 : 0, a.host) < (b.host != this ? 1 : 0, b.host)
         }
+    }
+}
+
+/// A repository with tickets on the board.
+public struct BoardRepo: Identifiable, Equatable, Sendable {
+    /// Its path, written one way however the tickets have it. Empty for the tickets that name
+    /// no repository.
+    public var id: String
+    /// Its folder, with the one that's in where two are called the same.
+    public var name: String
+}
+
+extension Ticket {
+    /// The repository it goes under: the first it names. `~/dev/api/` is `/Users/me/dev/api`,
+    /// since a factory's tickets are for its own machine and user.
+    var repoKey: String {
+        var path = repos.lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+        while path.hasSuffix("/") { path.removeLast() }
+        for homes in ["/Users/", "/home/"] where path.hasPrefix(homes) {
+            let rest = path.dropFirst(homes.count)
+            if let slash = rest.firstIndex(of: "/") { return "~" + rest[slash...] }
+        }
+        return path
     }
 }
 
@@ -297,6 +344,12 @@ public struct Asked: Codable, Equatable, Sendable {
         answer = c.get(.answer, nil as String?)
         html = c.get(.html, "")
         error = c.get(.error, false)
+    }
+
+    /// The answer's markdown and its artifacts, as a review's `prose` has them.
+    public var prose: (markdown: String, artifacts: [ArtifactBlock]) {
+        if !html.isEmpty { return HTMLText.markdown(from: html) }
+        return (answer ?? "", [])
     }
 }
 

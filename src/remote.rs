@@ -26,6 +26,8 @@ use crate::web::{Approval, Status, wire};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const PING: Duration = Duration::from_secs(25);
+/// How long the hub, which answers every ping, may say nothing before it counts as gone.
+const SILENT_FOR: Duration = Duration::from_secs(75);
 const MAX_RETRY: Duration = Duration::from_secs(5);
 /// Largest `/web` message taken from a session.
 const MAX_MESSAGE: usize = 64 << 20;
@@ -320,12 +322,17 @@ async fn connection(
     };
     let mut ping = tokio::time::interval(PING);
     ping.tick().await;
+    // A connection that died without a word (this machine slept, or its network changed)
+    // would otherwise be waited on for good.
+    let mut sleeps = crate::power::Sleeps::new();
+    let mut heard = tokio::time::Instant::now();
     let mut handshake: Option<e2e::Handshake> = None;
     let mut channel: Option<e2e::Channel> = None;
     const BROKEN: &str = "The encrypted connection broke.";
     loop {
         tokio::select! {
             frame = socket.next() => {
+                heard = tokio::time::Instant::now();
                 let text = match frame {
                     Some(Ok(Message::Text(text))) => text,
                     Some(Ok(Message::Close(close))) => {
@@ -394,7 +401,11 @@ async fn connection(
                     return Ended::Retry("The connection dropped.".into());
                 }
             }
+            _ = sleeps.woke() => return Ended::Retry("This machine was asleep.".into()),
             _ = ping.tick() => {
+                if heard.elapsed() > SILENT_FOR {
+                    return Ended::Retry("The hub stopped answering.".into());
+                }
                 if socket.send(Message::Ping(Default::default())).await.is_err() {
                     return Ended::Retry("The connection dropped.".into());
                 }
@@ -537,7 +548,11 @@ where
 {
     for sealed in channel.seal(message).map_err(|_| ())? {
         let frame = json!({ "t": "box", "m": sealed }).to_string();
-        socket.send(Message::text(frame)).await.map_err(|_| ())?;
+        // On a connection that's dead a send can wait for as long as an answer.
+        tokio::time::timeout(TIMEOUT, socket.send(Message::text(frame)))
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
     }
     Ok(())
 }

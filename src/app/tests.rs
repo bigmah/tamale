@@ -2866,8 +2866,16 @@ async fn web_sessions_ask_for_artifacts_but_show_the_prompt_as_typed() {
     app.task.take().unwrap().abort();
     app.on_agent(app.turn, AgentEvent::Done);
 
+    // The desktop app's page opens a session without that: it's read in a page all the same.
     app.set_web_session(false);
     app.web_send("and now?".into());
+    assert!(last_prompt(&app).contains("info string is exactly `openui`"));
+    app.task.take().unwrap().abort();
+    app.on_agent(app.turn, AgentEvent::Done);
+
+    // What's typed in the terminal is read there.
+    app.input = "and here?".into();
+    app.submit();
     assert!(!last_prompt(&app).contains("info string is exactly `openui`"));
     app.task.take().unwrap().abort();
     app.on_agent(app.turn, AgentEvent::Done);

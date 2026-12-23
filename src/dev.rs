@@ -152,7 +152,7 @@ pub fn note(name: &str, args: &Value) -> Result<(Note, &'static str), String> {
                 Note::Review { headline },
                 "The ticket is up for review. Now write the review as your reply and end \
                  your turn (where your instructions have the web UI's artifact guide, as an \
-                 artifact after a two-sentence summary, with any pull request a go opens as a \
+                 artifact and nothing else, with any pull request a go opens as a \
                  `PullRequest` in it). The user's verdict arrives as the \
                  next message: a go to ship, or a no go with feedback. (For a ticket that \
                  ships without review, the go follows at once.)",
@@ -303,8 +303,8 @@ Go on from there as it says, and have it reviewed again before it ships.\n",
     if web_ui {
         prompt.push_str(
             "- The review is read in a page, beside the change itself. Whatever its length, \
-give it as two sentences that say where things stand, then one artifact (an OpenUI Lang \
-document, as the artifact guide above describes) with the rest: what changed; it working, as \
+give it as one artifact and nothing else (an OpenUI Lang document, as the artifact guide above \
+describes). Its header says where things stand, and then come what changed; it working, as \
 the `Image`s and `Video`s of the worker's screenshots and recordings, each captioned and by \
 the criterion it shows met (the user decides on what they can see, so these come before the \
 detail); a table of the acceptance criteria with whether each is met and how it was checked; \
@@ -426,7 +426,7 @@ mod tests {
         assert!(prompt.contains("ask_user"));
         // Read in a page, the review comes as an artifact.
         assert!(!prompt.contains("one artifact"));
-        assert!(system_prompt(&workspace, true).contains("then one artifact"));
+        assert!(system_prompt(&workspace, true).contains("as one artifact and nothing else"));
         // What can be seen is shown: asked of the worker, and put in the review.
         assert!(prompt.contains("screenshots") && prompt.contains("mktemp -d"));
         assert!(system_prompt(&workspace, true).contains("`Image`s and `Video`s"));

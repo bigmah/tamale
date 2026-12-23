@@ -9,6 +9,7 @@ use rig_core::streaming::StreamedAssistantContent;
 use tokio::sync::mpsc;
 
 use super::{AgentEvent, TurnConfig};
+use crate::power::{self, Late, Patience, Sleeps};
 
 pub(super) struct Response {
     pub choice: Vec<AssistantContent>,
@@ -16,7 +17,9 @@ pub(super) struct Response {
     pub finish_reason: Option<FinishReason>,
 }
 
-/// One completion request, retried with exponential backoff on transient errors.
+/// One completion request, retried with exponential backoff on transient errors. One that
+/// was lost to the machine's sleep, or to a network that's gone, is asked again for as long
+/// as [`Patience`] has, which leaves the ordinary attempts as they were.
 pub(super) async fn request<M>(
     model: &M,
     preamble: &str,
@@ -29,12 +32,50 @@ pub(super) async fn request<M>(
 where
     M: CompletionModel + Clone,
 {
+    let asked = Asked {
+        preamble,
+        tool_defs,
+        history,
+        config,
+        stream_text,
+    };
+    request_through(model, asked, Sleeps::new(), tx).await
+}
+
+/// What a request asks of the model.
+#[derive(Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub preamble: &'a str,
+    pub tool_defs: &'a [ToolDefinition],
+    pub history: &'a [Message],
+    pub config: TurnConfig,
+    pub stream_text: bool,
+}
+
+/// [`request`], on a machine whose sleeps `sleeps` tells of.
+pub(super) async fn request_through<M>(
+    model: &M,
+    asked: Asked<'_>,
+    mut sleeps: Sleeps,
+    tx: &mpsc::UnboundedSender<AgentEvent>,
+) -> anyhow::Result<Response>
+where
+    M: CompletionModel + Clone,
+{
+    let Asked {
+        preamble,
+        tool_defs,
+        history,
+        config,
+        stream_text,
+    } = asked;
     let (prompt, rest) = history
         .split_last()
         .ok_or_else(|| anyhow::anyhow!("empty history"))?;
 
     let mut attempt = 0;
     let timeout = Duration::from_secs(config.limits.request_timeout_secs);
+    let mut patience = Patience::default();
     loop {
         let result = async {
             let opening = model
@@ -49,13 +90,13 @@ where
                 })
                 .additional_params(config.reasoning.params())
                 .stream();
-            let mut stream = tokio::time::timeout(timeout, opening)
+            let mut stream = power::timeout(&mut sleeps, timeout, opening)
                 .await
-                .map_err(|_| timeout_error(timeout))??;
+                .map_err(|late| late_error(late, timeout))??;
             let mut content_error = None;
-            while let Some(item) = tokio::time::timeout(timeout, stream.next())
+            while let Some(item) = power::timeout(&mut sleeps, timeout, stream.next())
                 .await
-                .map_err(|_| timeout_error(timeout))?
+                .map_err(|late| late_error(late, timeout))?
             {
                 match item {
                     Ok(StreamedAssistantContent::Text(t)) if stream_text => {
@@ -91,28 +132,65 @@ where
         }
         .await;
 
-        match result {
-            Ok(r) => return Ok(r),
-            Err(e) if attempt < config.limits.max_retries && is_retryable(&e) => {
-                attempt += 1;
-                let delay = retry_delay(&e, attempt);
-                let _ = tx.send(AgentEvent::Retry {
-                    attempt,
-                    delay,
-                    error: short_error(&e),
-                });
-                tokio::time::sleep(delay).await;
+        let e = match result {
+            Ok(r) => {
+                patience.answered();
+                return Ok(r);
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => e,
+        };
+        if sleeps.any() {
+            patience.slept();
         }
+        if config.limits.max_retries > 0
+            && let Some(delay) = unanswered(&e).and_then(|said| patience.lost(&said))
+        {
+            let _ = tx.send(AgentEvent::Retry {
+                attempt: patience.tries(),
+                delay,
+                error: short_error(&e),
+            });
+            tokio::time::sleep(delay).await;
+            continue;
+        }
+        if attempt >= config.limits.max_retries || !is_retryable(&e) {
+            return Err(e.into());
+        }
+        attempt += 1;
+        let delay = retry_delay(&e, attempt);
+        let _ = tx.send(AgentEvent::Retry {
+            attempt,
+            delay,
+            error: short_error(&e),
+        });
+        tokio::time::sleep(delay).await;
     }
 }
 
-fn timeout_error(timeout: Duration) -> CompletionError {
-    CompletionError::ProviderError(format!(
-        "no response event received for {}s (request timeout)",
-        timeout.as_secs()
-    ))
+fn late_error(late: Late, timeout: Duration) -> CompletionError {
+    CompletionError::ProviderError(match late {
+        Late::Slept => power::SLEPT.into(),
+        Late::Limit => format!(
+            "no response event received for {}s (request timeout)",
+            timeout.as_secs()
+        ),
+    })
+}
+
+/// What went wrong with a request that wasn't answered at all, with every cause given for
+/// it. `None` for one that was answered, whatever with.
+fn unanswered(e: &CompletionError) -> Option<String> {
+    if e.provider_response_status().is_some() || e.provider_response_body().is_some() {
+        return None;
+    }
+    let mut said = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        said.push_str(": ");
+        said.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    Some(said)
 }
 
 fn is_retryable(e: &CompletionError) -> bool {

@@ -113,6 +113,8 @@ pub struct AgentSettings {
     pub auto_compact_percent: u8,
     pub max_retries: u32,
     pub request_timeout_secs: u64,
+    /// Whether the machine is kept awake while there's work (see [`crate::power::Awake`]).
+    pub keep_awake: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

@@ -1,4 +1,4 @@
-//! The artifacts a reply may end in: OpenUI Lang documents (see the `openui` crate) that
+//! The artifacts replies are made of in a page: OpenUI Lang documents (see the `openui` crate) that
 //! the page draws with its own components. Here: what asks the model for them, the store
 //! that gives each finished one the id it's kept by, the page that shows one in a tab of
 //! its own, and the files a session saves them as.
@@ -12,15 +12,21 @@ use serde_json::{Value, json};
 
 use super::render;
 
-/// Added to every prompt during a web session: a reminder of the reply's shape. The design
+/// Added to every prompt whose reply is read in a page: a reminder of the reply's shape. The
 /// guide itself is in the system prompt (see [`artifact_guide`]).
 pub const ARTIFACT_PROMPT: &str = "\n\n<web-ui>Reply for tamale's web UI: do the work with \
-tools as usual, then keep the reply brief: a few sentences, or a short list of at most 10 \
-items. If the full answer is longer than that (more than 10 findings, steps, files, changes \
-or options, or tables, diagrams, charts or long code), write a summary of at most three \
-sentences and put the full answer in one OpenUI Lang document in a fenced block whose info \
-string is exactly `openui`, using only the components in the artifact guide in your \
-instructions. To revise an earlier artifact, send the whole updated document.</web-ui>";
+tools as usual, then reply with one artifact and nothing else, however short the answer is: one \
+OpenUI Lang document in a fenced block whose info string is exactly `openui`, using only the \
+components in the artifact guide in your instructions, with no text before or after the block. \
+A short answer is a small artifact: a Card with the answer in it, and no padding. To revise an \
+earlier artifact, send the whole updated document.</web-ui>";
+
+/// The line about replies in the instructions of an agent whose replies are read in a page,
+/// in place of the one that has them written as markdown.
+pub const REPLY_RULE: &str = "- Your reply, when the work is done, is always one artifact and \
+nothing else, however short the answer: the artifact guide below says how. Only what you say \
+between tool calls, while you're still working, is plain text: a line at most, and none where \
+there's nothing to tell.\n";
 
 /// The built-in artifact guide; `~/.config/tamale/artifacts.md` replaces its prose. The
 /// component reference is always tamale's own (see [`openui::library::reference`]).
@@ -102,9 +108,9 @@ pub enum ToolCall {
 const TOOL_GUIDE_PREFACE: &str = "This is tamale's artifact guide. It's written for replies \
 that carry their artifact themselves, so read it with these differences: here the artifact \
 goes in this tool's `document` argument, the program alone with no code fence, wherever the \
-guide says to write a fenced `openui` block; make one because the user asked for it, not \
-because an answer is long; and the few sentences the guide puts before the artifact go in \
-your reply after the call, without repeating what the artifact shows.";
+guide says to write a fenced `openui` block; make one because the user asked for it, not for \
+every reply, which the guide asks for only where replies are read in a page; and end your turn \
+with a sentence of plain text after the call, without repeating what the artifact shows.";
 
 /// Reads a call to [`TOOL`]. `guided` is whether the turn's instructions carry the guide
 /// already.

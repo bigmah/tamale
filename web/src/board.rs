@@ -53,6 +53,8 @@ pub struct BoardUi {
     pub trash: bool,
     /// Whether the devs under the columns are folded down to a line.
     pub devs_folded: bool,
+    /// The repositories whose tickets are folded away, by [`Repo::key`].
+    pub repos_folded: Vec<String>,
 }
 
 /// What of an open ticket is on screen when it has a change to read: the dev's review, the
@@ -407,11 +409,83 @@ pub fn column<'a>(factory: &'a Factory, statuses: &[&str]) -> Vec<&'a Ticket> {
     tickets
 }
 
+/// A repository with tickets on the board.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Repo {
+    /// Its path, written one way however the tickets have it. Empty for the tickets that
+    /// name no repository.
+    pub key: String,
+    /// What its heading says: its folder, with the one that's in where two are called the
+    /// same.
+    pub name: String,
+}
+
+/// What [`Repo::key`] a ticket goes under: `~/dev/api/` is `/Users/me/dev/api`, since a
+/// factory's tickets are for its own machine and user.
+fn repo_key(ticket: &Ticket) -> String {
+    let path = first_repo(ticket).unwrap_or_default();
+    let path = path.trim_end_matches('/');
+    let home = ["/Users/", "/home/"].iter().find_map(|homes| {
+        let (_, rest) = path.strip_prefix(homes)?.split_once('/')?;
+        Some(format!("~/{rest}"))
+    });
+    home.unwrap_or_else(|| path.to_string())
+}
+
+/// The repositories the board's tickets are for, by name, and last the tickets with none:
+/// the order every column has them in.
+pub fn repos(factory: &Factory) -> Vec<Repo> {
+    let mut keys: Vec<String> = factory.tickets.iter().map(repo_key).collect();
+    keys.sort();
+    keys.dedup();
+    let tail = |key: &str, parts: usize| {
+        let mut last: Vec<&str> = key.rsplit('/').take(parts).collect();
+        last.reverse();
+        last.join("/")
+    };
+    let mut repos: Vec<Repo> = keys
+        .iter()
+        .map(|key| {
+            let short = tail(key, 1);
+            let shared = keys.iter().filter(|k| tail(k, 1) == short).count() > 1;
+            let name = match (key.is_empty(), shared) {
+                (true, _) => "No repository".into(),
+                (_, true) => tail(key, 2),
+                (_, false) => short,
+            };
+            Repo {
+                key: key.clone(),
+                name,
+            }
+        })
+        .collect();
+    repos.sort_by_key(|repo| (repo.key.is_empty(), repo.name.to_lowercase()));
+    repos
+}
+
+/// One column's tickets by the repository they're for, those it has any of. Within one
+/// they're as [`column`] has them.
+pub fn by_repo<'a>(factory: &'a Factory, statuses: &[&str]) -> Vec<(Repo, Vec<&'a Ticket>)> {
+    let tickets = column(factory, statuses);
+    repos(factory)
+        .into_iter()
+        .map(|repo| {
+            let of = tickets.iter().copied().filter(|t| repo_key(t) == repo.key);
+            let of = of.collect();
+            (repo, of)
+        })
+        .filter(|(_, of): &(Repo, Vec<&Ticket>)| !of.is_empty())
+        .collect()
+}
+
 /// The tickets beside `id` in its column, as the column lists them: the one before it and
 /// the one after, to go to without closing the one that's open.
 pub fn neighbors(factory: &Factory, id: &str) -> (Option<String>, Option<String>) {
     for (_, _, statuses) in COLUMNS {
-        let tickets = column(factory, statuses);
+        let tickets: Vec<&Ticket> = by_repo(factory, statuses)
+            .into_iter()
+            .flat_map(|(_, of)| of)
+            .collect();
         if let Some(at) = tickets.iter().position(|t| t.id == id) {
             let beside =
                 |at: Option<usize>| at.and_then(|at| tickets.get(at)).map(|t| t.id.clone());
@@ -793,6 +867,9 @@ impl App {
         self.board.write().devs_folded = host::store_get("devsFolded")
             .and_then(|v| v.as_bool())
             .unwrap_or_else(|| self.media.peek().tight);
+        self.board.write().repos_folded = host::store_get("reposFolded")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
         self.set_up_calendar();
         // The board, or its calendar, is what a factory is for, so it's what its page opens
         // on: the chat is a switch away, beside it or in its place.
@@ -1005,6 +1082,21 @@ impl App {
     pub fn fold_devs(mut self, folded: bool) {
         self.board.write().devs_folded = folded;
         host::store_set("devsFolded", &json!(folded));
+    }
+
+    /// Folds a repository's tickets away in every column, or has them back, and keeps which.
+    pub fn fold_repo(mut self, key: &str) {
+        let folded = {
+            let folded = &mut self.board.write().repos_folded;
+            match folded.iter().position(|k| k == key) {
+                Some(at) => {
+                    folded.remove(at);
+                }
+                None => folded.push(key.to_string()),
+            }
+            folded.clone()
+        };
+        host::store_set("reposFolded", &json!(folded));
     }
 
     pub fn close_ticket(mut self) {
@@ -1895,6 +1987,68 @@ mod tests {
         assert_eq!(beside("T-4"), ("T-5".into(), "T-3".into()));
         assert_eq!(beside("T-7"), (String::new(), String::new()));
         assert_eq!(beside("T-99"), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn a_columns_tickets_are_together_by_repository_in_the_same_order_everywhere() {
+        let of = |id: &str, status: &str, created: u64, repo: &str| Ticket {
+            repos: vec![repo.into()],
+            ..ticket(id, status, created, created)
+        };
+        let factory = Factory {
+            tickets: vec![
+                of("T-1", "backlog", 1, "~/dev/web"),
+                of("T-2", "backlog", 2, ""),
+                of("T-3", "backlog", 3, "/Volumes/SD1/API/"),
+                of("T-4", "backlog", 4, "/Users/me/dev/web/"),
+                of("T-5", "ready", 5, "~/dev/web"),
+                of("T-6", "working", 6, "/Volumes/SD1/API"),
+                of("T-7", "working", 7, "~/dev/web"),
+            ],
+            ..Factory::default()
+        };
+        let shown = |factory: &Factory, statuses: &[&str]| -> Vec<(String, Vec<String>)> {
+            by_repo(factory, statuses)
+                .into_iter()
+                .map(|(repo, of)| (repo.name, of.iter().map(|t| t.id.clone()).collect()))
+                .collect()
+        };
+        let group = |name: &str, ids: &[&str]| {
+            (
+                name.to_string(),
+                ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            shown(&factory, COLUMNS[0].2),
+            [
+                group("API", &["T-3"]),
+                // One path, written three ways.
+                group("web", &["T-1", "T-4"]),
+                group("No repository", &["T-2"]),
+            ]
+        );
+        assert_eq!(
+            shown(&factory, COLUMNS[1].2),
+            [group("API", &["T-6"]), group("web", &["T-7", "T-5"])]
+        );
+        // The arrow keys go down the column as it's shown.
+        assert_eq!(
+            neighbors(&factory, "T-1"),
+            (Some("T-3".into()), Some("T-4".into()))
+        );
+        // Two folders of one name are told apart.
+        let twins = Factory {
+            tickets: vec![
+                of("T-1", "backlog", 1, "~/work/api"),
+                of("T-2", "backlog", 2, "~/play/api"),
+            ],
+            ..Factory::default()
+        };
+        assert_eq!(
+            shown(&twins, COLUMNS[0].2),
+            [group("play/api", &["T-2"]), group("work/api", &["T-1"])]
+        );
     }
 
     #[test]

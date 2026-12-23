@@ -1817,11 +1817,18 @@ fn a_dev_and_a_factory_tell_their_pages_what_only_they_have() {
             status: "review".into(),
             review: Some(wire::Review {
                 md: crate::factory::stand_in::REVIEW.into(),
-                asked: vec![wire::Asked {
-                    question: "Why a bucket?".into(),
-                    answer: Some("It **smooths** bursts.".into()),
-                    ..wire::Asked::default()
-                }],
+                asked: vec![
+                    wire::Asked {
+                        question: "Why a bucket?".into(),
+                        answer: Some("It **smooths** bursts.".into()),
+                        ..wire::Asked::default()
+                    },
+                    wire::Asked {
+                        question: "How big?".into(),
+                        answer: Some("```openui\ntitle = \"Twenty\"\nroot = Card([])\n```".into()),
+                        ..wire::Asked::default()
+                    },
+                ],
                 ..wire::Review::default()
             }),
             ..wire::Ticket::default()
@@ -1844,7 +1851,7 @@ fn a_dev_and_a_factory_tell_their_pages_what_only_they_have() {
     };
     assert_eq!(message("dev")["dev"]["phase"], "review");
     // The review is drawn as the reply it is, its artifact kept here to be asked for, and
-    // the dev's answer as markdown.
+    // so are the dev's answers.
     let review = message("factory")["factory"]["tickets"][0]["review"].clone();
     let html = review["html"].as_str().unwrap();
     assert!(
@@ -1858,7 +1865,9 @@ fn a_dev_and_a_factory_tell_their_pages_what_only_they_have() {
             .unwrap()
             .contains("<strong>smooths</strong>")
     );
-    assert_eq!(mirror.artifacts.lock().unwrap().sources.len(), 1);
+    let answer = review["asked"][1]["html"].as_str().unwrap();
+    assert!(answer.contains("data-src=\"/artifact/"), "{answer}");
+    assert_eq!(mirror.artifacts.lock().unwrap().sources.len(), 2);
     // The same again isn't sent again, and a new tab gets both.
     assert!(mirror.update(&with_both()).is_empty());
     let all = mirror.full(None);

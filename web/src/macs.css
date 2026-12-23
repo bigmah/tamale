@@ -97,13 +97,18 @@
 /* Where there's little room across, the pictures stand for the words, and then the
    numbers go. */
 @container (max-width: 1080px) { .mac-send-what span { display: none; } .mac-pick { max-width: 124px; } }
-@container (max-width: 860px) { #mac-open-rate { display: none; } }
+@container (max-width: 1020px) { #mac-open-rate { display: none; } }
 .mac-seg { display: inline-flex; height: 24px; border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; }
 .mac-seg button { padding: 0 9px; font-size: 12px; color: var(--fg-dim); border-right: 1px solid var(--border); }
 .mac-seg button:last-child { border-right: 0; }
 .mac-seg button:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
 .mac-seg button.on { background: var(--accent-soft); color: var(--accent); }
 .mac-seg button:disabled { opacity: 0.45; cursor: default; }
+/* Its screens, by number. */
+#mac-screens { flex: none; margin-left: 4px; }
+#mac-screens button { min-width: 28px; font-variant-numeric: tabular-nums; }
+#mac-screens .coming { color: var(--modified); }
+#mac-allow { flex: none; }
 
 /* ---------- sharing this Mac ---------- */
 .mac-ask.mac-share-box { width: 640px; max-width: calc(100vw - 48px); }

@@ -16,17 +16,18 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use rig_core::completion::message::{ToolResultContent, UserContent};
 use rig_core::completion::{AssistantContent, Message, Usage};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use super::Turn;
-use super::cli::{self, Cli, Outcome, capitalize, seed, without_prompt};
+use super::cli::{self, Cli, Connection, Outcome, Sign, capitalize, seed, without_prompt};
 use super::mcp::{self, Bridge, Tools};
 use crate::agent::{self, AgentEvent, Reasoning, Thinking, TurnCtx};
 use crate::tools;
@@ -282,6 +283,7 @@ backend.claude_path if it isn't on PATH",
 impl Cli for ClaudeCode {
     const NAME: &'static str = "Claude Code";
     const SIGN_IN_ERRORS: &'static [&'static str] = &["login", "log in", "authenticat"];
+    const QUIET: Duration = Duration::from_secs(60);
 
     /// Runs one turn: the whole tool loop happens inside one `claude -p` run.
     async fn run_turn(
@@ -349,6 +351,7 @@ impl Cli for ClaudeCode {
         let tools = cli::tools(turn, None, tx);
         let outcome = self
             .exchange(turn, run, tools, |update| match update {
+                Update::Again => summary.clear(),
                 Update::Usage(u) => {
                     before.get_or_insert(agent::context_size(&u) - u.output_tokens);
                     usage += u;
@@ -371,11 +374,12 @@ impl Cli for ClaudeCode {
 }
 
 impl ClaudeCode {
-    /// Runs `claude -p` once with the tool bridge, feeding each stream update to `on`.
+    /// Runs `claude -p` with the tool bridge, feeding each stream update to `on`: once, or
+    /// again for as long as it loses its connection.
     async fn exchange(
         &self,
         turn: &Turn,
-        run: Run,
+        mut run: Run,
         tools: Tools,
         mut on: impl FnMut(Update),
     ) -> Result<Outcome> {
@@ -385,27 +389,40 @@ impl ClaudeCode {
             false => Map::new(),
         };
         tools.external = servers.keys().cloned().collect();
+        let tx = tools.tx.clone();
         let bridge = Bridge::start(tools).await?;
         // The servers' definitions can hold their keys: they go in a file only this user
         // can read, not on the command line.
         let config = McpConfig::write(&bridge, servers)?;
-        let command = self.args(turn, &run, &bridge, &config);
-        let mut parser = Parser::default();
-        let mut outcome = None;
-        let exit = cli::stream(
-            command,
-            &turn.workspace.cwd,
-            run.prompt,
-            |event| match parser.parse(&event) {
-                Some(Update::Done(done)) => outcome = Some(done),
-                Some(update) => on(update),
-                None => {}
-            },
-        )
-        .await?;
-        match outcome {
-            Some(outcome) => Ok(outcome),
-            None => Err(exit.unfinished(Self::NAME).await),
+        let mut connection = Connection::new(Self::QUIET, bridge.calls.clone(), tx);
+        let mut session = run.resume.clone();
+        loop {
+            let command = self.args(turn, &run, &bridge, &config);
+            let mut parser = Parser::default();
+            let mut outcome = None;
+            let (cwd, prompt) = (&turn.workspace.cwd, run.prompt.clone());
+            let exit = cli::stream(command, cwd, prompt, &mut connection, |event| {
+                match parser.parse(&event) {
+                    Some(Update::Done(done)) => outcome = Some(done),
+                    Some(update) => {
+                        if let Update::Session(id) = &update {
+                            session = Some(id.clone());
+                        }
+                        on(update);
+                    }
+                    None => {}
+                }
+                parser.sign(&event)
+            })
+            .await?;
+            let result = cli::ended::<Self>(outcome, exit).await;
+            let Some(heard) = connection.again(&result, || on(Update::Again)).await else {
+                return result;
+            };
+            if heard && run.persist && session.is_some() {
+                run.resume = session.clone();
+                run.prompt = cli::CARRY_ON.into();
+            }
         }
     }
 
@@ -668,6 +685,9 @@ enum Update {
     },
     ToolResults(Vec<Value>),
     Done(Outcome),
+    /// The connection was lost, and another run takes over: what this one was in the middle
+    /// of won't be finished.
+    Again,
 }
 
 #[derive(Default)]
@@ -679,9 +699,43 @@ struct Parser {
     /// The kind of failure Claude Code said a request met (`authentication_failed`,
     /// `rate_limit`, …), if one did.
     api_error: Option<String>,
+    /// Calls to other servers' tools that have no result yet. Claude Code makes those
+    /// itself, so tamale's bridge doesn't know of them.
+    external: HashSet<String>,
 }
 
 impl Parser {
+    fn sign(&mut self, event: &Value) -> Sign {
+        let blocks = || event["message"]["content"].as_array().into_iter().flatten();
+        let said = match event["type"].as_str().unwrap_or_default() {
+            "stream_event" => Sign::Model,
+            "assistant" if event["is_api_error_message"] != true => {
+                self.external.extend(
+                    blocks()
+                        .filter(|block| block["type"] == "tool_use")
+                        .filter(|block| {
+                            !block["name"]
+                                .as_str()
+                                .is_some_and(|name| name.starts_with(mcp::TOOL_PREFIX))
+                        })
+                        .filter_map(|block| block["id"].as_str().map(str::to_string)),
+                );
+                Sign::Model
+            }
+            "user" => {
+                for id in blocks().filter_map(|block| block["tool_use_id"].as_str()) {
+                    self.external.remove(id);
+                }
+                Sign::Other
+            }
+            _ => Sign::Other,
+        };
+        match self.external.is_empty() {
+            true => said,
+            false => Sign::Tool,
+        }
+    }
+
     fn parse(&mut self, event: &Value) -> Option<Update> {
         // Subagent traffic; there are none without built-in tools, but don't mix it in.
         if !event["parent_tool_use_id"].is_null() {
@@ -822,6 +876,14 @@ impl<'a> Recorder<'a> {
             Update::Usage(usage) => self.send(AgentEvent::Usage(usage)),
             Update::Assistant { id, content } => self.on_assistant(id, content),
             Update::ToolResults(results) => self.on_tool_results(results),
+            Update::Again => {
+                let lost = |id: &String| json!({ "tool_use_id": id, "content": cli::RESULT_LOST, "is_error": true });
+                let results: Vec<Value> = self.pending.iter().map(lost).collect();
+                if !results.is_empty() {
+                    self.on_tool_results(results);
+                }
+                self.response = None;
+            }
             Update::Done(_) => {}
         }
     }

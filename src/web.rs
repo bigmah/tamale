@@ -9,11 +9,11 @@
 //! for the workspace's files and changes, which this server reads itself (see `pullspace`
 //! and `diff`). Any number of tabs can be open; they all show the same session.
 //!
-//! Assistant replies may end in an artifact: an OpenUI Lang document in a ```` ```openui ````
-//! block (prompts sent from the page ask for one), which the page draws with its own Dioxus
-//! components (`openui/dioxus`), so an artifact is data and never runs script. Each
-//! finished artifact is kept under an unguessable id: `/artifact/<id>` is a page that draws
-//! it alone, and the `artifact` request returns its document.
+//! The reply to a prompt sent from the page is an artifact: an OpenUI Lang document in a
+//! ```` ```openui ```` block, which the page draws with its own Dioxus components
+//! (`openui/dioxus`), so an artifact is data and never runs script. Each finished artifact is
+//! kept under an unguessable id: `/artifact/<id>` is a page that draws it alone, and the
+//! `artifact` request returns its document.
 
 mod artifacts;
 mod diff;
@@ -45,7 +45,7 @@ pub enum HubState<'a> {
     Connecting(Option<String>),
 }
 pub use artifacts::{
-    ARTIFACT_PROMPT, EXTENSION as ARTIFACT_EXTENSION, TOOL as ARTIFACT_TOOL,
+    ARTIFACT_PROMPT, EXTENSION as ARTIFACT_EXTENSION, REPLY_RULE, TOOL as ARTIFACT_TOOL,
     ToolCall as ArtifactCall, artifact_dir, artifact_guide, fenced as fenced_artifact,
     tool_call as artifact_call, tool_definition as artifact_tool,
 };

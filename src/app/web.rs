@@ -290,6 +290,7 @@ have it next time."
             self.answer_questions_with(text);
         } else if !text.is_empty() {
             self.plain_prompts = false;
+            self.page_prompts = true;
             self.submit_text(text);
         }
     }
@@ -303,6 +304,7 @@ have it next time."
             self.answer_questions_with(text);
         } else if !text.is_empty() {
             self.plain_prompts = true;
+            self.page_prompts = false;
             self.submit_text(text);
         }
     }
@@ -317,12 +319,19 @@ have it next time."
         self.web_session
     }
 
-    /// Whether prompts ask for replies written for the web UI: during a web session, while
-    /// a browser or phone is watching through the hub from behind the TUI, or in a dev on a
-    /// factory's ticket, whose review the factory shows in a page.
+    /// Whether replies are read in a page, and so are artifacts (see
+    /// [`crate::web::ARTIFACT_PROMPT`]): the prompt was written in one, it's a web session, a
+    /// browser or phone is watching through the hub from behind the TUI, or this is a dev on
+    /// a factory's ticket, whose review the factory shows in a page. Never a worker's: its
+    /// summary is for the session that started it.
     pub(super) fn writes_for_web(&self) -> bool {
+        #[cfg(unix)]
+        if self.is_worker() {
+            return false;
+        }
         !self.plain_prompts
-            && (self.web_session
+            && (self.page_prompts
+                || self.web_session
                 || (self.hub_viewers.is_some() && self.web_viewers > 0)
                 || self.writes_for_factory())
     }

@@ -253,6 +253,15 @@ fn sessions_arg(args: &Value) -> Vec<String> {
 /// The chef's system prompt. With `web_ui` it also carries the artifact guide, as a
 /// session's does.
 pub fn system_prompt(workspace: &Workspace, web_ui: bool) -> String {
+    let replies = match web_ui {
+        true => {
+            crate::web::REPLY_RULE.to_string()
+                + "- Keep it short: the user wants the state of the kitchen at a glance.\n"
+        }
+        false => "- Format every response as clean GitHub-flavored markdown; the UI renders \
+it. Keep it short: the user wants the state of the kitchen at a glance.\n"
+            .to_string(),
+    };
     let mut prompt = format!(
         "You are the tamale chef. tamale is a coding agent, and the user runs several tamale \
 sessions at once, on this machine and others, each working in a project. You don't work in a \
@@ -295,8 +304,7 @@ say so plainly and suggest what would fix it.\n\
 - If the hub isn't set up (no key), explain that the chef reaches sessions through tamale-hub: \
 the user sets TAMALE_HUB_KEY on each machine and turns on /remote (or `[hub] connect = \"auto\"`) \
 in each session.\n\
-- Format every response as clean GitHub-flavored markdown; the UI renders it. Keep it short: \
-the user wants the state of the kitchen at a glance.\n\
+{replies}\
 - When you need a decision only the user can make, ask with the ask_user tool.\n\n\
 Environment:\n- Started in: {}\n- Platform: {}\n",
         workspace.cwd.display(),

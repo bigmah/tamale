@@ -45,6 +45,8 @@ use serde_json::json;
 use crate::host;
 use crate::icons::{I, icon};
 
+mod arrows;
+
 /// Whether this Mac's camera, or its microphone, goes to one of them.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -411,6 +413,18 @@ fn took_its_own(saved: &[Saved], seen: &HashMap<String, Seen>, desktop: &str) ->
             .all(ended)
 }
 
+/// The screens kept here of the Mac that `id` is, or is a screen of: its desktop first, then
+/// those beside it by their numbers.
+fn screens_of(saved: &[Saved], id: &str) -> Vec<Saved> {
+    let Some(desktop) = saved.iter().find(|mac| mac.id == id).map(Saved::key_id) else {
+        return Vec::new();
+    };
+    let of_it = saved.iter().filter(|mac| mac.key_id() == desktop);
+    let mut screens: Vec<Saved> = of_it.cloned().collect();
+    screens.sort_by_key(|mac| mac.screen);
+    screens
+}
+
 /// The number of the next screen beside its desktop for the Mac whose desktop is kept as
 /// `desktop`: the lowest of 1 to `shows` (how many that Mac shows) that isn't among `saved`
 /// already. None once it has them all, or shows none.
@@ -445,16 +459,19 @@ const DISPLAYS: [(&str, &str, RemoteDisplayChoice); 3] = [
     ("own", "Always its own", RemoteDisplayChoice::HostsOwn),
 ];
 
-/// When what macOS keeps for itself (⌘Tab, ⌘Space, Mission Control) goes to the Mac that's
-/// opened up instead. It takes Accessibility on this Mac: without it they stay here.
-const SHORTCUTS: [(&str, &str, SystemKeyMode); 3] = [
+/// Which of the shortcuts macOS keeps for itself go to the Mac that's opened up instead, and
+/// when. It takes Accessibility on this Mac: without it they stay here. The first is how it
+/// is until something is chosen: `arrows` has a tap of its own (see [`arrows`]), since the
+/// viewer's takes every key or none.
+const SHORTCUTS: [(&str, &str, SystemKeyMode); 4] = [
+    ("arrows", "Only ⌃ with an arrow key", SystemKeyMode::Never),
     (
         "fullscreen",
-        "While this window is full screen",
+        "All (⌘Tab, ⌘Space…) while this window is full screen",
         SystemKeyMode::FullScreenOnly,
     ),
-    ("always", "Always", SystemKeyMode::Always),
-    ("never", "Never", SystemKeyMode::Never),
+    ("always", "All, always", SystemKeyMode::Always),
+    ("never", "None", SystemKeyMode::Never),
 ];
 
 /// What the store has under `key` if it's one of `known`, else `otherwise`.
@@ -481,7 +498,7 @@ fn settings(quality: &str, display: &str, shortcuts: &str) -> ViewerSettings {
         system_keys: SHORTCUTS
             .iter()
             .find(|(name, ..)| *name == shortcuts)
-            .map_or(SystemKeyMode::FullScreenOnly, |(.., mode)| *mode),
+            .map_or(SHORTCUTS[0].2, |(.., mode)| *mode),
         // For checks: a drawn picture and a tone go in place of this Mac's camera and
         // microphone, which are then never switched on or asked for.
         stand_in_devices: std::env::var("TAMALE_MACS_DEVICES").is_ok_and(|said| said == "stand-in"),
@@ -557,6 +574,10 @@ pub struct Macs {
     found: Signal<Vec<DiscoveredHost>>,
     /// The one opened up, by its id.
     open: Signal<Option<String>>,
+    /// The one to open up once it's live, by its id: another screen of the Mac that's open.
+    opening: Signal<Option<String>>,
+    /// Whether ⌃ with an arrow key is being looked after (`watch_arrows`).
+    catching: Signal<bool>,
     asking: Signal<Option<Ask>>,
     share: Signal<Share>,
     /// Whether the window is showing them.
@@ -589,6 +610,8 @@ impl Macs {
             seen: Signal::new(HashMap::new()),
             found: Signal::new(Vec::new()),
             open: Signal::new(None),
+            opening: Signal::new(None),
+            catching: Signal::new(false),
             asking: Signal::new(None),
             share: Signal::new(Share {
                 mute: host::store_get("macsMute").and_then(|v| v.as_bool()) != Some(false),
@@ -613,7 +636,7 @@ impl Macs {
             shortcuts: Signal::new(kept_choice(
                 "macsShortcuts",
                 &SHORTCUTS.map(|(name, ..)| name),
-                "fullscreen",
+                SHORTCUTS[0].0,
             )),
         };
         let runtime = dioxus::core::Runtime::current();
@@ -621,6 +644,11 @@ impl Macs {
             let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
             runtime.in_scope(macs.scope, || macs.boxes(boxes, room));
         }));
+        let runtime = dioxus::core::Runtime::current();
+        arrows::set_handler(move |caught| {
+            let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
+            runtime.in_scope(macs.scope, || macs.caught(caught));
+        });
         spawn(async move {
             while let Some(told) = told.next().await {
                 macs.told(told);
@@ -1111,7 +1139,16 @@ impl Macs {
                 }
             }
         }
+        // One that was to be opened up is, or won't be.
+        let now = all.get(&id).map(|seen| seen.phase.clone());
         drop(all);
+        if self.opening.peek().as_deref() == Some(id.as_str()) {
+            match now {
+                Some(Phase::Live) => self.expand(&id),
+                Some(Phase::Ended { .. } | Phase::Off) | None => self.opening.set(None),
+                Some(Phase::Connecting | Phase::Trying(_)) => {}
+            }
+        }
         if back {
             self.again(&desktop);
         }
@@ -1133,10 +1170,69 @@ impl Macs {
         self.minimize();
         self.open.set(Some(id.to_string()));
         with_viewer(|viewer| viewer.set_mode(SessionId(session), Mode::Expanded));
+        self.watch_arrows();
+    }
+
+    /// Opens up another screen of the Mac that's open, in its place: at once if it's live,
+    /// and otherwise as soon as it is, with the one that's open staying until then.
+    fn switch(mut self, id: &str) {
+        let phase = self.seen.peek().get(id).map(|seen| seen.phase.clone());
+        match phase.unwrap_or_default() {
+            Phase::Live => return self.expand(id),
+            Phase::Connecting | Phase::Trying(_) => {}
+            Phase::Off | Phase::Ended { .. } => self.again(id),
+        }
+        self.opening.set(Some(id.to_string()));
+    }
+
+    /// A key was caught ahead of the system, while a Mac is opened up.
+    fn caught(self, caught: arrows::Caught) {
+        let Some(open) = self.open.peek().clone() else {
+            return;
+        };
+        match caught {
+            arrows::Caught::Send(event) => {
+                let session = self.seen.peek().get(&open).and_then(|seen| seen.session);
+                if let Some(session) = session {
+                    with_viewer(|viewer| viewer.send_input(SessionId(session), event));
+                }
+            }
+            arrows::Caught::Screen(number) => {
+                let screens = screens_of(&self.saved.peek(), &open);
+                if let Some(screen) = screens.iter().find(|mac| mac.screen == number) {
+                    self.switch(&screen.id);
+                }
+            }
+        }
+    }
+
+    /// Has ⌃ with an arrow key caught for as long as a Mac is opened up and this window is
+    /// the one in front. Looked at a few times a second: Accessibility can be allowed
+    /// meanwhile, in System Settings, with nothing to say so.
+    fn watch_arrows(mut self) {
+        if std::mem::replace(&mut *self.catching.write(), true) {
+            return;
+        }
+        self.run(async move {
+            while self.open.peek().is_some() {
+                let live = {
+                    let open = self.open.peek().clone().unwrap_or_default();
+                    let seen = self.seen.peek();
+                    seen.get(&open)
+                        .is_some_and(|seen| seen.phase == Phase::Live)
+                };
+                let wanted = *self.shortcuts.peek() == SHORTCUTS[0].0;
+                arrows::catch(live && wanted && *self.shown.peek() && host::has_focus());
+                host::sleep(200).await;
+            }
+            arrows::catch(false);
+            self.catching.set(false);
+        });
     }
 
     /// Makes the one that's opened up a tile again.
     pub fn minimize(mut self) {
+        self.opening.set(None);
         let Some(id) = self.open.take() else { return };
         let session = self.seen.peek().get(&id).and_then(|seen| seen.session);
         if let Some(session) = session {
@@ -1225,7 +1321,7 @@ impl Macs {
 
     /// Gives the Mac that `id` is, or is a screen of, another screen beside its desktop: the
     /// lowest number it hasn't one of here, as a tile of its own after the Mac's others, and
-    /// connects to it. Nothing if it has as many as it shows.
+    /// opens it up. Nothing if it has as many as it shows.
     fn add_screen(mut self, id: &str) {
         let saved = self.saved.peek().clone();
         let Some(desktop) = saved
@@ -1271,9 +1367,7 @@ impl Macs {
             all.insert(after, screen.clone());
         }
         self.keep();
-        // Back among the tiles, where the new one is.
-        self.minimize();
-        self.connect(&screen);
+        self.switch(&screen.id);
         self.draw();
     }
 
@@ -2078,6 +2172,11 @@ fn Opened(mac: Saved) -> Element {
     // The shortcuts are caught before the system has them, which it lets the app do once
     // it's allowed Accessibility: until then, the menu has the way to be.
     let unheard = shortcuts != "never" && !SystemKeyTap::is_permitted();
+    let allow_id = mac.id.clone();
+    let add_id = mac.id.clone();
+    // The Mac's screens, to go straight from one to another.
+    let screens = screens_of(&macs.saved.read(), &mac.id);
+    let opening = macs.opening.read().clone();
     rsx! {
         div { class: "macs-bar",
             button {
@@ -2091,8 +2190,55 @@ fn Opened(mac: Saved) -> Element {
             }
             span { class: "mac-dot {dot}" }
             span { class: "mac-name", id: "mac-open-name", "{mac.name}" }
+            if screens.len() > 1 || another {
+                div { class: "mac-seg", id: "mac-screens", role: "group", "aria-label": "Its screens",
+                    for screen in screens {
+                        {
+                            let phase = macs.seen.read().get(&screen.id).map(|seen| seen.phase.clone()).unwrap_or_default();
+                            let here = screen.id == mac.id;
+                            let coming = opening.as_ref() == Some(&screen.id);
+                            let number = screen.screen + 1;
+                            rsx! {
+                                button {
+                                    key: "{screen.id}",
+                                    r#type: "button",
+                                    class: if here { "on" } else if coming { "coming" },
+                                    "data-screen": "{screen.screen}",
+                                    "aria-pressed": if here { "true" } else { "false" },
+                                    title: "{screen_hint(&screen, &phase)}",
+                                    onclick: {
+                                        let id = screen.id.clone();
+                                        move |_| macs.switch(&id)
+                                    },
+                                    "{number}"
+                                }
+                            }
+                        }
+                    }
+                    if another {
+                        button {
+                            r#type: "button",
+                            id: "mac-screen-add",
+                            title: "Another screen of this Mac, beside the ones it has",
+                            "aria-label": "Another screen of this Mac",
+                            onclick: move |_| macs.add_screen(&add_id),
+                            "+"
+                        }
+                    }
+                }
+            }
             span { class: "mac-what", id: "mac-open-rate", "{rate}" }
             span { class: "grow" }
+            if unheard {
+                button {
+                    r#type: "button",
+                    class: "btn sm",
+                    id: "mac-allow",
+                    title: "macOS keeps ⌃← ⌃→ ⌃↑ and the like for this Mac until tamale is allowed Accessibility. Allow it, and they go to {mac.name}",
+                    onclick: move |_| macs.more(&allow_id, "keys-allow"),
+                    "Allow ⌃ arrows…"
+                }
+            }
             Sending { id: mac.id.clone(), camera: true, chosen: mac.camera, takes: seen.takes.0, wants: seen.wants.0, sends: seen.sends.0 }
             Sending { id: mac.id.clone(), camera: false, chosen: mac.mic, takes: seen.takes.1, wants: seen.wants.1, sends: seen.sends.1 }
             // Both are menus the system draws, over the picture: the page can't draw there.
@@ -2109,7 +2255,7 @@ fn Opened(mac: Saved) -> Element {
             select {
                 class: "mac-pick more",
                 id: "mac-more",
-                title: "Which of its displays, where ⌘Tab and the like go, another screen of it, disconnect, forget",
+                title: "Which of its displays, which shortcuts go there, another screen of it, disconnect, forget",
                 "aria-label": "More",
                 onchange: move |ev| macs.more(&more_id, &ev.value()),
                 option { value: "", hidden: true, selected: true, "More" }
@@ -2122,7 +2268,7 @@ fn Opened(mac: Saved) -> Element {
                         }
                     }
                 }
-                optgroup { label: "⌘Tab, ⌘Space and the like go there",
+                optgroup { label: "Shortcuts of the system's that go there",
                     for (name, label, _) in SHORTCUTS {
                         option {
                             key: "{name}",
@@ -2162,6 +2308,20 @@ fn Opened(mac: Saved) -> Element {
                 }
             }
         }
+    }
+}
+
+/// What the button for one of a Mac's screens says when it's pointed at.
+fn screen_hint(screen: &Saved, phase: &Phase) -> String {
+    let number = screen.screen + 1;
+    let what = match screen.screen {
+        0 => "Its desktop".to_string(),
+        _ => format!("Its screen {number}"),
+    };
+    let (_, says) = standing(phase);
+    match (phase, says.is_empty()) {
+        (Phase::Live, _) | (_, true) => format!("{what}  ⌃⌥{number}"),
+        _ => format!("{what}  ⌃⌥{number}\n{says}"),
     }
 }
 
@@ -2709,6 +2869,12 @@ mod tests {
         saved.push(screen("m4", "m1", 2));
         assert_eq!(next_screen(&saved, "m1", 3), None);
         assert_eq!(next_screen(&saved, "m8", 3), Some(1));
+        // To go from one to another they're by number, whichever of them is asked about.
+        for id in ["m1", "m3"] {
+            let numbers: Vec<u8> = screens_of(&saved, id).iter().map(|m| m.screen).collect();
+            assert_eq!(numbers, [0, 1, 2, 3], "{id}");
+        }
+        assert_eq!(screens_of(&saved, "m7"), []);
         // And they go back as they came.
         let again: Vec<Saved> =
             serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
@@ -2854,7 +3020,13 @@ mod tests {
         let set = settings("?", "?", "?");
         assert_eq!(set.max_long_edge, 0);
         assert_eq!(set.display, RemoteDisplayChoice::Automatic);
-        assert_eq!(set.system_keys, SystemKeyMode::FullScreenOnly);
+        // Then only ⌃ with an arrow goes there, which the viewer has no part in.
+        assert_eq!(SHORTCUTS[0].0, "arrows");
+        assert_eq!(set.system_keys, SystemKeyMode::Never);
+        assert_eq!(
+            settings("sharp", "automatic", "fullscreen").system_keys,
+            SystemKeyMode::FullScreenOnly
+        );
     }
 
     #[test]

@@ -95,6 +95,26 @@ final class FactoryTests: XCTestCase {
         }
     }
 
+    func testASectionsTicketsAreTogetherByRepository() {
+        func t(_ id: String, _ status: String, _ created: Double, _ repo: String) -> Ticket {
+            Ticket(id: id, repos: [repo], status: status, created: created, updated: created)
+        }
+        let factory = Factory(tickets: [
+            t("T-1", "backlog", 1, "~/dev/web"), t("T-2", "backlog", 2, ""),
+            t("T-3", "backlog", 3, "/Volumes/SD1/API/"), t("T-4", "backlog", 4, "/Users/me/dev/web/"),
+            t("T-5", "ready", 5, "~/dev/web"),
+        ])
+        func shown(_ factory: Factory, _ statuses: [String]) -> [[String]] {
+            factory.byRepo(statuses).map { [$0.repo.name] + $0.tickets.map(\.id) }
+        }
+        XCTAssertEqual(shown(factory, ["backlog"]),
+                       [["API", "T-3"], ["web", "T-1", "T-4"], ["No repository", "T-2"]])
+        XCTAssertEqual(shown(factory, ["ready"]), [["web", "T-5"]])
+        // Two folders of one name are told apart.
+        let twins = Factory(tickets: [t("T-1", "backlog", 1, "~/work/api"), t("T-2", "backlog", 2, "~/play/api")])
+        XCTAssertEqual(shown(twins, ["backlog"]), [["play/api", "T-2"], ["work/api", "T-1"]])
+    }
+
     func testDevsByMachineTheFactorysOwnFirst() {
         let devs = [
             FactoryDev(id: "dev-1", host: "studio"), FactoryDev(id: "dev-2", host: "laptop"),

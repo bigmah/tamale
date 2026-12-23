@@ -186,6 +186,10 @@ factory](ios.md#the-factory) there.
 
 - **Columns**: Backlog, In progress, Review, Done. Drag a card between Backlog, In progress
   and Done, or use the buttons on it. A ticket only reaches Review through a dev.
+- **Repositories**: when the board's tickets are for more than one, each column has them
+  together under the repository's name, in the same order in every column, with those that
+  name none last. Click a name to fold that repository away on the whole board; the page
+  remembers which are. A ticket goes under the first repository it names.
 - **Cards** say where a ticket is, who has it, and the latest word on it. A ready card has
   the dev picker and **Start**; with no dev picked, the picker says where Start will find
   or start one, and **Start a new dev…** opens the devs with the ticket's repository
@@ -263,6 +267,9 @@ that's done, or that shipped without waiting for a verdict):
   work it is, not in the factory's chat. The ticket stays up for review while you talk; the
   review is the one the dev submitted, until it submits another.
 - **Go** asks once more before it ships. **No go…** takes your feedback first.
+
+A laptop that's closed or goes to sleep in the middle of all this loses nothing: devs and
+their workers go on once it's awake (see [Sleep](configuration.md#sleep)).
 
 Earlier no goes stay listed with the review, so you can see what you asked for.
 

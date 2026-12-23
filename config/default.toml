@@ -125,6 +125,7 @@ compact_max_tokens = 8000
 auto_compact_percent = 80 # 1–100
 max_retries = 5 # retries after the initial attempt; 0 disables retries
 request_timeout_secs = 300 # timeout opening a stream or waiting for its next event
+keep_awake = true # a Mac that's left alone doesn't go to sleep while the agent works (closing its lid still can)
 
 [ui]
 verbose = false

@@ -87,6 +87,8 @@ Starting up and the terminal:
 - `src/secure.rs` – keeping tamale's secrets from the programs it starts, and its files private
 - `src/clipboard.rs` – system clipboard access
 - `src/update.rs` – `tamale update`
+- `src/power.rs` – noticing that the computer slept, waiting for its network, and keeping it
+  awake while there's work
 
 The app:
 

@@ -1212,6 +1212,8 @@ Keep answers short, and name pull requests as owner/name#12 with what they're ca
 with what needs the user.\n",
     );
     if web_ui {
+        prompt.push('\n');
+        prompt.push_str(crate::web::REPLY_RULE);
         prompt.push_str("\n# Web UI artifacts\n\n");
         prompt.push_str(&crate::web::artifact_guide());
     }

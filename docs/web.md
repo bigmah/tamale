@@ -117,11 +117,13 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   It works through a hub too: pullspace is part of the page's module, which comes through
   the tunnel (gzipped, cached by the browser), and the repository's files come over the
   session's socket, end-to-end encrypted like everything else on it.
-- <a id="artifacts"></a>**Artifacts.** During a web session replies are brief: a few sentences, or a list of at
-  most 10 items. A longer answer (more than 10 items, or tables, diagrams or long code) comes
-  as a sentence or three of summary followed by an artifact that carries all of it,
-  interactive when that helps (diagrams, steps, tabs, diffs, charts, filters, follow-up
-  questions). The model writes it in [OpenUI Lang](https://www.openui.com/docs/openui-lang)
+- <a id="artifacts"></a>**Artifacts.** Every reply read in a page is an artifact and nothing else, however short: a yes
+  or a one-line command is a small card, and a longer answer has whatever it needs
+  (diagrams, steps, tabs, diffs, charts, filters, follow-up questions). That goes for
+  whatever was asked from a page (this one, the desktop app, the hub's, the iOS app), in any
+  session; what's typed in a terminal is answered there, as markdown, since a terminal can't
+  draw one. What the agent says between tool calls, while it's still working, is a line of
+  text. The model writes it in [OpenUI Lang](https://www.openui.com/docs/openui-lang)
   as a fenced ```` ```openui ```` block: one `name = Component(args…)` statement a line,
   using tamale's component library (the `openui/` crate). The page draws it with its own
   Dioxus components (`openui/dioxus`), as part of the page rather than in a frame,
@@ -171,16 +173,15 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   expand it (`Esc` closes) or open it in a new tab. Back in the terminal, each artifact is
   collapsed to one line with its title. The sparkle button beside Send asks for one in a
   tap ("Can you generate an artifact for this?"), as in the iOS app; it hides while you
-  type. It works in every session, not only one started with `/web`: a session whose
-  instructions don't carry the artifact guide (one opened in the desktop app, a dev, the
-  factory) has the [`artifact` tool](tools.md), which hands it the guide and shows what it
-  then writes.
+  type. Where a session's instructions don't carry the artifact guide (its last prompt came
+  from a terminal), asking for one gets one through the [`artifact` tool](tools.md), which
+  hands it the guide and shows what it then writes.
 - **Artifact guide.** How to write artifacts lives in a guide (`src/web/artifact.md`: the
   output contract, OpenUI Lang's syntax, how to design one so its first screen is the
   answer, which diagram and which components fit which kind of answer, how to quote code
   and diffs, and a quality checklist). The component reference in it is generated from the library, so it
-  always matches what the page can draw. While `/web` is on it is added to the system
-  prompt, and each prompt only carries a short reminder. To use your own, put it in
+  always matches what the page can draw. While replies are read in a page it is added to the
+  system prompt, and each prompt only carries a short reminder. To use your own, put it in
   `~/.config/tamale/artifacts.md`; it replaces the built-in prose, and the reference goes
   where it says `{{components}}` (or at the end).
 - **Saving and resuming.** Every finished artifact is also saved as an `.openui`
@@ -516,20 +517,31 @@ out).
 Click a tile and that Mac fills the pane, with the keyboard and the pointer its own;
 **Minimize** (⌃⌥⎋) makes it a tile again. Over it, **Camera** and **Microphone** say whether
 this Mac's go to it (*Auto* sends one while an app there is using it), the next menu how
-sharp its picture is, and **More** which of its displays it shows and when ⌘Tab, ⌘Space and
-the like go to it rather than to this Mac (while the window is full screen, always or never;
-it takes Accessibility for the app on this Mac), with *Disconnect* and *Forget*. Tiles are
+sharp its picture is, and **More** which of its displays it shows and which shortcuts go
+there, with *Disconnect* and *Forget*.
+
+**⌃ with an arrow key goes to the Mac that's open**, so it moves between that Mac's spaces
+and opens its Mission Control. Everything else macOS keeps for itself stays with this Mac:
+⌘Tab, ⌘Space and a swipe on the trackpad are how you get back out. This takes Accessibility
+for tamale on this Mac; until it's allowed the bar has **Allow ⌃ arrows…**. **More** has the
+other ways to have it: all of the system's shortcuts while the window is full screen, all of
+them always, or none.
+
+Tiles are
 small and slow on purpose, a few frames a second without sound, and
 slower still while you're on a session or they're on another page; the Mac that's open gets
 the full rate and its sound.
 
 <a id="more-screens"></a>A Mac has more screens than one, if you want them: one for a
-browser, say, and one for everything else. **More → Another screen of this Mac** gives it a
+browser, say, and one for everything else. **+** by its screens, or **More → Another screen of this Mac**, gives it a
 screen beside its desktop, as if a monitor had been plugged in to the right of it, and a
 tile of its own for it here, named after the Mac ("mini · screen 2"). Up to three beside
 the desktop. Each is opened up, minimized and disconnected by itself, and what you type
 and click goes to the one that's open; a window is on whichever screen you put it on there,
-dragged across from the desktop as to any second monitor. A screen fits this window when
+dragged across from the desktop as to any second monitor. While one is open the bar has
+the Mac's screens by number, **1 2 3** and **+** for another: click one, or press ⌃⌥ with its
+number, to go straight to it without going back to the tiles. (The keys take what the ⌃
+arrows do, and work with that choice.) A screen fits this window when
 it's opened up, as the desktop of a Mac with no monitor does. It's the Mac's, with the
 Mac's access key: forgetting the Mac takes its screens with it, and a screen's own
 **Remove this screen…** (on its tile, or in its *More*) takes only its tile, which leaves

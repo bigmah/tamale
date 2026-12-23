@@ -11,9 +11,9 @@ use super::panels::{Seam, Which};
 use super::thread::{Aside, Prose};
 use crate::app::{App, ago, spawn_session};
 use crate::board::{
-    COLUMNS, Draft, Line, RepoPicker, SAY, Show, Step, Wanted, by_machine, column, dev_ticket,
-    life, line_of, neighbors, ordinal, picks_up, set_aside, standing, start_of, up_next,
-    visible_dirs, watch,
+    COLUMNS, Draft, Line, Repo, RepoPicker, SAY, Show, Step, Wanted, by_machine, by_repo,
+    dev_ticket, life, line_of, neighbors, ordinal, picks_up, repos, set_aside, standing, start_of,
+    up_next, visible_dirs, watch,
 };
 use crate::host;
 use crate::icons::{I, icon};
@@ -164,7 +164,11 @@ pub fn Board() -> Element {
                         key: "{name}",
                         name,
                         title,
-                        tickets: column(&factory, statuses).into_iter().cloned().collect::<Vec<_>>(),
+                        groups: by_repo(&factory, statuses)
+                            .into_iter()
+                            .map(|(repo, of)| (repo, of.into_iter().cloned().collect::<Vec<_>>()))
+                            .collect::<Vec<_>>(),
+                        headed: repos(&factory).len() > 1,
                     }
                 }
             }
@@ -173,9 +177,15 @@ pub fn Board() -> Element {
     }
 }
 
-/// One column. Cards are dropped on the ones a ticket can be moved to by hand.
+/// One column, its tickets by the repository they're for: `headed` with its name where the
+/// board has several. Cards are dropped on the columns a ticket can be moved to by hand.
 #[component]
-fn Column(name: &'static str, title: &'static str, tickets: Vec<Ticket>) -> Element {
+fn Column(
+    name: &'static str,
+    title: &'static str,
+    groups: Vec<(Repo, Vec<Ticket>)>,
+    headed: bool,
+) -> Element {
     let mut app = use_context::<App>();
     let changed = app.tickets_changed.read().clone();
     // Where a card dropped here goes. A ticket only gets to review through a dev.
@@ -187,7 +197,11 @@ fn Column(name: &'static str, title: &'static str, tickets: Vec<Ticket>) -> Elem
     };
     let dragging = app.board.read().dragging.is_some();
     let mut over = use_signal(|| false);
-    let n = tickets.len();
+    let n: usize = groups.iter().map(|(_, of)| of.len()).sum();
+    let folded = match headed {
+        true => app.board.read().repos_folded.clone(),
+        false => Vec::new(),
+    };
     let class = format!(
         "b-col b-{name}{}{}",
         if dragging && target.is_some() {
@@ -242,7 +256,7 @@ fn Column(name: &'static str, title: &'static str, tickets: Vec<Ticket>) -> Elem
                 }
             }
             div { class: "b-cards",
-                if tickets.is_empty() {
+                if n == 0 {
                     div { class: "b-none",
                         match name {
                             "backlog" => "Tickets wait here until they're picked up.",
@@ -252,10 +266,50 @@ fn Column(name: &'static str, title: &'static str, tickets: Vec<Ticket>) -> Elem
                         }
                     }
                 }
-                for ticket in tickets {
-                    Card { key: "{ticket.id}", changed: changed.contains(&ticket.id), ticket }
+                for (repo, tickets) in groups {
+                    {
+                        let shut = folded.contains(&repo.key);
+                        rsx! {
+                            div { class: "b-repo", key: "{repo.key}", role: "group", "aria-label": "{repo.name}",
+                                if headed {
+                                    RepoHead { repo: repo.clone(), n: tickets.len(), shut }
+                                }
+                                if !shut {
+                                    for ticket in tickets {
+                                        Card { key: "{ticket.id}", changed: changed.contains(&ticket.id), ticket }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+/// The heading over a repository's tickets in a column. Clicked, it folds that repository
+/// away on the whole board, which leaves the others to look at.
+#[component]
+fn RepoHead(repo: Repo, n: usize, shut: bool) -> Element {
+    let app = use_context::<App>();
+    let key = repo.key.clone();
+    let title = match (repo.key.as_str(), shut) {
+        ("", true) => "Show the tickets that name no repository".to_string(),
+        ("", false) => "Tickets that name no repository. Click to fold them away".to_string(),
+        (path, true) => format!("{path}. Click to show its tickets"),
+        (path, false) => format!("{path}. Click to fold its tickets away, in every column"),
+    };
+    rsx! {
+        button {
+            class: if shut { "b-repo-hdr shut" } else { "b-repo-hdr" },
+            "data-repo": "{repo.key}",
+            title,
+            "aria-expanded": if shut { "false" } else { "true" },
+            onclick: move |_| app.fold_repo(&key),
+            {icon(I::Folder)}
+            span { class: "b-repo-name", "{repo.name}" }
+            span { class: "b-repo-n", "{n}" }
         }
     }
 }
@@ -1281,7 +1335,7 @@ pub fn TicketDialog() -> Element {
                                                     match (&a.answer, a.error) {
                                                         (None, _) => rsx! { div { class: "rv-a waiting", span { class: "tk-spin" } "The dev is on it…" } },
                                                         (Some(text), true) => rsx! { div { class: "rv-a error", "{text}" } },
-                                                        (Some(_), false) => rsx! { div { class: "rv-a prose", dangerous_inner_html: a.html.clone() } },
+                                                        (Some(_), false) => rsx! { Prose { class: "rv-a prose", html: a.html.clone() } },
                                                     }
                                                 }
                                             }

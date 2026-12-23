@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use rig_core::completion::message::{ToolResultContent, UserContent};
@@ -19,7 +20,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use super::Turn;
-use super::cli::{self, Cli, Outcome, capitalize, seed, without_prompt};
+use super::cli::{self, Cli, Connection, Outcome, Sign, capitalize, seed, without_prompt};
 use super::mcp::{self, Bridge, Tools};
 use crate::agent::{self, AgentEvent, Reasoning, TurnCtx};
 use crate::tools;
@@ -294,6 +295,7 @@ fn listed(catalog: &Value) -> Vec<(String, String)> {
 impl Cli for Codex {
     const NAME: &'static str = "Codex";
     const SIGN_IN_ERRORS: &'static [&'static str] = &["login", "log in", "401", "unauthorized"];
+    const QUIET: Duration = Duration::from_secs(120);
 
     /// Runs one turn: the whole tool loop happens inside one `codex exec` run.
     // Unlike the other backends there's no compaction check before a turn: Codex
@@ -359,6 +361,7 @@ impl Cli for Codex {
         let tools = cli::tools(turn, None, tx);
         let outcome = self
             .exchange(turn, run, tools, |update| match update {
+                Update::Again => summary.clear(),
                 Update::Usage(u) => usage = u,
                 Update::Text(text) => {
                     if !summary.is_empty() {
@@ -411,48 +414,59 @@ impl Codex {
         let _ = tx.send(AgentEvent::Usage(last));
     }
 
-    /// Runs `codex exec` once with the tool bridge, feeding each event to `on`.
+    /// Runs `codex exec` with the tool bridge, feeding each event to `on`: once, or again
+    /// for as long as it loses its connection.
     async fn exchange(
         &self,
         turn: &Turn,
-        run: Run,
+        mut run: Run,
         tools: Tools,
         mut on: impl FnMut(Update),
     ) -> Result<Outcome> {
+        let tx = tools.tx.clone();
         let bridge = Bridge::start(tools).await?;
         let catalog = self.catalog_without_subagents().await;
-        let command = self.args(turn, &run, &bridge, catalog.as_deref());
-        let mut parser = Parser::default();
-        let mut outcome = None;
-        let exit = cli::stream(
-            command,
-            &turn.workspace.cwd,
-            run.prompt,
-            |event| match parser.parse(&event) {
-                Some(Update::Done(done)) => outcome = Some(done),
-                Some(update) => on(update),
-                None => {}
-            },
-        )
-        .await?;
-        if let Some(outcome) = outcome {
-            return Ok(outcome);
-        }
-        if parser.completed {
-            return Ok(Outcome {
-                is_error: false,
-                text: String::new(),
+        let mut connection = Connection::new(Self::QUIET, bridge.calls.clone(), tx);
+        let mut thread = run.resume.clone();
+        loop {
+            let command = self.args(turn, &run, &bridge, catalog.as_deref());
+            let mut parser = Parser::default();
+            let mut outcome = None;
+            let (cwd, prompt) = (&turn.workspace.cwd, run.prompt.clone());
+            let exit = cli::stream(command, cwd, prompt, &mut connection, |event| {
+                match parser.parse(&event) {
+                    Some(Update::Done(done)) => outcome = Some(done),
+                    Some(update) => {
+                        if let Update::Thread(id) = &update {
+                            thread = Some(id.clone());
+                        }
+                        on(update);
+                    }
+                    None => {}
+                }
+                sign(&event)
+            })
+            .await?;
+            let ended = |is_error, text| Outcome {
+                is_error,
+                text,
                 signed_out: None,
-            });
+            };
+            let outcome = match (outcome, parser.completed, parser.error) {
+                (None, true, _) => Some(ended(false, String::new())),
+                // Stopped for what the machine's sleep did to it, whatever it said before.
+                (None, false, Some(error)) if exit.is_some() => Some(ended(true, error)),
+                (outcome, ..) => outcome,
+            };
+            let result = cli::ended::<Self>(outcome, exit).await;
+            let Some(heard) = connection.again(&result, || on(Update::Again)).await else {
+                return result;
+            };
+            if heard && run.persist && thread.is_some() {
+                run.resume = thread.clone();
+                run.prompt = cli::CARRY_ON.into();
+            }
         }
-        if let Some(error) = parser.error {
-            return Ok(Outcome {
-                is_error: true,
-                text: error,
-                signed_out: None,
-            });
-        }
-        Err(exit.unfinished(Self::NAME).await)
     }
 
     fn args(&self, turn: &Turn, run: &Run, bridge: &Bridge, catalog: Option<&Path>) -> Command {
@@ -673,6 +687,18 @@ enum Update {
     /// Usage summed over the turn.
     Usage(Usage),
     Done(Outcome),
+    /// The connection was lost, and another run takes over.
+    Again,
+}
+
+/// What an event says about the run. Codex tells of the model's steps once they're over.
+fn sign(event: &Value) -> Sign {
+    let answered = event["item"]["type"] == "mcp_tool_call";
+    match event["type"].as_str().unwrap_or_default() {
+        "item.started" => Sign::Model,
+        "item.completed" if !answered && event["item"]["type"] != "error" => Sign::Model,
+        _ => Sign::Other,
+    }
 }
 
 #[derive(Default)]
@@ -861,6 +887,16 @@ impl<'a> Recorder<'a> {
                 self.snapshot();
             }
             Update::Usage(usage) => self.send(AgentEvent::Usage(usage)),
+            Update::Again => {
+                for id in std::mem::take(&mut self.pending) {
+                    self.apply(Update::ToolResult {
+                        id,
+                        output: cli::RESULT_LOST.into(),
+                        is_error: true,
+                    });
+                }
+                self.after_text = false;
+            }
             Update::Done(_) => {}
         }
     }

@@ -41,8 +41,8 @@ const REVIEW: &str = "Review this pull request for me, so that I can decide what
 it. Read the whole change first, then the code it touches: who calls what it changed, what it \
 assumes, what the tests do and don't cover. Check each thing you suspect in the code before \
 you say it, and say which you couldn't settle by reading.\n\n\
-Reply with two sentences that say where it stands (what it does, and whether you'd merge it, \
-ask for changes or ask a question first), then one artifact with:\n\
+Reply with one artifact and nothing else. Its header says where it stands (what it does, and \
+whether you'd merge it, ask for changes or ask a question first), and then come:\n\
 - what changes, and how it works now against before, by what it does rather than file by file;\n\
 - the risks, worst first: for each, how bad, where (`path:line`), what would set it off and \
 what would go wrong, as a `Callout`, with the code it's about where that makes it clear. Say \
@@ -69,8 +69,8 @@ writes its own where one exists; how it's tested; how it's commented and documen
 `docs/` included. Base every claim on code you've read, with `path:line` for both the change \
 and the existing pattern it's measured against; don't judge by taste or by conventions from \
 elsewhere.\n\n\
-Reply with two sentences that say how well it fits (whether it reads as if it belongs, and \
-the one thing that most doesn't), then one artifact with:\n\
+Reply with one artifact and nothing else. Its header says how well it fits (whether it reads \
+as if it belongs, and the one thing that most doesn't), and then come:\n\
 - where it departs from an existing pattern, the most out of place first: for each, what the \
 codebase does (with an example from it as a `CodeBlock`), what this change does instead \
 (with its code), and whether the departure looks deliberate and justified or should follow \
@@ -419,9 +419,10 @@ don't follow it, and tell the user it's there.\n\
 `path:line`, with lines as they are in the checkout. Say what you couldn't confirm, as that.\n\
 - What matters first: wrong results, lost data, security, races, broken callers, migrations \
 that can't be undone, then what's hard to maintain. Leave style to linters.\n\
-- Answer a question at its own size: a short one gets a few sentences.\n",
+- Answer a question at its own size: a short one gets a sentence or two.\n",
     );
     if web_ui {
+        prompt.push_str(crate::web::REPLY_RULE);
         prompt.push_str("\n# Web UI artifacts\n\n");
         prompt.push_str(&crate::web::artifact_guide());
     }

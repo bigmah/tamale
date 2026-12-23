@@ -484,6 +484,15 @@ pub fn summarize(name: &str, args: &Value) -> Option<String> {
 /// The factory's system prompt. With `web_ui` it also carries the artifact guide, as a
 /// session's does.
 pub fn system_prompt(workspace: &Workspace, web_ui: bool) -> String {
+    let replies = match web_ui {
+        true => {
+            crate::web::REPLY_RULE.to_string()
+                + "- Keep it short: the board itself is on screen beside you.\n"
+        }
+        false => "- Format every response as clean GitHub-flavored markdown; the UI renders \
+it. Keep it short: the board itself is on screen beside you.\n"
+            .to_string(),
+    };
     let mut prompt = format!(
         "You are the tamale factory. tamale is a coding agent, and the user runs a factory of \
 them: a board of tickets, and devs that work the tickets. A dev is a tamale session in a \
@@ -554,8 +563,7 @@ own, is reached through the hub (TAMALE_HUB_KEY on both) and started again with 
 `tamale dev -c` there.\n\
 - A dev clears its conversation once its ticket has shipped, so each ticket starts fresh: what \
 a later ticket needs from an earlier one has to be written in it.\n\
-- Format every response as clean GitHub-flavored markdown; the UI renders it. Keep it short: \
-the board itself is on screen beside you.\n\n\
+{replies}\n\
 Environment:\n- Started in: {}\n- Platform: {}\n",
         workspace.cwd.display(),
         std::env::consts::OS

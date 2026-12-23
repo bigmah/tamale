@@ -29,6 +29,7 @@ compact_max_tokens = 8000
 auto_compact_percent = 80
 max_retries = 5
 request_timeout_secs = 300
+keep_awake = true # a Mac left alone doesn't go to sleep while the agent works
 
 [ui]
 verbose = false
@@ -150,6 +151,20 @@ This defines task context; tools already run without a filesystem sandbox.
   without a final response are also retried. A blank reply gets one continuation
   attempt before an explicit error. Continuations and retries are shown in the chat.
   Normal final replies end the run; press `Esc` to interrupt ongoing work.
+- <a id="sleep"></a>**Sleep, and a network that's gone**: a turn outlives the lid being closed. Its connection
+  to the model doesn't, and nothing says so when the machine wakes, so tamale watches for
+  that: an answer that was due is waited for a little longer (30 seconds with an API key; a
+  minute with Claude Code, two with Codex and Antigravity, whose CLIs hold the connection)
+  and then asked for again, in the same session, from where it was. While there's no network
+  it goes on trying, at most every 30 seconds for up to an hour of being awake, and none of
+  that counts against `agent.max_retries`. A command or a worker that was running goes on
+  where it was. The same goes for a [factory](factory.md)'s devs and their workers, each of
+  which is a session of its own, and what's connected through a hub connects again as soon
+  as the machine is awake.
+- **Staying awake**: while a turn is running, and isn't waiting for you, a Mac that's left
+  alone doesn't go to sleep (`agent.keep_awake`, on by default). Closing the lid is up to
+  macOS: on battery it's always sleep, and plugged in it usually is too unless a display is
+  connected. The work then waits, and goes on when you open it.
 
 ## MCP servers of a Claude Code login
 

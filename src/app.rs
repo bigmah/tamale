@@ -376,6 +376,9 @@ pub struct App {
     /// Whether `/web` has taken over: replies are written for the web UI (see
     /// `web::ARTIFACT_PROMPT`) and the terminal only shows the session's address.
     web_session: bool,
+    /// The last prompt came from a page (a browser's, the desktop app's or the phone's),
+    /// which is where its reply is read.
+    page_prompts: bool,
     /// Viewers connected through a tamale-hub, while connected to one.
     hub_viewers: Option<usize>,
     /// Whether the hub connection is up, rather than still being tried.
@@ -526,6 +529,7 @@ impl App {
             busy_since: None,
             step_since: None,
             web_session: false,
+            page_prompts: false,
             hub_viewers: None,
             hub_live: false,
             web_viewers: 0,
@@ -596,6 +600,12 @@ impl App {
 
     pub fn is_running(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// Whether the machine is to stay awake for this session (`agent.keep_awake`): a turn is
+    /// running that doesn't wait for the user.
+    pub fn keeps_awake(&self) -> bool {
+        self.settings.agent.keep_awake && self.is_running() && !self.waiting_for_user()
     }
 
     /// Whether the turn waits for the user: a tool call to approve or questions to answer.
@@ -706,6 +716,7 @@ impl App {
         self.cursor = 0;
         self.prune_pastes();
         self.plain_prompts = false;
+        self.page_prompts = false;
         self.submit_text(text);
     }
 
@@ -861,7 +872,11 @@ impl App {
         match self.role() {
             // No one is there to answer a worker's questions, and workers don't nest.
             agent::Role::Worker => ctx,
-            agent::Role::Dev => ctx.interactive().with_workers().for_dev(),
+            agent::Role::Dev => {
+                // On a ticket the factory gave it: it waits for a network too.
+                crate::power::expect_answers();
+                ctx.interactive().with_workers().for_dev()
+            }
             _ => ctx.interactive().with_workers(),
         }
     }

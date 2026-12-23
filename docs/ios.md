@@ -87,6 +87,7 @@ the hub's page does: "1 for your verdict · 2 working".
 top bar goes to its conversation and back. The board has a section for each place a ticket can
 be (Backlog, In progress, Review, then Shipping and Failed when there's something in them,
 and Done), its devs under them, and at the top what needs a look, the trash and **+ Ticket**.
+With tickets for more than one repository, each section has them together under its name.
 Each ticket says who has it, the latest word on it, and what its dev is doing now. Long-press
 one for its quick actions (**Pick up**, **Start**, **Take back**, **Move to trash**…); tap it to
 open it:

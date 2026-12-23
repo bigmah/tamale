@@ -21,6 +21,7 @@ impl App {
     /// spec.
     pub fn start_worker(&mut self, dir: &Path) -> Result<()> {
         let job = worker::read_job(dir)?;
+        crate::power::expect_answers();
         if let Some(mode) = crate::permissions::Mode::parse(&job.mode) {
             self.permissions.lock().unwrap().mode = mode;
         }

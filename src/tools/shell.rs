@@ -148,7 +148,9 @@ impl Group {
         self.signal(libc::SIGTERM);
         let _ = tokio::time::timeout(TERM_GRACE, child.wait()).await;
         self.signal(libc::SIGKILL);
-        let _ = child.wait().await;
+        // What's in the middle of reading a disk that's gone can't be killed until that
+        // comes to an end: it isn't waited for.
+        let _ = tokio::time::timeout(TERM_GRACE, child.wait()).await;
         self.0 = None;
     }
 

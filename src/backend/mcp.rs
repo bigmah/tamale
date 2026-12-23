@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -126,6 +127,9 @@ backend.mcp.claude ({}) can be used.",
 pub struct Bridge {
     pub url: String,
     pub token: String,
+    /// How many tool calls are running: while one is, the run is waiting for it, not for
+    /// its model.
+    pub calls: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -144,6 +148,8 @@ impl Bridge {
         let url = format!("http://{}{PATH}", listener.local_addr()?);
         let tools = Arc::new(tools);
         let expected = Arc::new(format!("Bearer {token}"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let running = calls.clone();
         let task = tokio::spawn(async move {
             // Connections live in the set, so aborting the server aborts them too.
             let mut conns = JoinSet::new();
@@ -151,13 +157,18 @@ impl Bridge {
                 tokio::select! {
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { continue };
-                        conns.spawn(serve(stream, tools.clone(), expected.clone()));
+                        conns.spawn(serve(stream, tools.clone(), expected.clone(), running.clone()));
                     }
                     Some(_) = conns.join_next() => {}
                 }
             }
         });
-        Ok(Self { url, token, task })
+        Ok(Self {
+            url,
+            token,
+            calls,
+            task,
+        })
     }
 
     /// The `--mcp-config` value pointing Claude Code at this server. Claude Code fills in
@@ -227,13 +238,34 @@ async fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<Reques
     }))
 }
 
-async fn serve(stream: TcpStream, tools: Arc<Tools>, expected: Arc<String>) {
+async fn serve(
+    stream: TcpStream,
+    tools: Arc<Tools>,
+    expected: Arc<String>,
+    calls: Arc<AtomicUsize>,
+) {
     let mut reader = BufReader::new(stream);
     while let Ok(Some(request)) = read_request(&mut reader).await {
-        let keep_open = handle(&mut reader, request, &tools, &expected).await;
+        let keep_open = handle(&mut reader, request, &tools, &expected, &calls).await;
         if !matches!(keep_open, Ok(true)) {
             break;
         }
+    }
+}
+
+/// Counts a tool call for as long as it runs, answered or not.
+struct Running<'a>(&'a AtomicUsize);
+
+impl<'a> Running<'a> {
+    fn new(calls: &'a AtomicUsize) -> Self {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Self(calls)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -243,6 +275,7 @@ async fn handle(
     request: Request,
     tools: &Tools,
     expected: &str,
+    calls: &AtomicUsize,
 ) -> Result<bool> {
     let stream = reader.get_mut();
     if request.path != PATH {
@@ -271,6 +304,7 @@ async fn handle(
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     match message.get("method").and_then(Value::as_str).unwrap_or("") {
         "tools/call" => {
+            let _running = Running::new(calls);
             call_tool(stream, id, params, tools).await?;
             Ok(false)
         }

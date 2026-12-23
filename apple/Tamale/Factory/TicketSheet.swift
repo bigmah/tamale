@@ -285,8 +285,13 @@ struct TicketSheet: View {
                                 .foregroundStyle(Theme.dim)
                             case (let text?, true):
                                 Text(text).font(.footnote).foregroundStyle(Theme.error)
-                            case (let text?, false):
-                                MarkdownView(text) { _ in EmptyView() }
+                            case (_?, false):
+                                let (markdown, artifacts) = asked.prose
+                                MarkdownView(markdown) { n in
+                                    if n < artifacts.count {
+                                        ArtifactCard(block: artifacts[n], model: board.model, open: { viewing = $0 })
+                                    }
+                                }
                                     .font(.footnote)
                                     .foregroundStyle(Theme.foreground)
                                     .textSelection(.enabled)

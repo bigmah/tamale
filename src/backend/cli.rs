@@ -6,6 +6,9 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use rig_core::completion::message::{ToolResultContent, UserContent};
@@ -15,10 +18,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::Turn;
 use super::mcp::Tools;
 use crate::agent::{self, AgentEvent, TurnCtx};
+use crate::power::{self, Patience, Sleeps};
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +32,19 @@ mod tests;
 const SEED_RESULT_CHARS: usize = 2_000;
 /// Lines of stderr kept for error messages.
 const STDERR_LINES: usize = 20;
+/// How often a turn is taken up again after its connection was lost though the machine
+/// didn't sleep and the model had been heard: it may be what it's doing that breaks it.
+const MAX_LOST: u32 = 10;
+
+/// Stands in for the result of a tool call whose run was lost before it said how it went.
+pub(super) const RESULT_LOST: &str =
+    "The connection was lost before this call's result came. It may have been done.";
+
+/// The prompt for a run that takes up a turn whose connection was lost.
+pub(super) const CARRY_ON: &str = "<system-reminder>\nThe connection was lost in the middle of \
+your work, for instance because this computer was asleep. Nothing was said by the user. Carry on \
+from where you were: what you did so far is done, and a reply you were in the middle of has to be \
+given again, whole.\n</system-reminder>";
 
 /// A CLI backend, as far as running turns through it goes.
 pub(super) trait Cli: Sized {
@@ -34,6 +52,9 @@ pub(super) trait Cli: Sized {
     const NAME: &'static str;
     /// What a failed run's error says, in lowercase, when the CLI isn't signed in.
     const SIGN_IN_ERRORS: &'static [&'static str];
+    /// How long it may say nothing after the machine woke before its connection is taken for
+    /// lost: longer for one that only speaks once a step is over.
+    const QUIET: Duration;
 
     /// Runs one turn: the whole tool loop happens inside one run of the CLI.
     async fn run_turn(
@@ -183,13 +204,98 @@ impl Exit {
     }
 }
 
-/// Runs a CLI once in `cwd`, feeding each JSON line of its output to `on`.
+/// What an event of a CLI says about how its run is going.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(super) enum Sign {
+    /// It hears from its model.
+    Model,
+    /// It's running a tool of its own, so it may well say nothing for a while.
+    Tool,
+    /// Neither.
+    Other,
+}
+
+/// A run's connection to its model. It's the CLI that has it, and that can take a long
+/// time to notice it's dead, so tamale goes by what it hears: one that says nothing after
+/// the machine slept is started again, as is one that stopped because it lost its
+/// connection. The run that follows carries on in the same session.
+pub(super) struct Connection {
+    sleeps: Sleeps,
+    patience: Patience,
+    /// How long after a wake the CLI may be silent.
+    quiet: Duration,
+    /// How many of tamale's tools the run is waiting for.
+    calls: Arc<AtomicUsize>,
+    /// Whether the model was heard in this run.
+    heard: bool,
+    lost: u32,
+    tx: mpsc::UnboundedSender<AgentEvent>,
+}
+
+impl Connection {
+    pub(super) fn new(
+        quiet: Duration,
+        calls: Arc<AtomicUsize>,
+        tx: mpsc::UnboundedSender<AgentEvent>,
+    ) -> Self {
+        Self {
+            sleeps: Sleeps::new(),
+            patience: Patience::default(),
+            quiet,
+            calls,
+            heard: false,
+            lost: 0,
+            tx,
+        }
+    }
+
+    /// Whether a run that ended with `result` lost its connection and is to be started
+    /// again, once it's time to. `before` is called ahead of telling the user so. Says
+    /// whether the model had been heard: then its session has the prompt, and the next run
+    /// takes that up ([`CARRY_ON`]) rather than asking again.
+    pub(super) async fn again(
+        &mut self,
+        result: &Result<Outcome>,
+        before: impl FnOnce(),
+    ) -> Option<bool> {
+        let error = match result {
+            Ok(outcome) if !outcome.is_error || outcome.signed_out == Some(true) => return None,
+            Ok(outcome) => outcome.text.trim().to_string(),
+            Err(e) => format!("{e:#}"),
+        };
+        let slept = self.sleeps.any() || error.contains(power::SLEPT);
+        if slept {
+            self.patience.slept();
+        }
+        let heard = std::mem::take(&mut self.heard);
+        let delay = self.patience.lost(&error)?;
+        if heard && !slept {
+            self.lost += 1;
+            if self.lost > MAX_LOST {
+                return None;
+            }
+        }
+        before();
+        let _ = self.tx.send(AgentEvent::Retry {
+            attempt: self.patience.tries(),
+            delay,
+            error: error.lines().next().unwrap_or_default().to_string(),
+        });
+        tokio::time::sleep(delay).await;
+        Some(heard)
+    }
+}
+
+/// Runs a CLI once in `cwd`, feeding each JSON line of its output to `on`, which says what
+/// it's a sign of. `None` when the run was stopped, because its connection didn't survive
+/// the machine's sleep.
 pub(super) async fn stream(
     mut command: Command,
     cwd: &Path,
     prompt: String,
-    mut on: impl FnMut(Value),
-) -> Result<Exit> {
+    connection: &mut Connection,
+    mut on: impl FnMut(Value) -> Sign,
+) -> Result<Option<Exit>> {
     let mut child = command
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -210,13 +316,57 @@ pub(super) async fn stream(
     let stderr = stderr_tail(child.stderr.take().context("no stderr")?);
 
     let mut lines = BufReader::new(child.stdout.take().context("no stdout")?).lines();
-    while let Some(line) = lines.next_line().await? {
-        if let Ok(event) = serde_json::from_str::<Value>(&line) {
-            on(event);
+    // Set once the machine woke, until the model is heard: when the CLI has to have said
+    // something.
+    let mut due: Option<Instant> = None;
+    let mut own_tool = false;
+    loop {
+        tokio::select! {
+            biased;
+            line = lines.next_line() => {
+                let Some(line) = line? else {
+                    break;
+                };
+                let Ok(event) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let sign = on(event);
+                own_tool = sign == Sign::Tool;
+                if sign == Sign::Model {
+                    connection.heard = true;
+                    connection.patience.answered();
+                    due = None;
+                } else if due.is_some() {
+                    due = Some(Instant::now() + connection.quiet);
+                }
+            }
+            _ = connection.sleeps.woke() => {
+                connection.patience.slept();
+                due = Some(Instant::now() + connection.quiet);
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                if own_tool || connection.calls.load(Ordering::Relaxed) > 0 {
+                    due = Some(Instant::now() + connection.quiet);
+                    continue;
+                }
+                // Gone before the next run opens its session. One that can't be stopped
+                // isn't waited for.
+                let _ = tokio::time::timeout(Duration::from_secs(5), child.kill()).await;
+                return Ok(None);
+            }
         }
     }
     let status = child.wait().await?;
-    Ok(Exit { status, stderr })
+    Ok(Some(Exit { status, stderr }))
+}
+
+/// How a run went: what the CLI said, or else that it stopped, or was, before it did.
+pub(super) async fn ended<C: Cli>(outcome: Option<Outcome>, exit: Option<Exit>) -> Result<Outcome> {
+    match (outcome, exit) {
+        (Some(outcome), _) => Ok(outcome),
+        (None, Some(exit)) => Err(exit.unfinished(C::NAME).await),
+        (None, None) => Err(anyhow!(power::SLEPT)),
+    }
 }
 
 /// Aborts a helper task when the run ends (or is interrupted).

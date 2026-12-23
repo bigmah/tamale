@@ -523,6 +523,41 @@ async fn stalled_opening_and_stream_retry_and_recover() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_request_lost_to_a_sleep_is_asked_again_soon_and_isnt_a_failed_attempt() {
+    for stall_opening in [true, false] {
+        let model = StallingModel {
+            calls: Arc::default(),
+            stall_opening,
+        };
+        let mut settings = Settings::default();
+        // Five minutes of being awake is what it would have had, and one attempt.
+        settings.agent.request_timeout_secs = 300;
+        settings.agent.max_retries = 1;
+        let (slept, sleeps) = crate::power::tests::sleeper();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let history = [Message::user("Task")];
+        let asked = request::Asked {
+            preamble: "",
+            tool_defs: &[],
+            history: &history,
+            config: settings.turn_config(0),
+            stream_text: true,
+        };
+        let start = tokio::time::Instant::now();
+        slept.store(8 * 3600, std::sync::atomic::Ordering::Relaxed);
+        let answered = request::request_through(&model, asked, sleeps, &tx).await;
+        assert!(answered.is_ok());
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+        let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            events.iter().any(
+                |e| matches!(e, AgentEvent::Retry { error, .. } if error.contains("was asleep"))
+            )
+        );
+    }
+}
+
 impl Model {
     fn new(responses: Vec<Vec<RawStreamingChoice>>) -> Self {
         Self {

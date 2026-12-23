@@ -24,7 +24,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use super::Turn;
-use super::cli::{self, Cli, Outcome, seed, without_prompt};
+use super::cli::{self, Cli, Connection, Outcome, Sign, seed, without_prompt};
 use super::mcp::{self, Bridge, ToolResults, Tools};
 use crate::agent::{self, AgentEvent, Effort, TurnCtx};
 use crate::tools;
@@ -344,6 +344,7 @@ impl Cli for Antigravity {
         "login",
         "401",
     ];
+    const QUIET: Duration = Duration::from_secs(120);
 
     /// Runs one turn: the whole tool loop happens inside one `agy` run.
     async fn run_turn(
@@ -403,6 +404,7 @@ impl Cli for Antigravity {
                 turn.thread.clone(),
                 tools,
                 |update| match update {
+                    Update::Again => summary.clear(),
                     Update::Usage { usage: u, .. } => {
                         before.get_or_insert(agent::context_size(&u) - u.output_tokens);
                         usage += u;
@@ -418,16 +420,18 @@ impl Cli for Antigravity {
 }
 
 impl Antigravity {
-    /// Runs `agy` once with the tool bridge, feeding each update to `on`.
+    /// Runs `agy` with the tool bridge, feeding each update to `on`: once, or again for as
+    /// long as it loses its connection.
     async fn exchange(
         &self,
         turn: &Turn,
-        prompt: String,
-        resume: Option<String>,
+        mut prompt: String,
+        mut resume: Option<String>,
         tools: Tools,
         mut on: impl FnMut(Update),
     ) -> Result<Outcome> {
         let role = tools.role;
+        let tx = tools.tx.clone();
         let bridge = Bridge::start(tools).await?;
         let setup = Setup::write(
             &agent::instructions(&turn.workspace, &turn.config),
@@ -435,28 +439,36 @@ impl Antigravity {
             role,
         )?;
         let catalog = self.catalog().await.ok();
-        let command = self.args(turn, resume.as_deref(), &setup, catalog.as_deref());
-        // The prompt goes in as a stream-json message on stdin: a replayed conversation can
-        // exceed argument limits, and closing stdin ends the run after this turn.
-        let input = format!(
-            "{}\n",
-            json!({ "event": "user", "message": { "content": prompt } })
-        );
-        let mut parser = Parser::default();
-        let mut outcome = None;
-        let exit = cli::stream(command, &turn.workspace.cwd, input, |event| {
-            for update in parser.parse(&event) {
-                match update {
-                    Update::Done(done) => outcome = Some(done),
-                    update => on(update),
+        let mut connection = Connection::new(Self::QUIET, bridge.calls.clone(), tx);
+        loop {
+            let command = self.args(turn, resume.as_deref(), &setup, catalog.as_deref());
+            // The prompt goes in as a stream-json message on stdin: a replayed conversation
+            // can exceed argument limits, and closing stdin ends the run after this turn.
+            let input = format!(
+                "{}\n",
+                json!({ "event": "user", "message": { "content": prompt } })
+            );
+            let mut parser = Parser::default();
+            let mut outcome = None;
+            let cwd = &turn.workspace.cwd;
+            let exit = cli::stream(command, cwd, input, &mut connection, |event| {
+                for update in parser.parse(&event) {
+                    match update {
+                        Update::Done(done) => outcome = Some(done),
+                        update => on(update),
+                    }
                 }
+                sign(&event)
+            })
+            .await?;
+            let result = cli::ended::<Self>(outcome, exit).await;
+            let Some(heard) = connection.again(&result, || on(Update::Again)).await else {
+                return result;
+            };
+            if heard && parser.thread.is_some() {
+                resume = parser.thread;
+                prompt = cli::CARRY_ON.into();
             }
-        })
-        .await?;
-        drop(setup);
-        match outcome {
-            Some(outcome) => Ok(outcome),
-            None => Err(exit.unfinished(Self::NAME).await),
         }
     }
 
@@ -624,6 +636,19 @@ enum Update {
         request: bool,
     },
     Done(Outcome),
+    /// The connection was lost, and another run takes over.
+    Again,
+}
+
+/// What an event says about the run.
+fn sign(event: &Value) -> Sign {
+    let step = &event["step_update"];
+    let model = step["step_type"] == "agent_response"
+        || step["step_type"] == "tool" && step["state"] != "DONE";
+    match model {
+        true => Sign::Model,
+        false => Sign::Other,
+    }
 }
 
 #[derive(Default)]
@@ -826,6 +851,22 @@ impl<'a> Recorder<'a> {
             } else {
                 AgentEvent::SubagentUsage(usage)
             }),
+            Update::Again => {
+                // Said again by the next run, from its start.
+                self.text = None;
+                if let Some(results) = &self.results {
+                    results.lock().unwrap().clear();
+                }
+                for id in std::mem::take(&mut self.pending) {
+                    self.apply(Update::ToolResult {
+                        id,
+                        name: String::new(),
+                        output: cli::RESULT_LOST.into(),
+                        is_error: true,
+                    });
+                }
+                self.after_text = false;
+            }
             Update::Done(_) => {}
         }
     }

@@ -167,8 +167,8 @@ impl Mirror {
     }
 
     /// A factory's board as a page shows it: each ticket's text as markdown drawn, each
-    /// review as the reply it is, its artifacts kept here to be asked for, and each answer a
-    /// dev gave as markdown drawn.
+    /// review, and each answer a dev gave about it, as the reply it is, its artifacts kept
+    /// here to be asked for.
     fn board(&self, factory: &wire::Factory, dir: Option<&std::path::Path>) -> wire::Factory {
         let mut board = factory.clone();
         // A ticket's own text is markdown too: what it asks for reads as it was meant.
@@ -181,14 +181,18 @@ impl Mirror {
             ticket.acceptance_html = drawn(&ticket.acceptance);
             ticket.ship_plan_html = drawn(&ticket.ship_plan);
         }
-        for review in board.tickets.iter_mut().filter_map(|t| t.review.as_mut()) {
-            let reply = wire_entry(&Entry::Assistant(review.md.clone()), &self.artifacts, dir);
-            if let wire::Entry::Assistant { html, .. } = reply {
-                review.html = html;
+        let reply = |md: &str| {
+            let entry = Entry::Assistant(md.to_string());
+            match wire_entry(&entry, &self.artifacts, dir) {
+                wire::Entry::Assistant { html, .. } => html,
+                _ => String::new(),
             }
+        };
+        for review in board.tickets.iter_mut().filter_map(|t| t.review.as_mut()) {
+            review.html = reply(&review.md);
             for asked in &mut review.asked {
                 if let Some(answer) = &asked.answer {
-                    asked.html = render::markdown(answer);
+                    asked.html = reply(answer);
                 }
             }
         }

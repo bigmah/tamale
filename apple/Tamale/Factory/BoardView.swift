@@ -243,7 +243,9 @@ struct BoardView: View {
     }
 
     private func list(_ factory: Factory) -> some View {
-        List {
+        // With one repository there's nothing to tell apart.
+        let headed = factory.repos().count > 1
+        return List {
             ForEach(BoardColumn.all) { column in
                 let tickets = factory.column(column.statuses)
                 // Shipping and Failed only show when there's something in them.
@@ -255,15 +257,25 @@ struct BoardView: View {
                                 .foregroundStyle(Theme.faint)
                                 .listRowBackground(Theme.surface)
                         }
-                        ForEach(tickets) { ticket in
-                            Button {
-                                board.sheet = .ticket(ticket.id)
-                            } label: {
-                                TicketRow(ticket: ticket, factory: factory, board: board)
+                        ForEach(factory.byRepo(column.statuses), id: \.repo.id) { repo, tickets in
+                            if headed {
+                                Label("\(repo.name)  \(tickets.count)", systemImage: "folder")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.dim)
+                                    .listRowBackground(Theme.surface)
+                                    .listRowSeparator(.hidden, edges: .bottom)
+                                    .accessibilityAddTraits(.isHeader)
                             }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Theme.surface)
-                            .contextMenu { TicketActions(board: board, ticket: ticket, factory: factory) }
+                            ForEach(tickets) { ticket in
+                                Button {
+                                    board.sheet = .ticket(ticket.id)
+                                } label: {
+                                    TicketRow(ticket: ticket, factory: factory, board: board)
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(Theme.surface)
+                                .contextMenu { TicketActions(board: board, ticket: ticket, factory: factory) }
+                            }
                         }
                     } header: {
                         HStack {

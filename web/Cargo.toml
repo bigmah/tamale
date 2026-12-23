@@ -79,6 +79,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
     "UNNotificationTrigger", "UNUserNotificationCenter",
 ] }
 block2 = "0.6"
+# ⌃ with an arrow key, caught ahead of the system for the Mac that's opened up
+# (src/macs/arrows.rs). The same bindings remotemac is built on.
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
 # Remote Macs (src/macs.rs): other Macs' screens in the window, and this one shared.
 remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "6b18d3ddaef716802b7ce41148b4f9f1f0709758" }
 

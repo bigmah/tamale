@@ -416,6 +416,7 @@ TAMALE_HUB_KEY, or make a new key at {}",
         }
         _ => return Ended::Retry("the hub didn't welcome this session".into()),
     }
+    let mut sleeps = crate::power::Sleeps::new();
     live.store(true, Ordering::Relaxed);
     *problem.lock().unwrap() = None;
     on_welcome();
@@ -428,10 +429,6 @@ TAMALE_HUB_KEY, or make a new key at {}",
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     let mut heard = tokio::time::Instant::now();
-    // The wall clock at the last ping. On macOS the monotonic clock stops while the machine
-    // sleeps, so a long gap here is how a wake shows: the hub gave up on this connection
-    // long ago, and waiting to hear it's gone would only keep the session away for longer.
-    let mut last_tick = std::time::SystemTime::now();
     let ended = loop {
         tokio::select! {
             message = ws.next() => {
@@ -470,13 +467,10 @@ TAMALE_HUB_KEY, or make a new key at {}",
                 let _ = ws.close(None).await;
                 break Ended::Finished;
             }
+            // The hub gave up on this connection long ago, and waiting to hear it's gone would
+            // only keep the session away for longer.
+            _ = sleeps.woke() => break Ended::Retry("this machine was asleep".into()),
             _ = ping.tick() => {
-                let now = std::time::SystemTime::now();
-                let slept = now.duration_since(last_tick).is_ok_and(|gap| gap > PING_EVERY + SILENT_FOR);
-                last_tick = now;
-                if slept {
-                    break Ended::Retry("this machine was asleep".into());
-                }
                 if heard.elapsed() > SILENT_FOR {
                     break Ended::Retry("the hub stopped answering".into());
                 }
