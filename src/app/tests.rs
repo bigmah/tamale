@@ -1825,7 +1825,7 @@ async fn a_ticket_sent_to_a_dev_without_a_backend_starts_once_one_is_chosen() {
 #[test]
 fn the_pages_backend_picker_lists_what_there_is() {
     let settings = test_settings("test-model");
-    let rows = backends::web_rows(&Backend::Unset, &[], &settings.backend);
+    let rows = backends::web_rows(&Backend::Unset, &[], &[], &settings.backend);
     // Claude Code isn't installed: it says so, and can't be chosen.
     let claude = &rows[0];
     assert_eq!(claude.label, "Claude Code");
@@ -1837,8 +1837,62 @@ fn the_pages_backend_picker_lists_what_there_is() {
     assert!(!rows.iter().any(|r| r.id.starts_with("add:")));
 
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
-    let rows = backends::web_rows(&client, &[], &settings.backend);
+    let rows = backends::web_rows(&client, &[], &[], &settings.backend);
     assert!(rows.iter().find(|r| r.id == "api").unwrap().current);
+
+    // Until it has been asked, nothing says it isn't installed.
+    let waiting = [backend::Kind::ClaudeCode];
+    let rows = backends::web_rows(&client, &[], &waiting, &settings.backend);
+    assert!(!rows.iter().any(|r| r.label == "Claude Code"));
+}
+
+#[tokio::test]
+async fn the_page_is_told_of_each_backend_as_its_cli_answers() {
+    let dir = std::env::temp_dir().join(format!("tamale-clis-{}", session::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Two CLIs that aren't installed, and one that takes its time to say who's signed in.
+    let slow = dir.join("claude");
+    std::fs::write(
+        &slow,
+        "#!/bin/sh\nsleep 0.4\necho '{\"loggedIn\":true,\"email\":\"me@home.dev\"}'\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut settings = test_settings("test-model");
+    settings.backend.claude_path = slow;
+    settings.backend.codex_path = dir.join("no-codex");
+    settings.backend.antigravity_path = dir.join("no-agy");
+    settings.backend.claude_config_dirs = Vec::new();
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let workspace = Workspace {
+        cwd: dir.clone(),
+        additional_dirs: Vec::new(),
+    };
+    let (app, _rx) = App::new_with_channel(client, settings, workspace);
+    let (tx, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let asking = app.web_backends(7, move |reply| {
+        let _ = tx.send(reply);
+    });
+    // What's known is said before anything is asked.
+    let first = told.try_recv().unwrap();
+    assert!(first["checking"] == true && first["seq"] == 7);
+    let has_claude = |reply: &serde_json::Value| {
+        let rows = reply["rows"].as_array().unwrap();
+        rows.iter()
+            .any(|r| r["id"].as_str().unwrap().starts_with("login:claude-code"))
+    };
+    assert!(!has_claude(&first));
+    asking.await;
+    let mut replies = Vec::new();
+    while let Ok(reply) = told.try_recv() {
+        replies.push(reply);
+    }
+    assert_eq!(replies.len(), 3);
+    assert!(replies[..2].iter().all(|r| r["checking"] == true));
+    let last = replies.last().unwrap();
+    assert!(last["checking"] == false && has_claude(last));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -3981,7 +4035,10 @@ async fn a_model_picker_asks_again_for_a_list_thats_old() {
     ]);
     assert_eq!(ids(&app.web_models(2).await).len(), 3);
     // …and one that's old is asked for again: in the page,
+    assert!(app.web_models_kept(3).is_none());
     age_models(&mut app);
+    // (which has the one from before to show until the answer)
+    assert_eq!(ids(&app.web_models_kept(3).unwrap()).len(), 3);
     let reply = app.web_models(3).await;
     assert_eq!(ids(&reply), ["a-new", "b-one", "c-two", "d-three"]);
     assert_eq!(reply["error"], serde_json::Value::Null);

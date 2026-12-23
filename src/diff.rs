@@ -193,16 +193,55 @@ pub(crate) fn filters_off(dir: &Path) -> Result<Vec<String>> {
     Ok(args)
 }
 
+/// Runs both at once: each git that's started takes a while of its own, most of it spent
+/// waiting, and what's asked of a repository here is asked while someone looks on.
+pub(crate) fn at_once<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let a = scope.spawn(a);
+        let b = b();
+        match a.join() {
+            Ok(a) => (a, b),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 /// Runs `git diff` in `dir` and parses it. Paths are relative to the repository root.
 /// The default target also lists untracked files as additions.
 pub fn load(dir: &Path, target: &Target) -> Result<Vec<FileDiff>> {
-    let inside = git(dir, &["rev-parse", "--is-inside-work-tree"])?;
-    if !inside.status.success() {
+    // Whole files, so the viewer can expand unchanged lines; it hides most of them.
+    load_with(dir, target, "--unified=1000000000")
+}
+
+/// The same files with their counts, for what shows only those: their hunks have the
+/// changed lines and none of the unchanged ones, which a big file has many of.
+pub fn load_counts(dir: &Path, target: &Target) -> Result<Vec<FileDiff>> {
+    load_with(dir, target, "--unified=0")
+}
+
+fn load_with(dir: &Path, target: &Target, context: &str) -> Result<Vec<FileDiff>> {
+    let ((root, has_head), filters) = at_once(
+        || {
+            at_once(
+                || {
+                    git(
+                        dir,
+                        &["rev-parse", "--is-inside-work-tree", "--show-toplevel"],
+                    )
+                },
+                || git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]),
+            )
+        },
+        || filters_off(dir),
+    );
+    let root = root?;
+    let said = String::from_utf8_lossy(&root.stdout).into_owned();
+    let Some((_, root)) = said.split_once('\n').filter(|_| root.status.success()) else {
         bail!("{} is not inside a git repository", dir.display());
-    }
-    let root = git(dir, &["rev-parse", "--show-toplevel"])?;
-    let root = String::from_utf8_lossy(&root.stdout).trim().to_string();
-    let root = Path::new(&root);
+    };
+    let root = Path::new(root.trim());
+    let has_head = has_head?.status.success();
+    let filters = filters?;
 
     let mut args = vec![
         "diff",
@@ -214,25 +253,30 @@ pub fn load(dir: &Path, target: &Target) -> Result<Vec<FileDiff>> {
         "--find-renames",
         "--src-prefix=a/",
         "--dst-prefix=b/",
-        // Whole files, so the viewer can expand unchanged lines; it hides most of them.
-        "--unified=1000000000",
+        context,
     ];
-    let has_head = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"])?
-        .status
-        .success();
     if target.args.is_empty() {
         args.push(if has_head { "HEAD" } else { EMPTY_TREE });
     } else {
         args.extend(target.args.iter().map(String::as_str));
     }
     let mut diff = git_command(root);
-    diff.args(filters_off(root)?).args(&args);
-    if target.args.is_empty() {
+    diff.args(filters).args(&args);
+    let worktree = target.args.is_empty();
+    if worktree {
         // A partial clone would fetch a blob it's missing, through whatever its config says.
         // That's fine when someone asks for a diff of history, which is why it's only here.
         diff.env("GIT_NO_LAZY_FETCH", "1");
     }
-    let output = diff.output().context("couldn't run git")?;
+    let (untracked, output) = at_once(
+        || {
+            worktree
+                .then(|| git(root, &["ls-files", "--others", "--exclude-standard", "-z"]))
+                .transpose()
+        },
+        || diff.output().context("couldn't run git"),
+    );
+    let output = output?;
     if !output.status.success() {
         bail!(
             "git diff failed: {}",
@@ -241,8 +285,7 @@ pub fn load(dir: &Path, target: &Target) -> Result<Vec<FileDiff>> {
     }
     let mut files = parse(&String::from_utf8_lossy(&output.stdout));
 
-    if target.args.is_empty() {
-        let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    if let Some(untracked) = untracked? {
         for path in String::from_utf8_lossy(&untracked.stdout).split('\0') {
             if !path.is_empty() {
                 files.push(untracked_file(root, path));

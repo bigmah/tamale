@@ -175,9 +175,18 @@ pub fn run() {
         .with_menu(menu())
         .with_custom_index(index())
         .with_background_color((23, 24, 29, 255));
-    dioxus::LaunchBuilder::desktop()
-        .with_cfg(config)
-        .launch(Window);
+    // The runtime the window would make for itself, made here so that what the window will
+    // want can be asked for while it's being made, which takes about as long.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio's runtime");
+    runtime.block_on(tokio::task::unconstrained(async move {
+        host::look_ahead(address().is_some());
+        dioxus::LaunchBuilder::desktop()
+            .with_cfg(config)
+            .launch(Window);
+    }));
 }
 
 /// The address given when the app was started: its first argument, or `TAMALE_WEB_URL`.

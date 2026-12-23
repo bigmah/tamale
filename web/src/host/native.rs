@@ -90,6 +90,8 @@ struct State {
     /// when it was last asked for or left.
     kept: HashMap<String, (u64, Rc<dyn Any>)>,
     kept_at: u64,
+    /// Whether the socket of the session on screen is open.
+    live: Arc<AtomicBool>,
 }
 
 thread_local! {
@@ -185,6 +187,7 @@ pub fn show(place: Place) {
         store_set(local::LAST, &json!(id));
     } else if place.hub.is_some() {
         store_set(local::LAST, &json!(place.sid));
+        store_set(local::LAST_PROJECT, &json!(place.project));
     }
     set_place(place);
     if let Some(show) = state(|s| s.show.clone()) {
@@ -196,12 +199,12 @@ pub use tamale_core::hub::UNKNOWN_START;
 
 pub use super::hub::{
     HubSession, dirs_through, done_browsing, end_hub_session, forget_hub_sessions, has_hub,
-    host_name, hub_sessions, isolated, old_host_name, open_hub_session, set_isolated,
+    host_name, hub_sessions, isolated, old_host_name, open_hub_session, ready_to_ask, set_isolated,
     start_through,
 };
 pub use super::local::{
-    choose_folder, end_session, go_to, keep_standby, latest, open_address, open_session, place_at,
-    sessions, start_only, start_session, tilde,
+    choose_folder, end_session, go_to, keep_standby, last_there, latest, open_address, place_at,
+    place_of, sessions, start_only, start_session, tilde,
 };
 pub use super::notify::{keep_listening, notify};
 
@@ -254,12 +257,99 @@ pub struct Socket {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// A socket opened ahead of being asked for, with what it has said meanwhile.
+struct Ahead {
+    url: String,
+    since: std::time::Instant,
+    socket: Socket,
+    events: UnboundedReceiver<SocketEvent>,
+}
+
+/// Those opened ahead: any thread's to open, the window's to use.
+static AHEAD: std::sync::Mutex<Vec<Ahead>> = std::sync::Mutex::new(Vec::new());
+
+/// How long a socket opened ahead is held for the press it was opened for, and how many
+/// are at once: the ones opened last.
+pub const AHEAD_FOR: std::time::Duration = std::time::Duration::from_secs(20);
+const AHEAD_MOST: usize = 2;
+
+/// Opens the socket of a session on another machine before it's asked for, as the pointer
+/// comes to it in the list: reaching it takes several trips to the hub and on, and all but
+/// the last are over by the press. It says nothing: the session waits to be told who's
+/// there, and shows no one anything until then.
+pub fn open_ahead(session: &HubSession) {
+    let place = hub::hub_place(session).filter(|_| session.e2e && session.online);
+    if let Some(place) = place
+        && state(|s| s.place.ws_url != place.ws_url)
+    {
+        dial_ahead(place.ws_url);
+    }
+}
+
+/// Opens the socket at `url`, a session's on another machine, unless it has been.
+fn dial_ahead(url: String) {
+    close_ahead();
+    let mut ahead = AHEAD.lock().unwrap();
+    if ahead.iter().any(|ahead| ahead.url == url) {
+        return;
+    }
+    let said = hub::bearer().map(|bearer| ("Authorization", bearer));
+    if let Ok((socket, events)) = Socket::dial(&url, said) {
+        if ahead.len() >= AHEAD_MOST {
+            ahead.remove(0);
+        }
+        ahead.push(Ahead {
+            url,
+            since: std::time::Instant::now(),
+            socket,
+            events,
+        });
+    }
+}
+
+/// Closes those opened ahead that nothing came of.
+pub fn close_ahead() {
+    let mut ahead = AHEAD.lock().unwrap();
+    ahead.retain(|ahead| ahead.since.elapsed() < AHEAD_FOR);
+}
+
+/// Does what the window will want, while it's being made: finds out your login shell's
+/// environment and the hub, asks the hub for its sessions, and, unless the app was `given`
+/// a session to show, opens the socket of the one it showed last if that's on another
+/// machine. Called on tokio's runtime, before there's a window.
+pub fn look_ahead(given: bool) {
+    tokio::spawn(async move {
+        if !hub::has_key().await || hub::isolated() {
+            return;
+        }
+        hub::list_first();
+        let stored = tokio::task::spawn_blocking(read_store).await;
+        if let (false, Ok(stored)) = (given, stored)
+            && let Some(place) = local::last_there_in(|key| stored.get(key).cloned()).await
+        {
+            dial_ahead(place.ws_url);
+        }
+    });
+}
+
+/// Whether the session on screen is connected.
+pub fn connected() -> bool {
+    state(|s| s.live.load(Ordering::SeqCst))
+}
+
 impl Socket {
     pub fn connect(url: &str) -> Result<(Socket, UnboundedReceiver<SocketEvent>), String> {
-        let (tx, rx) = unbounded();
-        let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let open = Arc::new(AtomicBool::new(false));
-        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+        // One opened ahead, if it hasn't been lost since.
+        close_ahead();
+        let ahead = {
+            let mut all = AHEAD.lock().unwrap();
+            let at = all.iter().position(|ahead| ahead.url == url);
+            at.map(|at| all.remove(at))
+        };
+        if let Some(ahead) = ahead.filter(|ahead| !ahead.socket.task.is_finished()) {
+            ahead.socket.watched(url);
+            return Ok((ahead.socket, ahead.events));
+        }
         // tamale only takes its own page's socket: one from the address the page is at.
         // This is that page, drawn here instead. A hub takes the key's word for it, as it
         // does from tamale's terminal: a native client has no cookie to show.
@@ -271,6 +361,29 @@ impl Socket {
             Some((origin, false)) => Some(("Origin", origin)),
             None => None,
         };
+        let (socket, events) = Self::dial(url, said)?;
+        socket.watched(url);
+        Ok((socket, events))
+    }
+
+    /// If `url` is the session's on screen, this is what [`connected`] is about.
+    fn watched(&self, url: &str) {
+        state(|s| {
+            if s.place.ws_url == url {
+                s.live = self.open.clone();
+            }
+        });
+    }
+
+    /// Opens a socket to `url`, saying `said` (a header and its value) with the request.
+    fn dial(
+        url: &str,
+        said: Option<(&'static str, String)>,
+    ) -> Result<(Socket, UnboundedReceiver<SocketEvent>), String> {
+        let (tx, rx) = unbounded();
+        let (out, mut outgoing) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let open = Arc::new(AtomicBool::new(false));
+        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
         if let Some((name, value)) = said
             && let Ok(value) = value.parse()
         {
@@ -284,7 +397,8 @@ impl Socket {
                 .max_frame_size(Some(256 << 20));
             let closed = |code: u16, reason: String| SocketEvent::Closed { code, reason };
             let mut socket =
-                match tokio_tungstenite::connect_async_with_config(request, Some(config), false)
+                // Small messages go as they're said, not with the receipt for the last one.
+                match tokio_tungstenite::connect_async_with_config(request, Some(config), true)
                     .await
                 {
                     Ok((socket, _)) => socket,
@@ -406,15 +520,15 @@ fn store_key(key: &str) -> String {
 }
 
 fn with_store<T>(f: impl FnOnce(&mut Map<String, Value>) -> T) -> T {
-    state(|s| {
-        let store = s.store.get_or_insert_with(|| {
-            store_file()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .and_then(|text| serde_json::from_str(&text).ok())
-                .unwrap_or_default()
-        });
-        f(store)
-    })
+    state(|s| f(s.store.get_or_insert_with(read_store)))
+}
+
+/// What was remembered, as it's kept on disk.
+fn read_store() -> Map<String, Value> {
+    store_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 pub fn store_get(key: &str) -> Option<Value> {

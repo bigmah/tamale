@@ -68,30 +68,40 @@ pub async fn remove(login: &Backend) -> Result<()> {
     Ok(())
 }
 
+/// The CLIs whose logins [`list`] looks for, in its order.
+pub const LISTED: [Kind; 3] = [Kind::ClaudeCode, Kind::Codex, Kind::Antigravity];
+
 /// Every known login of the CLIs with its sign-in state, each CLI's default first.
 /// Other logins are listed only when signed in, except added ones (so they can be signed
 /// in again or removed). A CLI that isn't installed is left out; other failures to run
 /// one are returned alongside the logins that were found.
 pub async fn list(settings: &BackendSettings) -> (Vec<Backend>, Vec<String>) {
-    let (claude, codex, antigravity) = futures::join!(
-        list_claude_code(settings),
-        list_codex(settings),
-        list_antigravity(settings)
-    );
-    let mut logins = Vec::new();
-    let mut errors = Vec::new();
-    for (kind, result) in [
-        (Kind::ClaudeCode, claude),
-        (Kind::Codex, codex),
-        (Kind::Antigravity, antigravity),
-    ] {
-        match result {
-            Ok(found) => logins.extend(found),
-            Err(e) if not_installed(&e) && settings.kind != kind => {}
-            Err(e) => errors.push(format!("{}: {e:#}", kind.cli_name())),
-        }
+    let mut found = futures::future::join_all(LISTED.map(|kind| list_of(kind, settings)))
+        .await
+        .into_iter();
+    let (mut logins, mut errors) = (Vec::new(), Vec::new());
+    for (of_kind, error) in &mut found {
+        logins.extend(of_kind);
+        errors.extend(error);
     }
     (logins, errors)
+}
+
+/// The logins of one CLI, as [`list`] has them, and why it couldn't be asked if it couldn't.
+/// They take very different times to say: Claude Code and Codex a tenth of a second,
+/// Antigravity a few seconds.
+pub async fn list_of(kind: Kind, settings: &BackendSettings) -> (Vec<Backend>, Option<String>) {
+    let result = match kind {
+        Kind::ClaudeCode => list_claude_code(settings).await,
+        Kind::Codex => list_codex(settings).await,
+        Kind::Antigravity => list_antigravity(settings).await,
+        Kind::Api | Kind::Compat => Ok(Vec::new()),
+    };
+    match result {
+        Ok(found) => (found, None),
+        Err(e) if not_installed(&e) && settings.kind != kind => (Vec::new(), None),
+        Err(e) => (Vec::new(), Some(format!("{}: {e:#}", kind.cli_name()))),
+    }
 }
 
 fn not_installed(error: &anyhow::Error) -> bool {
@@ -152,7 +162,7 @@ async fn list_codex(settings: &BackendSettings) -> Result<Vec<Backend>> {
 }
 
 async fn list_antigravity(settings: &BackendSettings) -> Result<Vec<Backend>> {
-    let login = Antigravity::connect(settings.antigravity_path.clone()).await?;
+    let login = Antigravity::check(settings.antigravity_path.clone()).await?;
     Ok(vec![Backend::Antigravity(login)])
 }
 

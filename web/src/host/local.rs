@@ -342,7 +342,7 @@ pub async fn keep_standby() {
 }
 
 /// Where `session` is, once it serves the web UI's socket.
-async fn place_of(session: &Session) -> Result<Place, String> {
+pub async fn place_of(session: &Session) -> Result<Place, String> {
     let url = tamale(&["web", &session.id.to_string()], None).await?;
     let mut place = place_at(&url, &session.cwd).ok_or_else(|| unread(&url))?;
     place.session = Some(session.id);
@@ -460,6 +460,21 @@ pub fn open_address(url: &str) -> Result<bool, String> {
     }
 }
 
+/// The session the window showed last, if that was on another machine: to open at once,
+/// while [`latest`] asks the hub whether it's still there. The two take about as long as
+/// each other, and nearly always it is.
+pub async fn last_there() -> Option<Place> {
+    last_there_in(super::store_get).await
+}
+
+/// The same, of what `stored` remembers.
+pub(super) async fn last_there_in(
+    stored: impl Fn(&str) -> Option<serde_json::Value>,
+) -> Option<Place> {
+    let (last, project) = (stored(LAST)?, stored(LAST_PROJECT)?);
+    super::hub::place_unasked(last.as_str()?, project.as_str()?).await
+}
+
 /// The session the window starts on: the one it showed last if that's still running, here
 /// or on another machine, else the one here that did something last. `None` if none is
 /// running, or it can't be reached.
@@ -491,6 +506,8 @@ const HUB_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Where the app keeps which session it showed last: its number, for one of this
 /// machine's, or its id on the hub, for one on another.
 pub(super) const LAST: &str = "session";
+/// And, for one on another machine, what it was working on: `host:folder`.
+pub(super) const LAST_PROJECT: &str = "sessionProject";
 
 #[cfg(test)]
 mod tests {

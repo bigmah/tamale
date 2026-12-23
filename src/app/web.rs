@@ -17,6 +17,16 @@ use crate::session::Entry;
 use crate::web;
 
 impl App {
+    /// The list of models from before, where it's old enough to be asked for again: for the
+    /// page to show until what [`App::web_models`] asks for has come.
+    pub fn web_models_kept(&self, seq: u64) -> Option<Value> {
+        let models = self.models.as_ref().filter(|_| self.models_are_old())?;
+        let current = self.backend.model_label(&self.settings.model.name);
+        Some(
+            json!({ "t": "models", "seq": seq, "current": current, "models": models, "error": null }),
+        )
+    }
+
     /// The page's model picker: the list `/model` shows in the terminal, which model is in
     /// use, and why the list is only the built-in one if it is. Kept for both pickers, and
     /// asked for again once it's old (see [`super::MODELS_KEPT`]).

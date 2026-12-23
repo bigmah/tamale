@@ -382,7 +382,9 @@ async fn connection(
     let config = WebSocketConfig::default()
         .max_message_size(Some(protocol::MAX_AGENT_FRAME))
         .max_frame_size(Some(protocol::MAX_AGENT_FRAME));
-    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+    // Small messages go as they're said: held for the last one's receipt, as TCP does unless
+    // it's told not to, each would wait a trip of its own.
+    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), true);
     let mut ws = match tokio::time::timeout(Duration::from_secs(20), connect).await {
         Ok(Ok((ws, _))) => ws,
         Ok(Err(tungstenite::Error::Http(response))) => {

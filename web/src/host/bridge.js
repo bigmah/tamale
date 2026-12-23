@@ -178,6 +178,23 @@
   }
   window.addEventListener("load", refresh);
 
+  // When the window first had each of these, for `--check`: how long opening it takes.
+  const opened = {};
+  const FIRSTS = {
+    pane: "#rail",
+    sessions: "#sessions [data-id]",
+    session: "#thread",
+    entries: "#thread .msg, #thread .tools",
+    live: "#conn.live",
+  };
+  const firsts = new MutationObserver(() => {
+    for (const [name, selector] of Object.entries(FIRSTS)) {
+      if (!(name in opened) && document.querySelector(selector)) opened[name] = Date.now();
+    }
+    if (Object.keys(opened).length === Object.keys(FIRSTS).length) firsts.disconnect();
+  });
+  firsts.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+
   // What the app asks of the document. An element that isn't drawn yet is waited for, a
   // little: the app's changes reach this document after it has made them.
   const whenThere = (find, f, tries = 40) => {
@@ -189,6 +206,7 @@
 
   window.tamale = {
     refresh,
+    opened,
     focus: (id) => whenThere(byId(id), (e) => e.focus()),
     blur: (id) => document.getElementById(id)?.blur(),
     blurActive: () => document.activeElement?.blur?.(),
@@ -298,6 +316,7 @@
         stage: text("#placeholder", 200) ?? text("#frames-note", 200),
         problem: text("#rail-problem", 200),
         hub: text("#hub-problem", 200),
+        opened,
         voice: !!navigator.mediaDevices?.getUserMedia,
         secure: window.isSecureContext,
         window: [window.innerWidth, window.innerHeight],

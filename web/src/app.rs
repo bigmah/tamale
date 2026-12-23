@@ -244,6 +244,8 @@ pub struct Backends {
     /// The list has been asked for, and isn't to be asked for again until it's stale.
     pub requested: bool,
     pub loaded: bool,
+    /// Some of the CLIs haven't said yet who's signed in: more rows may come.
+    pub checking: bool,
     pub rows: Vec<BackendRow>,
     /// CLIs that couldn't be listed, and why.
     pub errors: Vec<String>,
@@ -364,6 +366,8 @@ pub struct Mem {
     pub review_link: Option<pullspace::Link>,
     /// pullspace's questions waiting for a connection to ask them over.
     pub review_held: Vec<oneshot::Sender<()>>,
+    /// When what's asked ahead of a press was last asked for, by what it is.
+    pub asked: HashMap<&'static str, f64>,
     /// Files may have changed while the code was out of sight.
     pub review_stale: bool,
     /// The bar over the code picked something else to show, and its first changed file is
@@ -883,27 +887,14 @@ impl App {
                     let mut backends = self.backends.write();
                     backends.rows = wire::read(m.get("rows"));
                     backends.errors = wire::read(m.get("errors"));
+                    backends.checking = m["checking"].as_bool().unwrap_or(false);
                     backends.loaded = true;
                 }
             }
             "models" => {
                 if seq.is_some() && seq == latest("models") {
-                    let mut picker = self.picker.write();
-                    picker.models = wire::read(m.get("models"));
-                    picker.current = m
-                        .get("current")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    picker.error = m.get("error").and_then(Value::as_str).map(str::to_string);
-                    picker.loaded = true;
-                    let rows = picker_rows(&picker);
-                    picker.at = rows
-                        .iter()
-                        .position(|r| r.id == picker.current)
-                        .unwrap_or(0);
+                    self.apply_models(&m);
                 }
-                self.scroll_model_into_view();
             }
             _ => {}
         }
@@ -1671,7 +1662,8 @@ impl App {
         {
             let mut g = self.gallery.write();
             g.open = true;
-            g.loading = true;
+            // What it listed the last time stays while it's asked again.
+            g.loading = g.sessions.is_empty();
             g.query.clear();
             g.viewing = false;
         }
@@ -1857,11 +1849,24 @@ impl App {
         if self.picker.peek().open {
             return;
         }
-        self.picker.set(Picker {
-            open: true,
-            ..Picker::default()
-        });
-        self.request("models", json!({}), "models");
+        // The list it had the last time, on any session with this backend, until it's
+        // answered: what a backend lists seldom changes, and asking it takes a while.
+        let mut picker = self.picker.peek().clone();
+        if !picker.loaded
+            && let Some(key) = self.models_key()
+            && let Some(kept) = host::store_get(&key)
+            && let Ok(models) = serde_json::from_value::<Vec<Model>>(kept)
+            && !models.is_empty()
+        {
+            picker.models = models;
+            picker.loaded = true;
+        }
+        picker.query.clear();
+        picker.at = at_current(&picker);
+        picker.open = true;
+        self.picker.set(picker);
+        self.scroll_model_into_view();
+        self.ready_models();
         // After whatever opened it is done: sending `/model` from the prompt clears and
         // focuses it.
         if !self.media.peek().touch {
@@ -1873,6 +1878,70 @@ impl App {
             });
         }
         self.push_layer(Layer::Models);
+    }
+
+    /// Asks for the models, unless that was just done: as the pointer comes to what opens
+    /// the picker, so the list is on its way by the press, and as it opens.
+    pub fn ready_models(self) {
+        if self.is_ready() && self.asks_again("models", 2_000.0) {
+            self.request("models", json!({}), "models");
+        }
+    }
+
+    /// Where the list of models this session's backend gave is kept.
+    fn models_key(&self) -> Option<String> {
+        let status = self.status.peek();
+        let backend = status.as_ref()?.backend.as_str();
+        (!backend.is_empty()).then(|| format!("models:{backend}"))
+    }
+
+    /// The models came: the row that's on stays on its model, or, on a list that has just
+    /// been opened, is the one in use.
+    fn apply_models(mut self, m: &Value) {
+        let models: Vec<Model> = wire::read(m.get("models"));
+        let error = m.get("error").and_then(Value::as_str).map(str::to_string);
+        if error.is_none()
+            && !models.is_empty()
+            && let Some(key) = self.models_key()
+        {
+            let kept = json!(models);
+            if host::store_get(&key).as_ref() != Some(&kept) {
+                host::store_set(&key, &kept);
+            }
+        }
+        let mut picker = self.picker.peek().clone();
+        // Moved to by hand, or typed for: that row, wherever it is now.
+        let on = picker_rows(&picker)
+            .into_iter()
+            .nth(picker.at)
+            .filter(|_| picker.at != at_current(&picker))
+            .map(|row| row.id);
+        picker.current = m["current"].as_str().unwrap_or("").to_string();
+        picker.models = models;
+        picker.error = error;
+        picker.loaded = true;
+        picker.at = on
+            .and_then(|id| picker_rows(&picker).iter().position(|row| row.id == id))
+            .unwrap_or_else(|| at_current(&picker));
+        if *self.picker.peek() != picker {
+            let open = picker.open;
+            self.picker.set(picker);
+            if open {
+                self.scroll_model_into_view();
+            }
+        }
+    }
+
+    /// Whether it's `ms` or longer since this last said so of `what`: for what's asked ahead
+    /// of a press, and by the press.
+    fn asks_again(mut self, what: &'static str, ms: f64) -> bool {
+        let now = host::now_ms();
+        let mut mem = self.mem.write();
+        let again = mem.asked.get(what).is_none_or(|at| now - at >= ms);
+        if again {
+            mem.asked.insert(what, now);
+        }
+        again
     }
 
     // ------------------------------------------------------------ effort and remote
@@ -2015,6 +2084,7 @@ impl App {
         let Some(model) = rows.get(i) else { return };
         self.close_models();
         if model.id != current {
+            self.picker.write().current = model.id.clone();
             self.send(
                 json!({ "t": "send", "text": format!("/model {}", model.id) }),
                 false,
@@ -2054,9 +2124,11 @@ impl App {
     /// Asks for the list afresh: the logins may have changed since.
     pub fn load_backends(mut self) {
         {
+            // Those from before stay while it's asked: it says what it knows at once, and
+            // the rest as the CLIs answer.
             let mut backends = self.backends.write();
             backends.requested = true;
-            backends.loaded = false;
+            backends.checking = true;
         }
         self.request("backends", json!({}), "backends");
     }
@@ -2074,8 +2146,17 @@ impl App {
     /// the sign-in card takes the user through.
     pub fn choose_backend(mut self, id: String) {
         self.close_backends();
-        // What it's chosen from is out of date now.
-        self.backends.write().requested = false;
+        {
+            // What it's chosen from is out of date now.
+            let mut backends = self.backends.write();
+            backends.requested = false;
+            let ready = |row: &BackendRow| row.id == id && row.ready;
+            if backends.rows.iter().any(ready) {
+                for row in &mut backends.rows {
+                    row.current = row.id == id;
+                }
+            }
+        }
         self.send(json!({ "t": "backend", "id": id }), false);
     }
 
@@ -2183,6 +2264,14 @@ pub fn gallery_rows(g: &Gallery) -> Vec<GalleryRow> {
         }
     }
     rows
+}
+
+/// The row of the model in use, or the first.
+fn at_current(p: &Picker) -> usize {
+    picker_rows(p)
+        .iter()
+        .position(|row| row.id == p.current)
+        .unwrap_or(0)
 }
 
 /// The picker's rows for its filter: each word somewhere in a model's id or name, and an id

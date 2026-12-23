@@ -527,8 +527,8 @@ fn Topbar() -> Element {
             // board is where the code would be.
             div { class: "viewsw", id: "viewsw", role: "group", "aria-label": "Layout",
                 button { id: "view-chat", class: if view == View::Chat { "on" }, title: "Chat", "aria-label": "Chat", "aria-pressed": "{view == View::Chat}", onclick: switch(View::Chat), {icon(I::Chat)} }
-                button { id: "view-split", class: if view == View::Split { "on" }, title: "Chat and {beside}, side by side", "aria-label": "Chat and {beside}, side by side", "aria-pressed": "{view == View::Split}", onclick: switch(View::Split), {icon(I::Split)} }
-                button { id: "view-code", class: if view == View::Code { "on" }, title: "{code_title}", "aria-label": if factory { "Board" } else if prs { "Pull requests" } else { "Code" }, "aria-pressed": "{view == View::Code}", onclick: switch(View::Code),
+                button { id: "view-split", class: if view == View::Split { "on" }, title: "Chat and {beside}, side by side", "aria-label": "Chat and {beside}, side by side", "aria-pressed": "{view == View::Split}", onpointerenter: move |_| app.ready_code(), onclick: switch(View::Split), {icon(I::Split)} }
+                button { id: "view-code", class: if view == View::Code { "on" }, title: "{code_title}", "aria-label": if factory { "Board" } else if prs { "Pull requests" } else { "Code" }, "aria-pressed": "{view == View::Code}", onpointerenter: move |_| app.ready_code(), onclick: switch(View::Code),
                     if factory { {icon(I::Board)} } else if prs { {icon(I::Pull)} } else { {icon(I::Code)} }
                     span { class: "viewsw-n", id: "changes-n", hidden: changes.files == 0 || factory || prs, "{count}" }
                 }
@@ -548,7 +548,7 @@ fn Topbar() -> Element {
                 }
                 // The model and, beside it, the effort it's run at: each opens its own picker.
                 div { class: "pill-split", id: "model-effort",
-                    button { class: "pill model", id: "model", title: "{model_title}", onclick: move |_| app.open_models(), "{status.model}" }
+                    button { class: "pill model", id: "model", title: "{model_title}", onpointerenter: move |_| app.ready_models(), onclick: move |_| app.open_models(), "{status.model}" }
                     span { class: "popwrap",
                         button {
                             class: format!("pill effort{}{}", if effort_open { " on" } else { "" }, if effort_none { " none" } else { "" }),

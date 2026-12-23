@@ -345,7 +345,8 @@ impl Host for Code {
             let reply = app.review_ask("ps_snapshot", app.review_scope()).await;
             // It has the workspace (or why not), so it has something to draw.
             spawn_session(async move {
-                host::sleep(60).await;
+                host::next_frame().await;
+                host::next_frame().await;
                 app.review_shown();
             });
             let snapshot: Snapshot =
@@ -476,6 +477,14 @@ impl App {
         let link = Link::new(Code { app: self });
         self.mem.write().review_link = Some(link.clone());
         link
+    }
+
+    /// The pointer has come to what shows the code: it's read and drawn out of sight, to be
+    /// there by the press.
+    pub fn ready_code(self) {
+        if self.has_code() && self.is_ready() && !self.review.peek().loaded {
+            self.load_review();
+        }
     }
 
     fn load_review(mut self) {

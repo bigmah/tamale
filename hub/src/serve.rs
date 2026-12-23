@@ -39,6 +39,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use axum::{Json, Router, ServiceExt};
 use serde_json::json;
 use tamale_hub_protocol::{self as protocol, Label, ToAgent, close};
@@ -744,6 +745,11 @@ pub async fn run(hub: Arc<Hub>, listener: tokio::net::TcpListener) -> Result<()>
     let secure = hub.public.secure;
     let app = tower::util::MapRequestLayer::new(move |r| rewrite(&public, r)).layer(router);
     let app = tower::util::MapResponseLayer::new(move |r| https_only(secure, r)).layer(app);
+    // What's relayed goes as it comes: a small message held for the receipt of the one before
+    // it (TCP's way unless it's told not to) would wait a whole trip at each hop.
+    let listener = listener.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     axum::serve(
         listener,
         ServiceExt::<Request>::into_make_service_with_connect_info::<SocketAddr>(app),

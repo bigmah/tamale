@@ -78,6 +78,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -595,6 +596,13 @@ impl Server {
             .route("/openui_bg.wasm", get(viewer_module))
             .route("/artifact/{id}", get(artifact))
             .with_state(shared.clone());
+        // Small messages go as they're said, not with the receipt for the last one.
+        let prompt = |listener: tokio::net::TcpListener| {
+            listener.tap_io(|tcp| {
+                let _ = tcp.set_nodelay(true);
+            })
+        };
+        let (listener, loopback) = (prompt(listener), loopback.map(prompt));
         let task = tokio::spawn(async move {
             match loopback {
                 Some(loopback) => {

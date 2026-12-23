@@ -872,7 +872,10 @@ pub fn BackendList(backends: crate::app::Backends) -> Element {
                 div { class: "pickempty", "Looking for backends…" }
             } else {
                 for row in backends.rows.into_iter() {
-                    BackendRowView { row }
+                    BackendRowView { key: "{row.id}", row }
+                }
+                if backends.checking {
+                    div { class: "model-count", id: "backends-checking", "Looking for more…" }
                 }
             }
         }

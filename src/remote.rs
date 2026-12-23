@@ -305,7 +305,7 @@ async fn connection(
         Err(e) => return Ended::Stop(format!("Can't connect to {url}: {e:#}")),
     };
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
-    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), true);
     let mut socket = match tokio::time::timeout(TIMEOUT, connect).await {
         Ok(Ok((socket, _))) => socket,
         Ok(Err(tungstenite::Error::Http(response))) => {
@@ -490,7 +490,7 @@ async fn local_connection(
         Err(e) => return Ended::Stop(format!("Can't connect to it: {e:#}")),
     };
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
-    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+    let connect = tokio_tungstenite::connect_async_with_config(request, Some(config), true);
     let mut socket = match tokio::time::timeout(TIMEOUT, connect).await {
         Ok(Ok((socket, _))) => socket,
         Ok(Err(e)) => return Ended::Retry(format!("Couldn't connect: {e}")),

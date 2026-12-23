@@ -624,10 +624,12 @@ fn login_id(login: &Backend) -> String {
 
 /// The page's backend picker: each CLI's logins (Claude Code's first), the API, the
 /// providers with a key, and a row to sign in to another Claude Code account. Claude Code
-/// has a row even when it isn't installed, saying so.
+/// has a row even when it isn't installed, saying so. Those `waiting` to be asked aren't
+/// known to be missing yet.
 pub(super) fn web_rows(
     current: &Backend,
     logins: &[Backend],
+    waiting: &[Kind],
     settings: &backend::BackendSettings,
 ) -> Vec<tamale_core::wire::BackendRow> {
     use tamale_core::wire::BackendRow;
@@ -635,7 +637,7 @@ pub(super) fn web_rows(
     for kind in LOGIN_KINDS {
         let of_kind: Vec<&Backend> = logins.iter().filter(|l| l.kind() == kind).collect();
         if of_kind.is_empty() {
-            if kind == Kind::ClaudeCode {
+            if kind == Kind::ClaudeCode && !waiting.contains(&kind) {
                 rows.push(BackendRow {
                     id: format!("login:{}:", kind.as_str()),
                     label: kind.cli_name().into(),
@@ -711,17 +713,51 @@ pub(super) fn web_rows(
 
 impl App {
     /// The page's backend picker wants the list: the logins are looked up afresh, and the
-    /// app keeps what was found, so the row the page picks is one it knows.
-    pub fn web_backends(&self, seq: u64) -> futures::future::BoxFuture<'static, serde_json::Value> {
-        use futures::FutureExt;
+    /// app keeps what was found, so the row the page picks is one it knows. `reply` is given
+    /// the list as far as it's known, at once and again as each CLI answers (`checking` until
+    /// the last has): one that takes seconds to doesn't hold up those that don't.
+    pub fn web_backends(
+        &self,
+        seq: u64,
+        reply: impl Fn(serde_json::Value) + Send + 'static,
+    ) -> futures::future::BoxFuture<'static, ()> {
+        use futures::{FutureExt, StreamExt};
         let settings = self.settings.backend.clone();
         let current = self.backend.clone();
         let tx = self.tx.clone();
+        let mut logins = self.logins.clone();
+        let mut waiting: Vec<Kind> = logins::LISTED.to_vec();
+        let mut errors: Vec<String> = Vec::new();
+        let said = move |logins: &[Backend], waiting: &[Kind], errors: &[String]| {
+            let rows = web_rows(&current, logins, waiting, &settings);
+            serde_json::json!({
+                "t": "backends", "seq": seq, "rows": rows, "errors": errors,
+                "checking": !waiting.is_empty(),
+            })
+        };
+        reply(said(&logins, &waiting, &errors));
+        let settings = self.settings.backend.clone();
         async move {
-            let (logins, errors) = logins::list(&settings).await;
-            let rows = web_rows(&current, &logins, &settings);
-            let _ = tx.send(AppEvent::Logins(logins, Vec::new()));
-            serde_json::json!({ "t": "backends", "seq": seq, "rows": rows, "errors": errors })
+            let mut asked: futures::stream::FuturesUnordered<_> = logins::LISTED
+                .into_iter()
+                .map(|kind| {
+                    let settings = &settings;
+                    async move { (kind, logins::list_of(kind, settings).await) }
+                })
+                .collect();
+            while let Some((kind, (found, error))) = asked.next().await {
+                waiting.retain(|waits| *waits != kind);
+                // One that couldn't be asked keeps the logins known from before.
+                if error.is_none() {
+                    logins.retain(|login| login.kind() != kind);
+                    logins.extend(found.iter().cloned());
+                }
+                errors.extend(error);
+                if !found.is_empty() {
+                    let _ = tx.send(AppEvent::Logins(found, Vec::new()));
+                }
+                reply(said(&logins, &waiting, &errors));
+            }
         }
         .boxed()
     }

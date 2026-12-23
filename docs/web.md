@@ -201,12 +201,14 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   the session's backend offers, the same list as the terminal's picker (a provider's
   `/models` endpoint, so all of OpenRouter's for OpenRouter), with the one in use ticked.
   Type to filter by id or name, `↑`/`↓` and `Enter` (or tap) to switch; an id that isn't
-  listed can still be typed and used. `/model <id>` switches directly.
+  listed can still be typed and used. `/model <id>` switches directly. It opens on the
+  list the backend gave the last time, while that's asked for again.
   The effort levels are a row over the list, so both are set in one place.
 - **Backend picker.** `/backend` in the page (or a click on **via …** under the prompt)
   lists the backends the session's machine has: each Claude Code, Codex and Antigravity
   login, the Anthropic API, the providers with a key, and a row to sign in to another
-  Claude Code account. Click one to switch; the conversation carries over. A login that
+  Claude Code account. What's known is listed at once, and the rest as each CLI answers,
+  which takes Antigravity's a few seconds. Click one to switch; the conversation carries over. A login that
   isn't signed in signs in when chosen, through the sign-in card (Claude Code's from the
   page; the others' take a terminal). A session with **no backend** (no `ANTHROPIC_API_KEY`
   where it runs, and none configured) shows the list in a card above the prompt, and what
@@ -422,7 +424,10 @@ time, and leaving it ends everything the window was doing for it. What it showed
 while the app runs (the end of the conversation, and the artifacts it had fetched), so
 going back to a session draws it at once, before it has even connected; what happened
 meanwhile joins it when it has. The app starts on the one
-it showed last if that's still running, else on the one here that did something last. ✕ on
+it showed last if that's still running, else on the one here that did something last. One on
+another machine is opened while the hub is still being asked whether it's there. The pointer
+resting on a session of another machine's connects to it, so that it's there by the click; a
+connection nothing comes of is closed after twenty seconds, and the session shows it nothing. ✕ on
 a row's hover closes that session, after asking. Drag the line beside the list to resize it,
 or all the way left to put it away; a click on the line (or ⌘O) brings it back, and a
 double-click resets it.

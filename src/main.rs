@@ -887,6 +887,9 @@ async fn run(
                         web::WebEvent::Models { tab, seq } => {
                             if let Some(web) = &web {
                                 let replier = web.replier();
+                                if let Some(kept) = app.web_models_kept(seq) {
+                                    replier.send(tab, kept.to_string());
+                                }
                                 let models = app.web_models(seq);
                                 tokio::spawn(async move {
                                     replier.send(tab, models.await.to_string());
@@ -896,10 +899,9 @@ async fn run(
                         web::WebEvent::Backends { tab, seq } => {
                             if let Some(web) = &web {
                                 let replier = web.replier();
-                                let rows = app.web_backends(seq);
-                                tokio::spawn(async move {
-                                    replier.send(tab, rows.await.to_string());
-                                });
+                                tokio::spawn(app.web_backends(seq, move |reply| {
+                                    replier.send(tab, reply.to_string());
+                                }));
                             }
                         }
                         web::WebEvent::Backend(id) => app.web_choose_backend(&id),

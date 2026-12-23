@@ -538,13 +538,17 @@ fn load_change(root: &Path, base: &str) -> Result<Value> {
     if !is_sha(base) {
         bail!("{base} isn't a commit to compare with");
     }
-    let Some((base, before)) = tree_of(&root, base)? else {
+    let ((before, after), branch) = crate::diff::at_once(
+        || crate::diff::at_once(|| tree_of(&root, base), || tree_of(&root, "HEAD")),
+        || git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]),
+    );
+    let Some((base, before)) = before? else {
         bail!("the commit this change began at isn't in the repository any more");
     };
-    let Some((tip, after)) = tree_of(&root, "HEAD")? else {
+    let Some((tip, after)) = after? else {
         bail!("the branch under review has no commits");
     };
-    let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let branch = branch?;
     let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
     let name = root
         .file_name()
@@ -570,28 +574,64 @@ fn load_change(root: &Path, base: &str) -> Result<Value> {
 }
 
 fn load_snapshot(roots: &[PathBuf]) -> Result<Value> {
-    let root = toplevel(roots)?;
-    let head = git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    use crate::diff::at_once;
+    let Some(dir) = roots.first() else {
+        bail!("This session has no working directory.");
+    };
+    // Each question is a git of its own to start, so what doesn't wait for another's answer
+    // is asked beside it.
+    let ((root, head), filters) = at_once(
+        || {
+            at_once(
+                || toplevel(roots),
+                || git(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]),
+            )
+        },
+        || crate::diff::filters_off(dir),
+    );
+    let root = root?;
+    let head = head?;
     let head = head
         .status
         .success()
         .then(|| String::from_utf8_lossy(&head.stdout).trim().to_string());
+    let filters = filters?;
 
-    let base = match &head {
-        Some(_) => {
-            let out = git(&root, &["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"])?;
-            if !out.status.success() {
-                bail!(
-                    "git ls-tree failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
-            parse_ls_tree(&out.stdout)
-        }
+    // What may differ from the index: git compares what it recorded about each file, and
+    // lists any it can't vouch for. Each of those is hashed here, so one listed only
+    // because it was touched comes out the same as before.
+    let mut dirty = crate::diff::git_command(&root);
+    dirty
+        .args(filters)
+        .args(["diff-files", "--name-only", "-z", "--ignore-submodules"])
+        .env("GIT_NO_LAZY_FETCH", "1");
+    let ((base, index), (dirty, untracked)) = at_once(
+        || {
+            at_once(
+                || {
+                    head.is_some()
+                        .then(|| git(&root, &["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"]))
+                        .transpose()
+                },
+                || git(&root, &["ls-files", "-s", "-z"]),
+            )
+        },
+        || {
+            at_once(
+                || dirty.output().context("couldn't run git"),
+                || git(&root, &["ls-files", "--others", "--exclude-standard", "-z"]),
+            )
+        },
+    );
+    let base = match base? {
+        Some(out) if out.status.success() => parse_ls_tree(&out.stdout),
+        Some(out) => bail!(
+            "git ls-tree failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
         None => Vec::new(),
     };
-
-    let index = git(&root, &["ls-files", "-s", "-z"])?;
+    let index = index?;
     if !index.status.success() {
         bail!(
             "git ls-files failed: {}",
@@ -599,20 +639,8 @@ fn load_snapshot(roots: &[PathBuf]) -> Result<Value> {
         );
     }
     let index = parse_ls_files(&index.stdout);
-
-    // What may differ from the index: git compares what it recorded about each file, and
-    // lists any it can't vouch for. Each of those is hashed here, so one listed only
-    // because it was touched comes out the same as before.
-    let mut dirty_cmd = crate::diff::git_command(&root);
-    dirty_cmd
-        .args(crate::diff::filters_off(&root)?)
-        .args(["diff-files", "--name-only", "-z", "--ignore-submodules"])
-        .env("GIT_NO_LAZY_FETCH", "1");
-    let dirty = dirty_cmd.output().context("couldn't run git")?;
-    let dirty: HashSet<String> = records(&dirty.stdout).map(str::to_string).collect();
-
-    let untracked = git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let untracked: Vec<String> = records(&untracked.stdout).map(str::to_string).collect();
+    let dirty: HashSet<String> = records(&dirty?.stdout).map(str::to_string).collect();
+    let untracked: Vec<String> = records(&untracked?.stdout).map(str::to_string).collect();
 
     let known: HashMap<&str, u64> = base.iter().map(|e| (e.sha.as_str(), e.size)).collect();
     let mut files = Vec::new();
@@ -706,7 +734,9 @@ pub fn blobs(roots: &[PathBuf], wants: &[Want]) -> Value {
 }
 
 fn load_blobs(roots: &[PathBuf], wants: &[Want]) -> Result<Vec<(String, Vec<u8>)>> {
-    let root = toplevel(roots)?;
+    let Some(dir) = roots.first() else {
+        bail!("This session has no working directory.");
+    };
     let mut wanted: Vec<&Want> = Vec::new();
     let mut seen = HashSet::new();
     for want in wants.iter().take(MAX_REPLY_BLOBS) {
@@ -715,8 +745,12 @@ fn load_blobs(roots: &[PathBuf], wants: &[Want]) -> Result<Vec<(String, Vec<u8>)
         }
     }
     let input: String = wanted.iter().map(|w| format!("{}\n", w.sha)).collect();
-    let out = pipe(&root, &["cat-file", "--batch"], input.as_bytes())?;
-    let mut stored = parse_batch(&out);
+    let (root, out) = crate::diff::at_once(
+        || toplevel(roots),
+        || pipe(dir, &["cat-file", "--batch"], input.as_bytes()),
+    );
+    let root = root?;
+    let mut stored = parse_batch(&out?);
 
     let mut found = Vec::new();
     let mut total = 0;

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tamale_core::e2e::{self, Keys};
@@ -123,9 +124,33 @@ async fn answered(request: reqwest::RequestBuilder) -> Result<(u16, String), Str
     }
 }
 
+type Listed = Result<Option<Vec<HubSession>>, String>;
+
+/// The first time the hub is asked, as the app starts, and when that was: everything that
+/// wants the list then has this one's answer.
+static FIRST: OnceLock<(std::time::Instant, Shared<BoxFuture<'static, Listed>>)> = OnceLock::new();
+const FIRST_FOR: Duration = Duration::from_secs(2);
+
+/// Asks the hub for its sessions now, for whoever asks next.
+pub(super) fn list_first() {
+    let asked = tokio::spawn(ask_sessions());
+    let listed = async move {
+        let listed = asked.await;
+        listed.unwrap_or_else(|e| Err(format!("Couldn't ask the hub: {e}")))
+    };
+    let _ = FIRST.set((std::time::Instant::now(), listed.boxed().shared()));
+}
+
 /// The sessions the key can reach, on every machine that uses it: `None` without a key,
 /// which is nothing to say anything about.
-pub async fn hub_sessions() -> Result<Option<Vec<HubSession>>, String> {
+pub async fn hub_sessions() -> Listed {
+    if let Some((_, first)) = FIRST.get().filter(|(at, _)| at.elapsed() < FIRST_FOR) {
+        return first.clone().await;
+    }
+    ask_sessions().await
+}
+
+async fn ask_sessions() -> Listed {
     let Some(hub) = settled().await? else {
         return Ok(None);
     };
@@ -153,6 +178,8 @@ fn as_named_now(listed: Vec<HubSession>) -> Vec<HubSession> {
         .into_iter()
         .map(|mut session| {
             session.host = tamale_core::machine::current(std::mem::take(&mut session.host));
+            // It's shown in minutes at the least: to the second, no two lists are the same.
+            session.idle -= session.idle % 60;
             session
         })
         .collect()
@@ -236,6 +263,23 @@ fn place_through(hub: &Hub, session: &HubSession) -> Place {
 /// Where the session the hub lists as `session` is, for the app to show it.
 pub(super) fn hub_place(session: &HubSession) -> Option<Place> {
     Some(place_through(known()?, session))
+}
+
+/// Where session `sid` of `project` (`host:folder`) is, without asking the hub whether it's
+/// still there. `None` with no key, or on a machine that leaves the others alone.
+pub(super) async fn place_unasked(sid: &str, project: &str) -> Option<Place> {
+    let hub = settled().await.ok()??;
+    if isolated() {
+        return None;
+    }
+    let session = HubSession {
+        sid: sid.to_string(),
+        ..HubSession::default()
+    };
+    Some(Place {
+        project: project.to_string(),
+        ..place_through(hub, &session)
+    })
 }
 
 /// Puts a session on another machine on screen (`true`). One that isn't encrypted is only
@@ -325,7 +369,17 @@ async fn said_over(
     let request = line_request(hub, sid)?;
     let (keys, sid) = (hub.keys.clone(), sid.to_string());
     let saying = tokio::spawn(async move {
-        tokio::time::timeout(within, say_over(request, keys, sid, say, awaited)).await
+        let said = async {
+            // The end of the connection is what says that a session has ended: that's never
+            // taken from one opened earlier, which may have ended by itself.
+            let ready = awaited.and_then(|_| ready_line(&sid));
+            let line = match ready {
+                Some(line) => line,
+                None => Line::open(request, &keys, &sid).await?,
+            };
+            say_over(line, say, awaited).await
+        };
+        tokio::time::timeout(within, said).await
     });
     match saying.await {
         Ok(Ok(said)) => said,
@@ -334,17 +388,48 @@ async fn said_over(
     }
 }
 
-/// Opens the session's socket, does the handshake and says `say`. With nothing `awaited`
-/// it then waits for the connection to end (asked to close, that's the session ending);
-/// otherwise for the session's answer of that kind to the question's `seq`.
+/// A line opened ahead of the question it's for: the session it's to, and since when.
+static READY: std::sync::Mutex<Option<(String, std::time::Instant, Line)>> =
+    std::sync::Mutex::new(None);
+/// How long such a line is trusted to still be there: a question lost with it would go
+/// unanswered, and one that starts something isn't asked twice.
+const READY_FOR: Duration = Duration::from_secs(30);
+
+/// The line that's ready to session `sid`, if there is one and it hasn't ended since.
+fn ready_line(sid: &str) -> Option<Line> {
+    let ready = READY.lock().unwrap().take_if(|(to, ..)| to == sid);
+    let (_, since, mut line) = ready?;
+    (since.elapsed() < READY_FOR && line.still_there()).then_some(line)
+}
+
+/// Opens a line to session `sid`, which is likely to be asked something next: what's asked
+/// of another machine is then only the one trip, not the several it takes to connect.
+pub fn ready_to_ask(sid: &str) {
+    let Some(Ok(request)) = known().map(|hub| line_request(hub, sid)) else {
+        return;
+    };
+    let sid = sid.to_string();
+    tokio::spawn(async move {
+        let Some(hub) = known() else { return };
+        let opened = tokio::time::timeout(TIMEOUT, Line::open(request, &hub.keys, &sid)).await;
+        if let Ok(Ok(line)) = opened {
+            let since = std::time::Instant::now();
+            *READY.lock().unwrap() = Some((sid, since, line));
+            // Nothing asked: it's closed again.
+            tokio::time::sleep(READY_FOR).await;
+            READY.lock().unwrap().take_if(|(_, at, _)| *at == since);
+        }
+    });
+}
+
+/// Says `say` over `line`. With nothing `awaited` it then waits for the connection to end
+/// (asked to close, that's the session ending); otherwise for the session's answer of that
+/// kind to the question's `seq`.
 async fn say_over(
-    request: Request<()>,
-    keys: Keys,
-    sid: String,
+    mut line: Line,
     say: Value,
     awaited: Option<&'static str>,
 ) -> Result<Option<Value>, String> {
-    let mut line = Line::open(request, &keys, &sid).await?;
     line.say(&say).await?;
     match awaited {
         Some(kind) => {
@@ -371,7 +456,8 @@ struct Line {
 impl Line {
     /// Opens the session's socket and does the handshake.
     async fn open(request: Request<()>, keys: &Keys, sid: &str) -> Result<Line, String> {
-        let mut socket = match tokio_tungstenite::connect_async(request).await {
+        let connect = tokio_tungstenite::connect_async_with_config(request, None, true);
+        let mut socket = match connect.await {
             Ok((socket, _)) => socket,
             Err(tungstenite::Error::Http(response)) => {
                 return Err(match response.status().as_u16() {
@@ -466,6 +552,18 @@ impl Line {
         Err(DROPPED.into())
     }
 
+    /// Whether the connection hasn't ended, as far as it has said: what the session said
+    /// meanwhile is read, and was for no one.
+    fn still_there(&mut self) -> bool {
+        loop {
+            match self.heard().now_or_never() {
+                None => return true,
+                Some(Ok(Some(_))) => {}
+                Some(_) => return false,
+            }
+        }
+    }
+
     /// Waits for the connection to end.
     async fn ended(&mut self) -> Result<(), String> {
         while self.heard().await?.is_some() {}
@@ -497,7 +595,12 @@ pub async fn dirs_through(sid: &str, path: &str, start: bool) -> Result<Value, S
     let asking = tokio::spawn(async move {
         let asked = async {
             let mut kept = BROWSING.lock().await;
-            let open = || async { Line::open(line_request(hub, &sid)?, &hub.keys, &sid).await };
+            let open = || async {
+                match ready_line(&sid) {
+                    Some(line) => Ok(line),
+                    None => Line::open(line_request(hub, &sid)?, &hub.keys, &sid).await,
+                }
+            };
             dirs_over(&mut kept, &sid, &path, start, open).await
         };
         tokio::time::timeout(DIRS_TIMEOUT, asked).await
@@ -613,6 +716,60 @@ mod tests {
         read_hub(&key, socket).unwrap()
     }
 
+    /// A line opened ahead is used as long as the session is at its other end, whatever it
+    /// has said meanwhile, and not once it has hung up.
+    #[tokio::test]
+    async fn a_line_opened_ahead_that_has_ended_isnt_used() {
+        use base64::Engine;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/s/ab/ws", listener.local_addr().unwrap());
+        let keys = Keys::from_psk([7; 32]);
+        let theirs = keys.clone();
+        let (hang_up, asked_to) = tokio::sync::oneshot::channel::<()>();
+        let session = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let nonce = [3u8; 32];
+            let n = base64::engine::general_purpose::STANDARD.encode(nonce);
+            let hs0 = json!({ "t": "hs0", "n": n }).to_string();
+            ws.send(Message::text(hs0)).await.unwrap();
+            let Some(Ok(Message::Text(hs1))) = ws.next().await else {
+                panic!()
+            };
+            let hs1: Value = serde_json::from_str(&hs1).unwrap();
+            let (mut channel, hs2) = theirs
+                .respond("ab", &nonce, hs1["m"].as_str().unwrap())
+                .unwrap();
+            let hs2 = json!({ "t": "hs2", "m": hs2 }).to_string();
+            ws.send(Message::text(hs2)).await.unwrap();
+            for m in channel.seal(r#"{"t":"status"}"#).unwrap() {
+                let boxed = json!({ "t": "box", "m": m }).to_string();
+                ws.send(Message::text(boxed)).await.unwrap();
+            }
+            asked_to.await.unwrap();
+            ws.close(None).await.unwrap();
+        });
+        let request = url.into_client_request().unwrap();
+        let mut line = Line::open(request, &keys, "ab").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(line.still_there());
+        hang_up.send(()).unwrap();
+        session.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!line.still_there());
+    }
+
+    /// Says `say` to session `ab` over a line of its own.
+    async fn say_once(
+        request: Request<()>,
+        keys: Keys,
+        say: Value,
+        awaited: Option<&'static str>,
+    ) -> Result<Option<Value>, String> {
+        let line = Line::open(request, &keys, "ab").await?;
+        say_over(line, say, awaited).await
+    }
+
     #[test]
     fn a_session_on_the_hub_is_at_its_own_host_sealed_with_the_keys_secret() {
         let hub = a_hub("wss://tamale-hub.com/");
@@ -720,7 +877,7 @@ mod tests {
             asked
         });
         let request = url.into_client_request().unwrap();
-        let said = say_over(request, keys, "ab".into(), json!({ "t": "close" }), None).await;
+        let said = say_once(request, keys, json!({ "t": "close" }), None).await;
         assert_eq!(said, Ok(None));
         assert_eq!(session.await.unwrap(), r#"{"t":"close"}"#);
     }
@@ -780,7 +937,7 @@ mod tests {
         });
         let request = url.into_client_request().unwrap();
         let ask = json!({ "t": "start", "seq": ASKED, "what": "session", "dir": "~/api" });
-        let said = say_over(request, keys, "ab".into(), ask.clone(), Some("start")).await;
+        let said = say_once(request, keys, ask.clone(), Some("start")).await;
         assert_eq!(said.unwrap().unwrap()["body"]["sid"], "cd");
         assert_eq!(session.await.unwrap(), ask);
     }
@@ -977,7 +1134,7 @@ mod tests {
         });
         let request = url.into_client_request().unwrap();
         let keys = Keys::from_psk([7; 32]);
-        let ended = say_over(request, keys, "ab".into(), json!({ "t": "close" }), None).await;
+        let ended = say_once(request, keys, json!({ "t": "close" }), None).await;
         assert_eq!(ended, Err("This key doesn't fit that session.".into()));
     }
 }

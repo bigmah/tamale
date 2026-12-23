@@ -730,6 +730,10 @@ pub struct Rail {
     drag: Signal<Option<Drag>>,
     /// The time, for how long each has been idle: kept with the list.
     now: Signal<u64>,
+    /// The session on its way to the screen, which isn't asked for again meanwhile.
+    opening: Signal<Option<Which>>,
+    /// The session of another machine's that the pointer is on.
+    over: Signal<Option<String>>,
     /// Bumped to have both lists asked for again now, rather than when they're next due.
     kick: Signal<u64>,
     /// What each machine is called here, where it was given a name: by its key.
@@ -768,6 +772,8 @@ impl Rail {
             off: Signal::new(host::store_get("railOff").and_then(|v| v.as_bool()) == Some(true)),
             drag: Signal::new(None),
             now: Signal::new(now()),
+            opening: Signal::new(None),
+            over: Signal::new(None),
             kick: Signal::new(0),
             names: Signal::new(kept_names()),
             folded: Signal::new(kept_folded()),
@@ -809,7 +815,20 @@ impl Rail {
         match given {
             Some(place) => host::show(place),
             None => self.run(async move {
-                match host::latest().await {
+                // One on another machine is on its way while the hub is asked about it.
+                let guess = host::last_there().await;
+                if let Some(place) = &guess {
+                    host::show(place.clone());
+                }
+                let latest = host::latest().await;
+                if let Some(guess) = guess {
+                    let still = latest.as_ref().is_some_and(|l| l.ws_url == guess.ws_url);
+                    // It's there, or it has answered for itself, or you've gone elsewhere.
+                    if still || host::connected() || host::place().ws_url != guess.ws_url {
+                        return;
+                    }
+                }
+                match latest {
                     Some(place) => host::show(place),
                     None => self.leave(),
                 }
@@ -956,7 +975,12 @@ impl Rail {
                 }
             }
         }
-        self.now.set(now());
+        // How long they've been idle is said in minutes at the least: moved on only so
+        // often, it doesn't redraw the list each time it's asked for.
+        let now = now() / 15 * 15;
+        if *self.now.peek() != now {
+            self.now.set(now);
+        }
     }
 
     /// Asks the hub which sessions the key has, on every machine. `false` if there's no
@@ -1002,16 +1026,28 @@ impl Rail {
 
     /// Goes to `session`.
     fn open(mut self, session: Listed) {
-        if self.on_screen() == Some(session.which()) {
+        let which = Some(session.which());
+        if self.on_screen() == which || *self.opening.peek() == which {
             return;
         }
         self.problem.set(None);
+        // Another one opened meanwhile is where you're going now.
+        self.opening.set(None);
         match session {
-            Listed::Here(session) => self.run(async move {
-                if let Err(why) = host::open_session(&session).await {
-                    self.problem.set(Some(why));
-                }
-            }),
+            Listed::Here(session) => {
+                self.opening.set(which.clone());
+                self.run(async move {
+                    let place = host::place_of(&session).await;
+                    if *self.opening.peek() != which {
+                        return;
+                    }
+                    self.opening.set(None);
+                    match place {
+                        Ok(place) => host::show(place),
+                        Err(why) => self.problem.set(Some(why)),
+                    }
+                });
+            }
             Listed::There(session) => match host::open_hub_session(&session) {
                 Ok(true) => {}
                 Ok(false) => self.problem.set(Some(
@@ -1022,6 +1058,28 @@ impl Rail {
                 Err(why) => self.problem.set(Some(why)),
             },
         }
+    }
+
+    /// The pointer is on `session`, or has left it: resting there a moment, its connection is
+    /// made, to be there by the press.
+    fn over(mut self, session: Option<&HubSession>) {
+        let sid = session.map(|session| session.sid.clone());
+        self.over.set(sid.clone());
+        let Some(session) = session.cloned() else {
+            return;
+        };
+        self.run(async move {
+            host::sleep(60).await;
+            if *self.over.peek() != sid
+                || self.on_screen() == Some(Which::There(session.sid.clone()))
+            {
+                return;
+            }
+            host::open_ahead(&session);
+            // One nothing comes of is closed again.
+            tokio::time::sleep(host::AHEAD_FOR).await;
+            host::close_ahead();
+        });
     }
 
     /// Goes to session `id` of this machine's, which the one on screen started or went to:
@@ -1185,6 +1243,13 @@ impl Rail {
     /// sessions call it, and what the pane does).
     fn ask_new_on(mut self, there: Option<(String, String)>) {
         self.menu.set(None);
+        // The one that will be asked to start it, to be there once a folder is picked.
+        if let Some(asked) = there
+            .as_ref()
+            .and_then(|(host, _)| self.asked_on(host).into_iter().next())
+        {
+            host::ready_to_ask(&asked.sid);
+        }
         self.new.set(New {
             // As it was left the last time, on this machine; always, on another.
             remote: there.is_some()
@@ -1508,7 +1573,7 @@ impl Rail {
                 Ok(sid) => {
                     // It connects to the hub once it's up, and is listed once it has.
                     let mut found = None;
-                    for _ in 0..40 {
+                    for look in 0..60 {
                         self.list_there().await;
                         found = self
                             .there
@@ -1520,7 +1585,8 @@ impl Rail {
                         if found.as_ref().is_some_and(|session| session.online) {
                             break;
                         }
-                        host::sleep(500).await;
+                        // Most are there within the first second or two.
+                        host::sleep(if look < 25 { 120 } else { 500 }).await;
                     }
                     found.filter(|session| session.online).ok_or_else(|| {
                         format!(
@@ -3022,6 +3088,11 @@ fn Row(session: Listed, nested: bool, active: bool, closing: bool, now: u64) -> 
     );
     let labelled = chef && !gone;
     let (clicked, entered, asked) = (session.clone(), session.clone(), session.clone());
+    let pressed = session.clone();
+    let pointed = match &session {
+        Listed::There(there) => Some(there.clone()),
+        Listed::Here(_) => None,
+    };
     rsx! {
         div { class: if chef { "session-row chef" } else if nested { "session-row nested" } else { "session-row" },
             div {
@@ -3031,6 +3102,16 @@ fn Row(session: Listed, nested: bool, active: bool, closing: bool, now: u64) -> 
                 "data-id": id.clone(),
                 "data-sid": sid.clone(),
                 title: "{details}",
+                onpointerenter: move |_| if pointed.is_some() { rail.over(pointed.as_ref()) },
+                onpointerleave: move |_| if rail.over.peek().is_some() { rail.over(None) },
+                // A mouse's press is enough: it goes there as the button goes down.
+                onpointerdown: move |ev| {
+                    let primary = ev.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary);
+                    // One that opens in the browser waits for the click, or it would twice.
+                    if primary && !plain && ev.pointer_type() == "mouse" && ev.modifiers().is_empty() {
+                        rail.open(pressed.clone());
+                    }
+                },
                 onclick: move |_| rail.open(clicked.clone()),
                 onkeydown: move |ev| if ev.key() == Key::Enter { rail.open(entered.clone()) },
                 if chef {

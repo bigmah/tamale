@@ -69,6 +69,19 @@ impl Antigravity {
         Ok(antigravity)
     }
 
+    /// The same for a list of logins, which only says whether it's signed in: the models
+    /// (`agy models` can take longer than the sign-in's check) are read behind it, for when
+    /// it's chosen.
+    pub async fn check(program: PathBuf) -> Result<Self> {
+        let mut antigravity = Self::signed_out(program);
+        antigravity.refresh().await?;
+        let lister = antigravity.clone();
+        tokio::spawn(async move {
+            let _ = lister.catalog().await;
+        });
+        Ok(antigravity)
+    }
+
     /// A login that hasn't been checked yet.
     pub fn signed_out(program: PathBuf) -> Self {
         Self {

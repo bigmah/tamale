@@ -31,7 +31,7 @@ pub fn diff(roots: &[PathBuf]) -> Value {
 pub fn diff_stat(roots: &[PathBuf]) -> Value {
     let files = roots
         .first()
-        .and_then(|root| crate::diff::load(root, &crate::diff::Target::parse("")).ok())
+        .and_then(|root| crate::diff::load_counts(root, &crate::diff::Target::parse("")).ok())
         .unwrap_or_default();
     diff_stat_reply(&files)
 }
@@ -40,7 +40,7 @@ pub fn diff_stat(roots: &[PathBuf]) -> Value {
 /// since `base`, the commit it began at.
 pub fn diff_stat_from(root: &std::path::Path, base: &str) -> Value {
     let target = crate::diff::Target::parse(&format!("{base} HEAD"));
-    let files = crate::diff::load(root, &target).unwrap_or_default();
+    let files = crate::diff::load_counts(root, &target).unwrap_or_default();
     diff_stat_reply(&files)
 }
 
