@@ -80,6 +80,10 @@ impl Thinking {
     }
 }
 
+/// The Anthropic beta that takes `thinking.block_binding` (see [`Reasoning::params`]), sent
+/// with every request to its API.
+pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
 /// Which API the reasoning settings are sent to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Dialect {
@@ -110,6 +114,12 @@ impl Reasoning {
         self
     }
 
+    /// Whether earlier thinking is sent back. Not to Anthropic with thinking off, where it
+    /// has no use and can't be sent with the setting that has a stale block dropped.
+    pub(super) fn replays_thinking(self) -> bool {
+        self.dialect != Dialect::Anthropic || self.thinking != Thinking::Off
+    }
+
     pub(super) fn params(self) -> serde_json::Value {
         if self.dialect == Dialect::OpenAi {
             // Compatible APIs have no common thinking switch; `reasoning_effort` is the
@@ -136,11 +146,19 @@ impl Reasoning {
                 None => serde_json::json!({}),
             };
         }
+        // Thinking is bound to the system prompt, tools and messages it came after, and the
+        // system prompt can change in a conversation: a page starts or stops watching,
+        // `/add-dir`, an edited AGENTS.md. Thinking from before that is dropped, where the
+        // whole request would be refused. `disabled` doesn't take the setting (see
+        // [`Reasoning::replays_thinking`]).
         let mut params = serde_json::json!({
-            "thinking": { "type": match self.thinking {
-                Thinking::Adaptive => "adaptive",
-                Thinking::Off => "disabled",
-            } }
+            "thinking": match self.thinking {
+                Thinking::Adaptive => serde_json::json!({
+                    "type": "adaptive",
+                    "block_binding": { "prefix_mismatch_behavior": "drop_block" },
+                }),
+                Thinking::Off => serde_json::json!({ "type": "disabled" }),
+            }
         });
         if let Some(effort) = self.effort {
             params["output_config"] = serde_json::json!({ "effort": effort.as_str() });

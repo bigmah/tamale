@@ -69,6 +69,13 @@ where
         config,
         stream_text,
     } = asked;
+    let unthinking;
+    let history = if config.reasoning.replays_thinking() {
+        history
+    } else {
+        unthinking = without_thinking(history);
+        &unthinking
+    };
     let (prompt, rest) = history
         .split_last()
         .ok_or_else(|| anyhow::anyhow!("empty history"))?;
@@ -165,6 +172,20 @@ where
         });
         tokio::time::sleep(delay).await;
     }
+}
+
+/// `history` as it's sent with thinking off. The conversation itself keeps its thinking, for
+/// when it's turned on again.
+fn without_thinking(history: &[Message]) -> Vec<Message> {
+    let mut history = history.to_vec();
+    history.retain_mut(|message| match message {
+        Message::Assistant { content, .. } => {
+            content.retain(|c| !matches!(c, AssistantContent::Reasoning(_)));
+            !content.is_empty()
+        }
+        _ => true,
+    });
+    history
 }
 
 fn late_error(late: Late, timeout: Duration) -> CompletionError {

@@ -85,6 +85,9 @@ Adaptive thinking is **on by default**: Claude decides when and how much to reas
 with `--effort` or `/effort` controlling thoroughness. The setting applies to tool
 follow-ups and compaction as well as normal replies. Thinking blocks and their
 signatures are preserved in conversation history; thinking text is not displayed.
+Claude's thinking is bound to the system prompt it was made under. When that changes in a
+conversation (a browser or phone starts or stops watching, `/add-dir`, an edited
+`AGENTS.md`), the API drops the thinking from before the change and the conversation goes on.
 Use `--thinking off` or `/thinking off` for models that don't support adaptive
 thinking (e.g. Haiku 4.5). See [Anthropic's thinking documentation](https://platform.claude.com/docs/en/build-with-claude/thinking).
 

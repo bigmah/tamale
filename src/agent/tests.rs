@@ -689,7 +689,10 @@ async fn tool_followup_preserves_thinking_and_effort() {
         assert_eq!(
             request.additional_params,
             Some(json!({
-                "thinking": { "type": "adaptive" },
+                "thinking": {
+                    "type": "adaptive",
+                    "block_binding": { "prefix_mismatch_behavior": "drop_block" },
+                },
                 "output_config": { "effort": "high" },
             }))
         );
@@ -718,6 +721,52 @@ async fn tool_followup_preserves_thinking_and_effort() {
         }
     }
     assert_eq!(text, "Done");
+}
+
+#[tokio::test]
+async fn thinking_is_kept_but_not_sent_while_it_is_off() {
+    let thought = || {
+        AssistantContent::Reasoning(
+            rig_core::completion::message::Reasoning::new_with_signature(
+                "Earlier thinking",
+                Some("signed".into()),
+            ),
+        )
+    };
+    let mut history = vec![
+        Message::user("Task"),
+        Message::Assistant {
+            id: None,
+            content: vec![thought(), AssistantContent::text("Progress")],
+        },
+        Message::user("Go on"),
+    ];
+    let model = Model::new(vec![vec![RawStreamingChoice::Message("Done".into())]]);
+    let mut settings = Settings::default();
+    settings.model.thinking = Thinking::Off;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_inner(
+        model.clone(),
+        &mut history,
+        settings.turn_config(0),
+        &Workspace::current().unwrap(),
+        &mut unrestricted(),
+        &tx,
+    )
+    .await
+    .unwrap();
+
+    let thinks = |messages: &[Message]| {
+        messages.iter().any(|m| {
+            matches!(m, Message::Assistant { content, .. }
+                if content.iter().any(|c| matches!(c, AssistantContent::Reasoning(_))))
+        })
+    };
+    let requests = model.requests.lock().unwrap();
+    let sent: Vec<Message> = requests[0].chat_history.iter().cloned().collect();
+    assert!(!thinks(&sent));
+    assert!(sent.contains(&Message::assistant("Progress")));
+    assert!(thinks(&history), "the conversation lost its thinking");
 }
 
 #[tokio::test]
@@ -776,7 +825,14 @@ async fn manual_and_automatic_compaction_use_configured_limits_and_thinking() {
             assert_eq!(
                 request.additional_params,
                 Some(json!({
-                    "thinking": { "type": if thinking == Thinking::Adaptive { "adaptive" } else { "disabled" } },
+                    "thinking": if thinking == Thinking::Adaptive {
+                        json!({
+                            "type": "adaptive",
+                            "block_binding": { "prefix_mismatch_behavior": "drop_block" },
+                        })
+                    } else {
+                        json!({ "type": "disabled" })
+                    },
                 }))
             );
         }

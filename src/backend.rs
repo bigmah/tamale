@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rig_core::client::{CompletionClient, ModelListingClient, ProviderClient};
+use rig_core::client::{CompletionClient, ModelListingClient};
 use rig_core::completion::Message;
 use rig_core::providers::anthropic;
 use serde::Deserialize;
@@ -273,7 +273,7 @@ the claude-code backend)"
                     );
                 }
                 Ok(Self::Api(
-                    anthropic::Client::from_env().context("creating Anthropic client")?,
+                    api_client().context("creating Anthropic client")?,
                 ))
             }
             Kind::ClaudeCode => Ok(Self::ClaudeCode(
@@ -589,7 +589,7 @@ the claude-code backend)"
             // Claude Code has no model listing, but it accepts the API's model ids: with an
             // API key they're the API's list, so a model that comes out is offered at once.
             Self::ClaudeCode(_) if api_key_set() => {
-                let client = anthropic::Client::from_env().map_err(|e| e.to_string())?;
+                let client = api_client().map_err(|e| format!("{e:#}"))?;
                 api_models(&client).await
             }
             Self::ClaudeCode(_) | Self::Unset => Ok(Vec::new()),
@@ -601,6 +601,18 @@ the claude-code backend)"
             Self::Compat(compat) => compat.list_models().await.map_err(|e| format!("{e:#}")),
         }
     }
+}
+
+/// The Anthropic client, from `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`. It's what
+/// `Client::from_env` makes, with the beta the requests' thinking settings need.
+fn api_client() -> Result<anthropic::Client> {
+    let mut builder = anthropic::Client::builder()
+        .api_key(std::env::var("ANTHROPIC_API_KEY")?)
+        .anthropic_beta(agent::THINKING_BINDING_BETA);
+    if let Ok(url) = std::env::var("ANTHROPIC_BASE_URL") {
+        builder = builder.base_url(url);
+    }
+    Ok(builder.build()?)
 }
 
 /// The Anthropic API's models (`/v1/models`) as (id, display name).
@@ -678,4 +690,62 @@ fn signed_reasoning_only(mut history: Vec<Message>) -> Vec<Message> {
         }
     }
     history
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+    use rig_core::completion::AssistantContent;
+
+    /// Against the real API: `cargo test changed_system_prompt -- --ignored`, with
+    /// `ANTHROPIC_API_KEY`.
+    #[tokio::test]
+    #[ignore]
+    async fn a_conversation_goes_on_after_a_changed_system_prompt() {
+        let backend = Backend::Api(api_client().unwrap());
+        let mut settings = Settings::default();
+        settings.agent.max_tokens = 16_000;
+        settings.model.effort = Some(agent::Effort::Max);
+        let mut history = Vec::new();
+        let mut thought = false;
+        // The artifact guide is in the system prompt while a page is watching.
+        for (web_ui, prompt) in [
+            (
+                false,
+                "Without tools: how many positive integers below 500 have exactly 6 divisors? Check it carefully.",
+            ),
+            (true, "And exactly 10? A short answer, still without tools."),
+        ] {
+            agent::push_user_text(&mut history, prompt.into());
+            let turn = Turn {
+                model: "claude-opus-5-6".into(),
+                history: history.clone(),
+                prompt: prompt.into(),
+                thread: None,
+                config: TurnConfig {
+                    web_ui,
+                    ..settings.turn_config(0)
+                },
+                workspace: Workspace::current().unwrap(),
+            };
+            let policy =
+                crate::permissions::Policy::new(&settings.permissions, std::env::temp_dir());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let ctx = TurnCtx::new(policy.shared(), None);
+            backend.clone().run(turn, ctx, tx).await;
+            while let Some(event) = rx.recv().await {
+                match event {
+                    AgentEvent::History(new) => history = new,
+                    AgentEvent::Error(e) => panic!("web_ui {web_ui}: {e}"),
+                    _ => {}
+                }
+            }
+            thought |= history.iter().any(|m| {
+                matches!(m, Message::Assistant { content, .. }
+                    if content.iter().any(|c| matches!(c, AssistantContent::Reasoning(_))))
+            });
+            assert!(thought, "no thinking to send back, so nothing was tested");
+        }
+    }
 }
