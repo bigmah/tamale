@@ -20,6 +20,13 @@ switch, Esc to cancel; the current backend is marked with ●). `/backend api`,
 each CLI) switch directly. Codex logins work like Claude Code logins below (see
 [Codex](#codex)); Antigravity has a single login (see [Antigravity](#antigravity)).
 
+The picker also has an **Update Claude Code** and an **Update Codex** row for each of the
+two that's installed (the web UI's picker too). Picking one runs the CLI's own `update`
+(`claude update`, `codex update`), which goes through whatever installed it (npm,
+Homebrew or its own installer), and says the version before and after. The picker stays
+open while it runs. A CLI's service offers only the models its installed release knows,
+so updating is how its newest models get into `/model`.
+
 If the `api` backend is selected and `ANTHROPIC_API_KEY` isn't set, tamale opens with this
 picker so you can choose (`-p` runs exit with an error instead); in the web UI and the
 desktop app, a card above the prompt lists the backends to pick from (see [the backend
@@ -139,8 +146,8 @@ The `codex` backend runs `codex exec --json` headlessly for each turn, so it nee
   The catalog is the one Codex's service gives the `codex` that's installed, and each
   model in it names the oldest Codex that may use it, so **a model that's missing from
   the list usually means Codex needs bringing up to date** on that machine
-  (`npm install -g @openai/codex@latest`, or `brew upgrade --cask codex`, whichever
-  installed it; `codex --version` says what's there). A session that's already running
+  (**Update Codex** in the `/backend` picker, or `codex update`; `codex --version` says
+  what's there). A session that's already running
   lists the new models the next time its picker is opened.
 - **Context and usage**: Codex reports usage per turn; tamale reads the last request's
   size from Codex's session file for the context meter. Codex compacts its own thread,

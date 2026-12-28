@@ -241,6 +241,20 @@ impl App {
                         format!("Sign in to another {} account…", kind.cli_name()),
                         false,
                     ),
+                    Choice::Update(kind) if self.is_updating(kind) => (
+                        "↑",
+                        format!(
+                            "Updating {}… {}",
+                            kind.cli_name(),
+                            SPINNER[self.tick % SPINNER.len()]
+                        ),
+                        false,
+                    ),
+                    Choice::Update(kind) => (
+                        "↑",
+                        format!("Update {} to its latest release", kind.cli_name()),
+                        false,
+                    ),
                 };
                 let current = self.is_current(*choice);
                 ListItem::new(Line::from(vec![

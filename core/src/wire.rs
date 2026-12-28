@@ -174,7 +174,8 @@ pub struct BackendNeeded {
 #[derive(Serialize, Deserialize, PartialEq, Default, Clone, Debug)]
 #[serde(default)]
 pub struct BackendRow {
-    /// What choosing it sends back: `api`, `provider:<name>`, `login:<kind>:<dir>`, `add:<kind>`.
+    /// What choosing it sends back: `api`, `provider:<name>`, `login:<kind>:<dir>`, `add:<kind>`,
+    /// `update:<kind>`.
     pub id: String,
     /// "Claude Code · Max · me@home.dev", "Anthropic API", "Sign in to another Claude Code account…"
     pub label: String,

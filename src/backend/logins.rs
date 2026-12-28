@@ -68,6 +68,75 @@ pub async fn remove(login: &Backend) -> Result<()> {
     Ok(())
 }
 
+/// The CLIs the picker can update to their latest release.
+pub const UPDATABLE: [Kind; 2] = [Kind::ClaudeCode, Kind::Codex];
+
+/// Updates `kind`'s CLI to its latest release with its own `update` command, which goes
+/// through the package manager it was installed with (npm, Homebrew, its own installer).
+/// A CLI service offers only the models the installed release knows, so an old one hides
+/// the new models. Returns its version before and after.
+pub async fn update(kind: Kind, settings: &BackendSettings) -> Result<(String, String)> {
+    let program = match kind {
+        Kind::ClaudeCode => &settings.claude_path,
+        Kind::Codex => &settings.codex_path,
+        _ => bail!("{} can't be updated from tamale", kind.cli_name()),
+    };
+    let before = version(program).await?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("update")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    crate::secure::withhold_secrets(&mut command);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(600), command.output())
+        .await
+        .with_context(|| format!("`{} update` took over ten minutes", program.display()))?
+        .with_context(|| format!("couldn't run `{} update`", program.display()))?;
+    if !output.status.success() {
+        // What it says last is why it failed.
+        let said = [&output.stderr[..], &output.stdout[..]]
+            .map(|out| String::from_utf8_lossy(out).trim().to_string());
+        let said = said
+            .iter()
+            .find(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_default();
+        let tail: Vec<&str> = said.lines().rev().take(3).collect();
+        let tail: Vec<&str> = tail.into_iter().rev().collect();
+        bail!(
+            "`{} update` {}: {}",
+            program.display(),
+            output.status,
+            tail.join(" ")
+        );
+    }
+    let after = version(program).await?;
+    Ok((before, after))
+}
+
+/// A CLI's version, from `--version` ("codex-cli 0.180.0", "2.1.358 (Claude Code)").
+async fn version(program: &Path) -> Result<String> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    crate::secure::withhold_secrets(&mut command);
+    let output = command
+        .output()
+        .await
+        .with_context(|| format!("couldn't run `{} --version`", program.display()))?;
+    Ok(version_of(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The version number in what a CLI's `--version` says, or all of it if there's none.
+pub(crate) fn version_of(said: &str) -> String {
+    said.split_whitespace()
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.'))
+        .unwrap_or(said.trim())
+        .to_string()
+}
+
 /// The CLIs whose logins [`list`] looks for, in its order.
 pub const LISTED: [Kind; 3] = [Kind::ClaudeCode, Kind::Codex, Kind::Antigravity];
 

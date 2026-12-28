@@ -1549,6 +1549,8 @@ async fn antigravity_has_one_login_in_the_picker() {
             Choice::Login(0),
             Choice::AddLogin(Kind::ClaudeCode),
             Choice::AddLogin(Kind::Codex),
+            Choice::Update(Kind::ClaudeCode),
+            Choice::Update(Kind::Codex),
         ]
     );
     app.on_key(key(KeyCode::Char('4')));
@@ -1606,7 +1608,9 @@ async fn backend_switches_keep_the_conversation_and_drop_the_old_thread() {
         app.backend_choices(),
         [
             &[Choice::Api, Choice::Login(0), Choice::Login(1)][..],
-            &adds
+            &adds,
+            // Only Claude Code is installed, so only it can be updated.
+            &[Choice::Update(Kind::ClaudeCode)],
         ]
         .concat()
     );
@@ -1616,7 +1620,7 @@ async fn backend_switches_keep_the_conversation_and_drop_the_old_thread() {
     app.on_key(key(KeyCode::Down));
     assert_eq!(
         app.backend_picker.as_ref().unwrap().selected,
-        4,
+        5,
         "stops at the last row"
     );
 
@@ -1624,6 +1628,7 @@ async fn backend_switches_keep_the_conversation_and_drop_the_old_thread() {
     app.history = vec![Message::user("earlier")];
     app.thread = Some("old-session".into());
     app.models = Some(vec![]);
+    app.on_key(key(KeyCode::Up));
     app.on_key(key(KeyCode::Up));
     app.on_key(key(KeyCode::Up));
     app.on_key(key(KeyCode::Up));
@@ -1825,7 +1830,7 @@ async fn a_ticket_sent_to_a_dev_without_a_backend_starts_once_one_is_chosen() {
 #[test]
 fn the_pages_backend_picker_lists_what_there_is() {
     let settings = test_settings("test-model");
-    let rows = backends::web_rows(&Backend::Unset, &[], &[], &settings.backend);
+    let rows = backends::web_rows(&Backend::Unset, &[], &[], &[], &settings.backend);
     // Claude Code isn't installed: it says so, and can't be chosen.
     let claude = &rows[0];
     assert_eq!(claude.label, "Claude Code");
@@ -1837,12 +1842,12 @@ fn the_pages_backend_picker_lists_what_there_is() {
     assert!(!rows.iter().any(|r| r.id.starts_with("add:")));
 
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
-    let rows = backends::web_rows(&client, &[], &[], &settings.backend);
+    let rows = backends::web_rows(&client, &[], &[], &[], &settings.backend);
     assert!(rows.iter().find(|r| r.id == "api").unwrap().current);
 
     // Until it has been asked, nothing says it isn't installed.
     let waiting = [backend::Kind::ClaudeCode];
-    let rows = backends::web_rows(&client, &[], &waiting, &settings.backend);
+    let rows = backends::web_rows(&client, &[], &waiting, &[], &settings.backend);
     assert!(!rows.iter().any(|r| r.label == "Claude Code"));
 }
 
@@ -1893,6 +1898,121 @@ async fn the_page_is_told_of_each_backend_as_its_cli_answers() {
     let last = replies.last().unwrap();
     assert!(last["checking"] == false && has_claude(last));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_backend_picker_updates_a_cli_to_its_latest_release() {
+    use backend::Kind;
+    use backends::Choice;
+    let dir = std::env::temp_dir().join(format!("tamale-update-{}", session::new_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A Codex that's 0.1.0 until it's updated, and a Claude Code whose update fails.
+    let codex = dir.join("codex");
+    std::fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\nv={0}/version\ncase \"$1\" in\n\
+--version) echo \"codex-cli $(cat \"$v\" 2>/dev/null || echo 0.1.0)\" ;;\n\
+update) echo 0.2.0 > \"$v\"; echo updated ;;\nesac\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let claude = dir.join("claude");
+    std::fs::write(
+        &claude,
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo '2.0.0 (Claude Code)' ;;\n\
+update) echo 'checking…'; echo 'no network' >&2; exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for cli in [&codex, &claude] {
+        std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut settings = test_settings("test-model");
+    settings.backend.codex_path = codex;
+    settings.backend.claude_path = claude;
+    settings.backend.providers.clear();
+    let (mut app, mut rx) = App::new_with_channel(
+        codex_login("me@home.dev", None),
+        settings,
+        Workspace::current().unwrap(),
+    );
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let updated = async |rx: &mut mpsc::UnboundedReceiver<AppEvent>| loop {
+        match rx.recv().await {
+            Some(AppEvent::CliUpdated(kind, result)) => break (kind, result),
+            Some(_) => continue,
+            None => panic!("no update came"),
+        }
+    };
+
+    // Each installed CLI has a row to update it; picking it keeps the picker open.
+    app.command("/backend");
+    app.on_app_event(AppEvent::Logins(
+        vec![codex_login("me@home.dev", None), login("me@home.dev", None)],
+        vec![],
+    ));
+    let choices = app.backend_choices();
+    assert_eq!(
+        &choices[choices.len() - 2..],
+        [
+            Choice::Update(Kind::ClaudeCode),
+            Choice::Update(Kind::Codex)
+        ]
+    );
+    app.on_key(key(KeyCode::End));
+    app.models_at = Some(std::time::Instant::now());
+    app.on_key(key(KeyCode::Enter));
+    assert!(app.backend_picker.is_some() && app.is_updating(Kind::Codex));
+    assert!(app.is_busy());
+    // Asked again meanwhile, it isn't run twice.
+    app.on_key(key(KeyCode::Enter));
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("already being")));
+    let (kind, result) = updated(&mut rx).await;
+    app.on_app_event(AppEvent::CliUpdated(kind, result));
+    assert!(!app.is_updating(Kind::Codex));
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("0.1.0 → 0.2.0")));
+    // It's the current backend: its models are asked for again.
+    assert!(app.models_are_old());
+
+    // Up to date already, from the page's picker.
+    app.web_choose_backend("update:codex");
+    let (kind, result) = updated(&mut rx).await;
+    app.on_app_event(AppEvent::CliUpdated(kind, result));
+    assert!(matches!(app.entries.last(), Some(Entry::Info(t)) if t.contains("up to date (0.2.0)")));
+
+    // A failed update says why.
+    app.web_choose_backend("update:claude-code");
+    let (kind, result) = updated(&mut rx).await;
+    app.on_app_event(AppEvent::CliUpdated(kind, result));
+    assert!(
+        matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("Couldn't update Claude Code") && e.contains("no network"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_pages_backend_picker_offers_updates_of_installed_clis() {
+    let settings = test_settings("test-model");
+    let logins = [codex_login("me@home.dev", None)];
+    let rows = backends::web_rows(&Backend::Unset, &logins, &[], &[], &settings.backend);
+    let update = rows.iter().find(|r| r.id == "update:codex").unwrap();
+    assert!(update.enabled && update.label == "Update Codex");
+    assert!(!rows.iter().any(|r| r.id == "update:claude-code"));
+    let busy = [backend::Kind::Codex];
+    let rows = backends::web_rows(&Backend::Unset, &logins, &[], &busy, &settings.backend);
+    let update = rows.iter().find(|r| r.id == "update:codex").unwrap();
+    assert!(!update.enabled && update.detail == "Updating…");
+}
+
+#[test]
+fn a_cli_version_is_read_from_what_it_says() {
+    use backend::logins::version_of;
+    assert_eq!(version_of("codex-cli 0.180.0\n"), "0.180.0");
+    assert_eq!(version_of("2.1.358 (Claude Code)\n"), "2.1.358");
+    assert_eq!(version_of("dev build\n"), "dev build");
 }
 
 #[tokio::test]

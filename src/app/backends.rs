@@ -24,6 +24,8 @@ pub(super) enum Choice {
     Login(usize),
     /// Sign in to another account of a CLI.
     AddLogin(Kind),
+    /// Update a CLI to its latest release (its new models come with it).
+    Update(Kind),
 }
 
 /// Kinds of CLI login the picker lists, in order.
@@ -38,6 +40,7 @@ enum ChoiceKey {
     Provider(String),
     Login(Kind, Option<std::path::PathBuf>),
     AddLogin(Kind),
+    Update(Kind),
 }
 
 /// Something asked before there was a backend to ask it of: it goes out once one is
@@ -72,7 +75,7 @@ impl App {
     }
 
     /// The API, the providers with a key, each CLI's logins, then a row to add an
-    /// account of each CLI.
+    /// account of each CLI and one to update each CLI that's installed.
     pub(super) fn backend_choices(&self) -> Vec<Choice> {
         let mut choices = vec![Choice::Api];
         choices.extend(
@@ -92,6 +95,12 @@ impl App {
             );
         }
         choices.extend(ADDABLE_KINDS.map(Choice::AddLogin));
+        choices.extend(
+            logins::UPDATABLE
+                .into_iter()
+                .filter(|&kind| self.logins.iter().any(|l| l.kind() == kind))
+                .map(Choice::Update),
+        );
         choices
     }
 
@@ -103,7 +112,7 @@ impl App {
                 .logins
                 .get(i)
                 .is_some_and(|l| l.same_login(&self.backend)),
-            Choice::AddLogin(_) => false,
+            Choice::AddLogin(_) | Choice::Update(_) => false,
         }
     }
 
@@ -478,6 +487,7 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
                 self.logins[i].login_dir().map(Into::into),
             ),
             Choice::AddLogin(kind) => ChoiceKey::AddLogin(kind),
+            Choice::Update(kind) => ChoiceKey::Update(kind),
         }
     }
 
@@ -498,13 +508,9 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
             KeyCode::Home | KeyCode::Char('g') => picker.selected = 0,
             KeyCode::End | KeyCode::Char('G') => picker.selected = last,
             KeyCode::Char(c @ '1'..='9') if (c as usize - '1' as usize) <= last => {
-                self.backend_picker = None;
-                self.choose(choices[c as usize - '1' as usize]);
+                self.pick(choices[c as usize - '1' as usize]);
             }
-            KeyCode::Enter => {
-                self.backend_picker = None;
-                self.choose(choices[selected]);
-            }
+            KeyCode::Enter => self.pick(choices[selected]),
             KeyCode::Delete | KeyCode::Backspace | KeyCode::Char('d') => {
                 if let Choice::Login(i) = choices[selected] {
                     self.remove_login(i);
@@ -512,6 +518,15 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
             }
             _ => {}
         }
+    }
+
+    /// A row of the picker was picked. It closes, except for an update, whose row shows
+    /// how it's going.
+    fn pick(&mut self, choice: Choice) {
+        if !matches!(choice, Choice::Update(_)) {
+            self.backend_picker = None;
+        }
+        self.choose(choice);
     }
 
     pub(super) fn scroll_backend_picker(&mut self, up: bool) {
@@ -564,6 +579,64 @@ Code, Codex or Antigravity sign-in instead, pick one with /backend."
                         .push(Entry::Error(format!("Couldn't add an account: {e:#}"))),
                 }
             }
+            Choice::Update(kind) => self.update_cli(kind),
+        }
+    }
+
+    /// Whether `kind`'s CLI is being updated.
+    pub(super) fn is_updating(&self, kind: Kind) -> bool {
+        self.updating.contains(&kind)
+    }
+
+    /// Updates `kind`'s CLI to its latest release, in the background.
+    fn update_cli(&mut self, kind: Kind) {
+        let name = kind.cli_name();
+        if self.is_updating(kind) {
+            self.entries
+                .push(Entry::Info(format!("{name} is already being updated.")));
+            return;
+        }
+        // A turn of this CLI could lose the files it runs from midway.
+        if self.is_running() && self.backend.kind() == kind {
+            self.entries.push(Entry::Error(format!(
+                "Can't update {name} while it's running a turn (Esc to interrupt first)."
+            )));
+            return;
+        }
+        self.updating.push(kind);
+        self.entries.push(Entry::Info(format!(
+            "Updating {name} to its latest release…"
+        )));
+        let settings = self.settings.backend.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = logins::update(kind, &settings)
+                .await
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AppEvent::CliUpdated(kind, result));
+        });
+    }
+
+    pub(super) fn on_cli_updated(&mut self, kind: Kind, result: Result<(String, String), String>) {
+        self.updating.retain(|&k| k != kind);
+        let name = kind.cli_name();
+        match result {
+            Ok((before, after)) if before == after => self
+                .entries
+                .push(Entry::Info(format!("{name} is up to date ({after})."))),
+            Ok((before, after)) => {
+                // Its service may offer models the old release wasn't told of: the next
+                // /model asks again.
+                if self.backend.kind() == kind {
+                    self.models_at = None;
+                }
+                self.entries.push(Entry::Info(format!(
+                    "Updated {name}: {before} → {after}. Its new models are in /model."
+                )));
+            }
+            Err(e) => self
+                .entries
+                .push(Entry::Error(format!("Couldn't update {name}: {e}"))),
         }
     }
 
@@ -630,6 +703,7 @@ pub(super) fn web_rows(
     current: &Backend,
     logins: &[Backend],
     waiting: &[Kind],
+    updating: &[Kind],
     settings: &backend::BackendSettings,
 ) -> Vec<tamale_core::wire::BackendRow> {
     use tamale_core::wire::BackendRow;
@@ -708,6 +782,23 @@ pub(super) fn web_rows(
             ..BackendRow::default()
         });
     }
+    for kind in logins::UPDATABLE {
+        if !logins.iter().any(|l| l.kind() == kind) {
+            continue;
+        }
+        let busy = updating.contains(&kind);
+        rows.push(BackendRow {
+            id: format!("update:{}", kind.as_str()),
+            label: format!("Update {}", kind.cli_name()),
+            detail: if busy {
+                "Updating…".into()
+            } else {
+                "To its latest release, with its newest models".into()
+            },
+            enabled: !busy,
+            ..BackendRow::default()
+        });
+    }
     rows
 }
 
@@ -728,8 +819,9 @@ impl App {
         let mut logins = self.logins.clone();
         let mut waiting: Vec<Kind> = logins::LISTED.to_vec();
         let mut errors: Vec<String> = Vec::new();
+        let updating = self.updating.clone();
         let said = move |logins: &[Backend], waiting: &[Kind], errors: &[String]| {
-            let rows = web_rows(&current, logins, waiting, &settings);
+            let rows = web_rows(&current, logins, waiting, &updating, &settings);
             serde_json::json!({
                 "t": "backends", "seq": seq, "rows": rows, "errors": errors,
                 "checking": !waiting.is_empty(),
@@ -772,6 +864,7 @@ impl App {
                 return;
             }
             "add" => Kind::parse(rest).map(Choice::AddLogin),
+            "update" => Kind::parse(rest).map(Choice::Update),
             "login" => {
                 let (kind, dir) = rest.split_once(':').unwrap_or((rest, ""));
                 let kind = Kind::parse(kind);

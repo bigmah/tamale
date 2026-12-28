@@ -78,6 +78,9 @@ pub enum AppEvent {
     WebLogin(sign_in::WebLoginStep),
     /// An added CLI account was removed (its label), or why it couldn't be.
     LoginRemoved(Result<String, String>),
+    /// A CLI updated from the backend picker: its version before and after, or why it
+    /// couldn't be.
+    CliUpdated(crate::backend::Kind, Result<(String, String), String>),
     /// A `/diff` load finished (tagged with the viewer's load generation).
     Diff(u64, Result<Vec<crate::diff::FileDiff>, String>),
     /// A session stopped from `/sessions` has gone (its id), or why it hasn't.
@@ -248,6 +251,8 @@ pub struct App {
     /// CLI logins (Claude Code, Codex and Antigravity) known so far; the backend picker
     /// refreshes them.
     logins: Vec<Backend>,
+    /// CLIs being updated from the backend picker.
+    updating: Vec<backend::Kind>,
     /// Set by `/login` and the picker; the event loop suspends the TUI to run the sign-in.
     login_request: Option<backends::LoginRequest>,
     /// What was asked before there was a backend to ask, sent once one is chosen.
@@ -450,6 +455,7 @@ impl App {
             backend,
             thread: None,
             logins,
+            updating: Vec::new(),
             login_request: None,
             held: Vec::new(),
             sent: None,
@@ -696,7 +702,10 @@ impl App {
         }
         self.is_running()
             || (self.picker.is_some() && self.models.is_none())
-            || self.backend_picker.as_ref().is_some_and(|p| p.loading)
+            || self
+                .backend_picker
+                .as_ref()
+                .is_some_and(|p| p.loading || !self.updating.is_empty())
             || (self.mcp_picker.is_some() && self.mcp_checking())
             || self.diff_loading()
     }
@@ -964,6 +973,7 @@ impl App {
             AppEvent::WebLogin(step) => self.on_web_login(step),
             AppEvent::McpHealth(result) => self.on_mcp_health(result),
             AppEvent::LoginRemoved(result) => self.on_login_removed(result),
+            AppEvent::CliUpdated(kind, result) => self.on_cli_updated(kind, result),
             AppEvent::Diff(generation, result) => self.on_diff(generation, result),
             AppEvent::SessionSaved(id, result) => self.on_session_saved(&id, result),
             #[cfg(unix)]
