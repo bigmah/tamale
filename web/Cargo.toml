@@ -84,7 +84,7 @@ block2 = "0.6"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 # Remote Macs (src/macs.rs): other Macs' screens in the window, and this one shared.
-remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "6b18d3ddaef716802b7ce41148b4f9f1f0709758" }
+remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "1992994a40dc66d10a111c1669990aa3ee522bff" }
 
 # `--release` is the desktop app's: built for speed. The page is built for size, which
 # tamale's build.rs asks for when it builds this crate for the browser.

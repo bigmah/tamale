@@ -143,3 +143,18 @@
 .mac-field::placeholder { color: var(--fg-faint); }
 .mac-field.key { font-family: var(--mono); letter-spacing: 0.02em; }
 .mac-ask-problem { color: #f0b8bd !important; }
+/* What a Mac wrote down of what it did. */
+.mac-ask.mac-log-box { width: 820px; max-width: calc(100vw - 48px); }
+.mac-log {
+  max-height: 52vh; margin-top: 8px; padding: 10px 12px; overflow: auto; border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm); background: var(--bg-2); color: var(--fg); font: 12px/1.55 var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text;
+}
+
+/* What's wrong with the displays of the one that's opened up, over its picture. */
+.mac-trouble {
+  flex: none; display: flex; align-items: center; gap: 12px; padding: 7px 12px; border-bottom: 1px solid var(--border-soft);
+  color: var(--modified); font-size: 12.5px;
+}
+.mac-trouble span { flex: 1; min-width: 0; }
+.mac-trouble .btn { flex: none; }

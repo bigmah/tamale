@@ -30,6 +30,7 @@ use dioxus::desktop::tao::platform::macos::WindowExtMacOS;
 use dioxus::prelude::*;
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_util::StreamExt;
+use remotemac::core::ScreensAsk;
 use remotemac::core::wire::RemoteDisplayChoice;
 use remotemac::macos::camera::{CameraExtensionInstaller, ExtensionStatus, VirtualCameraFeeder};
 use remotemac::macos::mic::VirtualMic;
@@ -121,6 +122,10 @@ struct Saved {
     /// access key is the Mac's. Empty for a desktop.
     #[serde(default)]
     of: String,
+    /// For a desktop: the screens beside it that were removed here and that its Mac hasn't been
+    /// told of yet, since it wasn't connected. It is, the next time it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unwanted: Vec<u8>,
 }
 
 /// What a machine's card in the pane asks about its screen.
@@ -195,6 +200,10 @@ struct Seen {
     takes: (bool, bool),
     /// How many screens beside its desktop it shows.
     screens: u8,
+    /// Whether it can be asked to remove a screen, start over with them, and send its log.
+    asks: bool,
+    /// What it says is wrong with its displays.
+    trouble: Option<String>,
     /// For a screen beside a desktop: what shares its Mac turned out to be from before a Mac
     /// had such screens, and took this connection for one to its desktop, in place of the
     /// one there was. For a desktop: that it was taken from it ([`took_its_own`]).
@@ -230,6 +239,13 @@ enum Ask {
         problem: Option<String>,
     },
     Forget(String),
+    /// Whether to have one start over with its screens.
+    Reset(String),
+    /// What one has written down of what it did (this Mac, by no id), once it's here.
+    Log {
+        id: String,
+        text: Option<String>,
+    },
     /// This Mac's own sharing: not a question, but shown the way one is.
     Share,
     /// Whether to replace this Mac's own access key.
@@ -444,6 +460,9 @@ const QUALITIES: [(&str, &str, u16); 3] = [
     ("sharp", "Sharpest (pixel for pixel)", 0),
 ];
 
+/// The most of this Mac's own log that is shown, in bytes: as much as another Mac sends of its.
+const LOG_SHOWN: usize = 96 * 1024;
+
 /// Which of its displays a Mac that's opened up shows.
 const DISPLAYS: [(&str, &str, RemoteDisplayChoice); 3] = [
     (
@@ -655,11 +674,43 @@ impl Macs {
             }
         });
         provide_context(macs);
+        // What sharing does is written down from the start: when a screen goes wrong it's what
+        // there is to go by, here and from the Mac that was looking.
+        if let Some(path) = host::data_file("remote-macs.log") {
+            let kept = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| remotemac::core::log::keep_in(&path));
+            if let Err(why) = kept {
+                eprintln!(
+                    "tamale: no log of remote Macs is kept in {}: {why}",
+                    path.display()
+                );
+            }
+        }
         // Sharing that was left on is on again.
         if host::store_get("macsShare").and_then(|v| v.as_bool()) == Some(true) {
             macs.set_sharing(true, false);
         }
         macs
+    }
+
+    /// Whether the Mac that `id` is, or is a screen of, is connected and takes what's asked of
+    /// its screens.
+    fn can_be_asked(self, id: &str) -> bool {
+        let seen = self.seen.read();
+        screens_of(&self.saved.read(), id).iter().any(|mac| {
+            seen.get(&mac.id)
+                .is_some_and(|seen| seen.phase == Phase::Live && seen.asks)
+        })
+    }
+
+    /// What the Mac that `id` is, or is a screen of, is called here.
+    fn mac_name(self, id: &str) -> String {
+        screens_of(&self.saved.read(), id)
+            .first()
+            .map(|mac| mac.name.clone())
+            .unwrap_or_default()
     }
 
     /// Runs `task` as the window's own, whichever component started it.
@@ -1049,6 +1100,18 @@ impl Macs {
         if event == Event::MinimizeRequested {
             return self.minimize();
         }
+        if let Event::Log(text) = event {
+            // For the question that asked for it, if it's still up.
+            if let Some(Ask::Log {
+                id: asked,
+                text: slot,
+            }) = self.asking.write().as_mut()
+                && *asked == id
+            {
+                *slot = Some(text);
+            }
+            return;
+        }
         // What it calls itself is kept: its machine's card in the pane knows it by that
         // too, the next time, before it's connected.
         if let Event::Host { name, .. } = &event {
@@ -1115,10 +1178,12 @@ impl Macs {
                 has_camera,
                 has_microphone,
                 extra_screens,
+                takes_asks,
             } => {
                 seen.host = Some(name);
                 seen.takes = (has_camera, has_microphone);
                 seen.screens = extra_screens;
+                seen.asks = takes_asks;
             }
             Event::StreamSize { width, height, .. } => seen.picture = Some((width, height)),
             Event::DeviceDemand { camera, mic } => seen.wants = (camera, mic),
@@ -1126,7 +1191,8 @@ impl Macs {
             Event::Stats(stats) => {
                 seen.rate = Some((stats.fps, stats.latency_ms, stats.bitrate_mbps));
             }
-            Event::MinimizeRequested => {}
+            Event::Trouble(why) => seen.trouble = why,
+            Event::Log(_) | Event::MinimizeRequested => {}
         }
         // The desktop is given back what a screen of its own took from it: that screen's
         // connection has ended by now, with why.
@@ -1142,6 +1208,9 @@ impl Macs {
         // One that was to be opened up is, or won't be.
         let now = all.get(&id).map(|seen| seen.phase.clone());
         drop(all);
+        if now == Some(Phase::Live) {
+            self.remove_unwanted(&desktop);
+        }
         if self.opening.peek().as_deref() == Some(id.as_str()) {
             match now {
                 Some(Phase::Live) => self.expand(&id),
@@ -1309,6 +1378,10 @@ impl Macs {
             );
         } else if chosen == "screen-add" {
             self.add_screen(id);
+        } else if chosen == "reset" {
+            self.asking.set(Some(Ask::Reset(id.to_string())));
+        } else if chosen == "log" {
+            self.ask_log(id);
         } else if chosen == "forget" {
             self.asking.set(Some(Ask::Forget(id.to_string())));
         }
@@ -1317,6 +1390,66 @@ impl Macs {
         let _ = document::eval(
             "const more = document.getElementById('mac-more'); if (more) more.value = '';",
         );
+    }
+
+    /// Asks the Mac that `id` is, or is a screen of, for something about its screens, over
+    /// whichever connection to it can carry it. Says whether one could.
+    fn ask_host(self, id: &str, ask: ScreensAsk) -> bool {
+        let screens = screens_of(&self.saved.peek(), id);
+        let sessions: Vec<u64> = {
+            let seen = self.seen.peek();
+            let live = |mac: &Saved| {
+                let seen = seen.get(&mac.id)?;
+                (seen.phase == Phase::Live && seen.asks).then_some(seen.session?)
+            };
+            screens.iter().filter_map(live).collect()
+        };
+        sessions
+            .into_iter()
+            .any(|session| with_viewer(|viewer| viewer.ask(SessionId(session), ask)) == Some(true))
+    }
+
+    /// Has the Mac whose desktop is kept as `desktop` take away the screens that were removed
+    /// here, now if it's connected and otherwise once it is.
+    fn remove_unwanted(mut self, desktop: &str) {
+        let unwanted = self
+            .saved
+            .peek()
+            .iter()
+            .find(|mac| mac.id == desktop)
+            .map(|mac| mac.unwanted.clone())
+            .unwrap_or_default();
+        if unwanted.is_empty() {
+            return;
+        }
+        let left: Vec<u8> = unwanted
+            .iter()
+            .copied()
+            .filter(|screen| !self.ask_host(desktop, ScreensAsk::Remove(*screen)))
+            .collect();
+        if left != unwanted {
+            if let Some(mac) = self.saved.write().iter_mut().find(|mac| mac.id == desktop) {
+                mac.unwanted = left;
+            }
+            self.keep();
+        }
+    }
+
+    /// Shows the log of the Mac with this id, or with none this Mac's own.
+    fn ask_log(mut self, id: &str) {
+        let text = if id.is_empty() {
+            Some(remotemac::core::log::tail(LOG_SHOWN).unwrap_or_default())
+        } else {
+            None
+        };
+        self.asking.set(Some(Ask::Log {
+            id: id.to_string(),
+            text,
+        }));
+        let session = self.seen.peek().get(id).and_then(|seen| seen.session);
+        if let Some(session) = session {
+            with_viewer(|viewer| viewer.ask(SessionId(session), ScreensAsk::Log));
+        }
     }
 
     /// Gives the Mac that `id` is, or is a screen of, another screen beside its desktop: the
@@ -1356,10 +1489,15 @@ impl Macs {
             // desktop's to keep.
             machine: String::new(),
             called: String::new(),
+            unwanted: Vec::new(),
             ..desktop.clone()
         };
         {
             let mut all = self.saved.write();
+            // Wanted again.
+            if let Some(mac) = all.iter_mut().find(|mac| mac.id == desktop.id) {
+                mac.unwanted.retain(|unwanted| *unwanted != number);
+            }
             let after = all
                 .iter()
                 .rposition(|mac| mac.key_id() == desktop.id)
@@ -1502,6 +1640,7 @@ impl Macs {
                     machine: machine.clone(),
                     screen: 0,
                     of: String::new(),
+                    unwanted: Vec::new(),
                 };
                 self.saved.write().push(mac.clone());
                 self.keep();
@@ -1554,6 +1693,20 @@ impl Macs {
                     .filter(|mac| mac.id == id || mac.of == id)
                     .cloned()
                     .collect();
+                // A screen goes from its Mac as well, with a connection there still is.
+                for screen in gone.iter().filter(|mac| mac.screen > 0) {
+                    if let Some(desktop) = self
+                        .saved
+                        .write()
+                        .iter_mut()
+                        .find(|mac| mac.id == screen.of)
+                    {
+                        desktop.unwanted.push(screen.screen);
+                    }
+                }
+                if let Some(first) = gone.first() {
+                    self.remove_unwanted(first.key_id());
+                }
                 for mac in &gone {
                     self.disconnect(&mac.id);
                     if mac.of.is_empty() {
@@ -1570,11 +1723,15 @@ impl Macs {
                     .retain(|peeked| !gone.iter().any(|gone| gone.id == *peeked));
                 self.draw();
             }
+            Some(Ask::Reset(id)) => {
+                self.asking.set(None);
+                self.ask_host(&id, ScreensAsk::Reset);
+            }
             Some(Ask::NewKey) => {
                 self.asking.set(Some(Ask::Share));
                 self.new_key();
             }
-            Some(Ask::Share) => self.asking.set(None),
+            Some(Ask::Log { .. } | Ask::Share) => self.asking.set(None),
             None => {}
         }
     }
@@ -2174,6 +2331,7 @@ fn Opened(mac: Saved) -> Element {
     let unheard = shortcuts != "never" && !SystemKeyTap::is_permitted();
     let allow_id = mac.id.clone();
     let add_id = mac.id.clone();
+    let trouble_id = mac.id.clone();
     // The Mac's screens, to go straight from one to another.
     let screens = screens_of(&macs.saved.read(), &mac.id);
     let opening = macs.opening.read().clone();
@@ -2284,8 +2442,23 @@ fn Opened(mac: Saved) -> Element {
                     if another {
                         option { value: "screen-add", "Another screen of this Mac" }
                     }
+                    if live && seen.asks {
+                        option { value: "reset", "Reset its screens…" }
+                        option { value: "log", "Its log…" }
+                    }
                     option { value: "disconnect", "Disconnect" }
                     option { value: "forget", if mac.screen == 0 { "Forget…" } else { "Remove this screen…" } }
+                }
+            }
+        }
+        if let Some(trouble) = seen.trouble.clone().filter(|_| live) {
+            div { class: "mac-trouble", id: "mac-trouble", role: "status",
+                span { "{trouble}" }
+                button {
+                    r#type: "button",
+                    class: "btn sm",
+                    onclick: move |_| macs.more(&trouble_id, "reset"),
+                    "Reset its screens…"
                 }
             }
         }
@@ -2599,6 +2772,54 @@ pub fn Asked() -> Element {
                     onmousedown: move |ev| ev.stop_propagation(),
                     ShareThis {}
                     div { class: "end-actions",
+                        button { r#type: "button", class: "btn", id: "mac-share-log", onclick: move |_| macs.ask_log(""), "This Mac's log…" }
+                        button { r#type: "button", class: "btn", id: "mac-ask-cancel", onclick: move |_| macs.dismiss(), "Done" }
+                    }
+                }
+            }
+        };
+    }
+    if let Ask::Log { id, text } = &asking {
+        let whose = if id.is_empty() {
+            "This Mac's log".to_string()
+        } else {
+            format!("The log of “{}”", macs.mac_name(id))
+        };
+        // The newest first: what went wrong is what it's opened for.
+        let lines = text
+            .as_ref()
+            .map(|text| text.lines().rev().collect::<Vec<_>>().join("\n"));
+        let copied = text.clone().unwrap_or_default();
+        let nothing = lines.as_ref().is_none_or(|lines| lines.is_empty());
+        return rsx! {
+            div {
+                class: "pickmask",
+                id: "mac-asking",
+                onmousedown: move |_| macs.dismiss(),
+                div { class: "pickbox endbox mac-ask mac-log-box", role: "dialog", "aria-modal": "true", "aria-labelledby": "mac-ask-title",
+                    onmousedown: move |ev| ev.stop_propagation(),
+                    h2 { id: "mac-ask-title", "{whose}" }
+                    p { "What it did to share its screens, newest first. Times are UTC." }
+                    match lines {
+                        None => rsx! { p { id: "mac-log-none", "Asking for it…" } },
+                        Some(_) if nothing => rsx! { p { id: "mac-log-none", "Nothing has been written down yet." } },
+                        Some(lines) => rsx! { pre { class: "mac-log", id: "mac-log", tabindex: "0", "{lines}" } },
+                    }
+                    div { class: "end-actions",
+                        if !nothing {
+                            button {
+                                r#type: "button",
+                                class: "btn",
+                                id: "mac-log-copy",
+                                onclick: move |_| {
+                                    let copied = copied.clone();
+                                    macs.run(async move {
+                                        host::copy_text(&copied).await;
+                                    });
+                                },
+                                "Copy"
+                            }
+                        }
                         button { r#type: "button", class: "btn", id: "mac-ask-cancel", onclick: move |_| macs.dismiss(), "Done" }
                     }
                 }
@@ -2660,7 +2881,11 @@ pub fn Asked() -> Element {
                 ),
                 _ => (
                     format!("Remove “{name}”?"),
-                    "It's taken off the list. On its Mac the screen stays while the Mac is shared, with what's on it: add it again and it's as you left it.".to_string(),
+                    if macs.can_be_asked(id) {
+                        "The screen goes from its Mac too, and the windows on it move to that Mac's desktop. To keep it as it is, disconnect it instead.".to_string()
+                    } else {
+                        "It's taken off the list now. Its Mac isn't connected, or has an older tamale: the screen goes from it the next time you're connected and it can be asked.".to_string()
+                    },
                     "Remove",
                     true,
                 ),
@@ -2673,8 +2898,19 @@ pub fn Asked() -> Element {
             "New key",
             true,
         ),
+        Ask::Reset(id) => {
+            let name = macs.mac_name(id);
+            (
+                format!("Reset the screens of “{name}”?"),
+                "Every screen tamale made on that Mac goes and is made again, for whoever is \
+                 looking at it. Its apps and windows stay open, moved to its desktop."
+                    .to_string(),
+                "Reset",
+                true,
+            )
+        }
         // Shown above, in a box of its own.
-        Ask::Share => return rsx! {},
+        Ask::Log { .. } | Ask::Share => return rsx! {},
     };
     let problem = match &asking {
         Ask::Add { problem, .. } | Ask::Key { problem, .. } => problem.clone(),
@@ -2805,6 +3041,7 @@ mod tests {
             machine: String::new(),
             screen: 0,
             of: String::new(),
+            unwanted: Vec::new(),
         };
         assert!(
             matches!(mac.target(), Target::Address { ref host, port: 5000 } if host == "10.0.0.7")
@@ -2832,6 +3069,7 @@ mod tests {
                 machine: String::new(),
                 screen: 0,
                 of: String::new(),
+                unwanted: Vec::new(),
             });
         }
     }
@@ -2854,6 +3092,7 @@ mod tests {
             id: id.into(),
             screen: number,
             of: of.into(),
+            unwanted: Vec::new(),
             ..old[0].clone()
         };
         assert_eq!(screen("m2", "m1", 1).key_id(), "m1");
@@ -2879,6 +3118,23 @@ mod tests {
         let again: Vec<Saved> =
             serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
         assert_eq!(again, saved);
+    }
+
+    /// A screen removed while its Mac wasn't connected is kept with the Mac's desktop until
+    /// it's been told, and a list with nothing to tell is written as it always was.
+    #[test]
+    fn a_removed_screen_is_remembered_until_its_mac_is_told() {
+        let mut mac: Saved = serde_json::from_value(json!({"id": "m1", "name": "mini"})).unwrap();
+        assert!(mac.unwanted.is_empty());
+        assert!(
+            serde_json::to_value(&mac)
+                .unwrap()
+                .get("unwanted")
+                .is_none()
+        );
+        mac.unwanted = vec![1, 3];
+        let kept = serde_json::to_value(&mac).unwrap();
+        assert_eq!(serde_json::from_value::<Saved>(kept).unwrap(), mac);
     }
 
     /// What shares a Mac and is from before it had screens beside its desktop takes a

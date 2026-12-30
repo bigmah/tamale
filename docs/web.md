@@ -549,14 +549,27 @@ number, to go straight to it without going back to the tiles. (The keys take wha
 arrows do, and work with that choice.) A screen fits this window when
 it's opened up, as the desktop of a Mac with no monitor does. It's the Mac's, with the
 Mac's access key: forgetting the Mac takes its screens with it, and a screen's own
-**Remove this screen…** (on its tile, or in its *More*) takes only its tile, which leaves
-the screen on that Mac with the windows on it for as long as the Mac is shared, to be added
-again as it was. (A Mac with a monitor of its own drops a screen nobody is looking at after
+**Remove this screen…** (on its tile, or in its *More*) takes the screen from that Mac too,
+and the windows on it go to that Mac's desktop; if the Mac isn't connected then, it's told
+the next time it is, and a screen another of your Macs is being shown stays. To leave a
+screen as it is, with its windows, **Disconnect** it instead: it's there for as long as the
+Mac is shared. (A Mac with a monitor of its own drops a screen nobody is looking at after
 a few seconds.) Each screen of a Mac shows one viewer at a time, so two of your Macs can be
 on two screens of a third. Your camera and microphone still go to the Mac once, not once a
 screen: by the one that's opened up, and by its desktop while none is. It takes this version of tamale on the Mac that's shared as well:
 one that's older, or a Mac shared by the RemoteMac app, has its desktop only, and the menu
 doesn't offer another.
+
+<a id="screens-put-right"></a>The Mac that's shared looks after its screens itself: after
+each change it sees that the desktop you're shown is really its main display, with the others
+beside it, and puts right what isn't. If it can't, you're shown the display it has of its own,
+and a line over the picture says so. **More → Reset its screens…** starts over: every screen
+tamale made there goes and is made again, for whoever is looking, while its apps and windows
+stay open. **More → Its log…** is what that Mac wrote down of all this, newest first, and
+**This Mac's log…**, under *Share this Mac*, the same for this one. It's kept in
+`~/.local/share/tamale/remote-macs.log`, half a megabyte at the most with the one before it,
+and has displays, times and the names of Macs that connected; nothing typed, copied or shown.
+All three take this version of tamale on the Mac that's shared.
 
 What's on the clipboard goes with you: text copied on this Mac is that Mac's to paste once
 its screen is opened up, whether it was copied before or after, and what's copied there is
