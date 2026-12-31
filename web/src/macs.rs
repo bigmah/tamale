@@ -47,6 +47,7 @@ use crate::host;
 use crate::icons::{I, icon};
 
 mod arrows;
+mod tailnet;
 
 /// Whether this Mac's camera, or its microphone, goes to one of them.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -101,6 +102,10 @@ struct Saved {
     /// The name and the domain one found on the network announced.
     #[serde(default)]
     announced: Option<(String, String)>,
+    /// Its address on Tailscale, once that's been learned (`look_elsewhere`): where it's
+    /// reached when it isn't on this network.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    tailscale: String,
     #[serde(default)]
     camera: Sends,
     #[serde(default)]
@@ -152,6 +157,22 @@ impl Saved {
         }
     }
 
+    /// Where else it may be, when it isn't where `target` says.
+    fn elsewhere(&self) -> Option<Target> {
+        (!self.tailscale.is_empty() && self.tailscale != self.address).then(|| Target::Address {
+            host: self.tailscale.clone(),
+            port: remotemac::core::DEFAULT_PORT,
+        })
+    }
+
+    /// The name its Mac gives itself, as far as is known.
+    fn own_name(&self) -> &str {
+        match &self.announced {
+            Some((name, _)) => name,
+            None => &self.called,
+        }
+    }
+
     /// What its Mac's access key is kept under: its own id, or for a screen beside the
     /// desktop the desktop's.
     fn key_id(&self) -> &str {
@@ -165,7 +186,8 @@ impl Saved {
     /// Where it is, in a few words.
     fn place(&self) -> String {
         match &self.announced {
-            Some(_) => "on this network".into(),
+            Some(_) if self.tailscale.is_empty() => "on this network".into(),
+            Some(_) => "on this network or Tailscale".into(),
             None => self.address.clone(),
         }
     }
@@ -595,6 +617,8 @@ pub struct Macs {
     open: Signal<Option<String>>,
     /// The one to open up once it's live, by its id: another screen of the Mac that's open.
     opening: Signal<Option<String>>,
+    /// Whether Tailscale is being asked where they are (`look_elsewhere`).
+    looking: Signal<bool>,
     /// Whether ⌃ with an arrow key is being looked after (`watch_arrows`).
     catching: Signal<bool>,
     asking: Signal<Option<Ask>>,
@@ -630,6 +654,7 @@ impl Macs {
             found: Signal::new(Vec::new()),
             open: Signal::new(None),
             opening: Signal::new(None),
+            looking: Signal::new(false),
             catching: Signal::new(false),
             asking: Signal::new(None),
             share: Signal::new(Share {
@@ -1053,6 +1078,7 @@ impl Macs {
         };
         let session = with_viewer(|viewer| {
             let session = viewer.connect_screen(mac.target(), &key, mac.screen);
+            viewer.set_elsewhere(session, mac.elsewhere());
             viewer.set_uplink(session, mac.camera.uplink(), mac.mic.uplink());
             session
         });
@@ -1065,6 +1091,47 @@ impl Macs {
                 ..Seen::default()
             },
         );
+        self.look_elsewhere();
+    }
+
+    /// Asks Tailscale, if it's here, where the saved Macs are, keeps what it says, and tells
+    /// the connections there are. An address that was learned stays when Tailscale is off or
+    /// no longer says.
+    fn look_elsewhere(mut self) {
+        if *self.looking.peek() {
+            return;
+        }
+        self.looking.set(true);
+        self.run(async move {
+            let peers = tailnet::peers().await;
+            self.looking.set(false);
+            let mut learned = Vec::new();
+            for mac in self.saved.peek().iter() {
+                if let Some(address) = tailnet::address_of(mac.own_name(), &peers)
+                    && address != mac.tailscale
+                {
+                    learned.push((mac.id.clone(), address));
+                }
+            }
+            if learned.is_empty() {
+                return;
+            }
+            for (id, address) in learned {
+                let mac = {
+                    let mut saved = self.saved.write();
+                    let Some(mac) = saved.iter_mut().find(|mac| mac.id == id) else {
+                        continue;
+                    };
+                    mac.tailscale = address;
+                    mac.clone()
+                };
+                let session = self.seen.peek().get(&id).and_then(|seen| seen.session);
+                if let Some(session) = session {
+                    with_viewer(|viewer| viewer.set_elsewhere(SessionId(session), mac.elsewhere()));
+                }
+            }
+            self.keep();
+        });
     }
 
     /// Ends the connection to the Mac with this id, if there is one.
@@ -1139,6 +1206,7 @@ impl Macs {
             .find(|mac| mac.id == id)
             .map(|mac| (mac.key_id().to_string(), mac.screen))
             .unwrap_or_default();
+        let lost = matches!(&event, Event::State(State::Reconnecting { .. }));
         let mut all = self.seen.write();
         // What shares a Mac and knows nothing of screens beside its desktop shows one
         // viewer at a time: this connection has just taken the desktop's place.
@@ -1208,6 +1276,10 @@ impl Macs {
         // One that was to be opened up is, or won't be.
         let now = all.get(&id).map(|seen| seen.phase.clone());
         drop(all);
+        // Not to be had where it was: Tailscale may have come on, or know it by now.
+        if lost {
+            self.look_elsewhere();
+        }
         if now == Some(Phase::Live) {
             self.remove_unwanted(&desktop);
         }
@@ -1634,6 +1706,7 @@ impl Macs {
                     name,
                     address,
                     announced,
+                    tailscale: String::new(),
                     camera: Sends::Auto,
                     mic: Sends::Auto,
                     called: String::new(),
@@ -3035,6 +3108,7 @@ mod tests {
             name: "Studio".into(),
             address: "10.0.0.7:5000".into(),
             announced: None,
+            tailscale: String::new(),
             camera: Sends::Auto,
             mic: Sends::Auto,
             called: String::new(),
@@ -3050,6 +3124,25 @@ mod tests {
         assert!(
             matches!(mac.target(), Target::Found(ref found) if found.name == "Studio" && found.domain == "local.")
         );
+        // On Tailscale as well, once that's known, and it's kept.
+        assert_eq!(mac.elsewhere(), None);
+        assert!(
+            serde_json::to_value(&mac)
+                .unwrap()
+                .get("tailscale")
+                .is_none()
+        );
+        mac.tailscale = "100.64.0.7".into();
+        assert!(
+            matches!(mac.elsewhere(), Some(Target::Address { ref host, port: 47823 }) if host == "100.64.0.7")
+        );
+        assert!(matches!(mac.target(), Target::Found(_)));
+        let again: Saved = serde_json::from_value(serde_json::to_value(&mac).unwrap()).unwrap();
+        assert_eq!(again, mac);
+        // One saved by that very address has nowhere else to be.
+        mac.address = "100.64.0.7".into();
+        mac.announced = None;
+        assert_eq!(mac.elsewhere(), None);
     }
 
     #[test]
@@ -3063,6 +3156,7 @@ mod tests {
                 name: String::new(),
                 address: String::new(),
                 announced: None,
+                tailscale: String::new(),
                 camera: Sends::Auto,
                 mic: Sends::Auto,
                 called: String::new(),

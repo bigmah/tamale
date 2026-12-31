@@ -512,7 +512,11 @@ under its screen's card once it's updated and they've been started again.) The t
 ⇧⌘M) show them all at once where the session is: a live tile for each Mac you've added,
 and one for any found sharing on this network. **Add a Mac…** asks its name or address and
 its access key, which that Mac shows where its sharing is turned on. The list is kept with
-what else the app remembers, and each key in your Keychain. The tiles are laid out to fit
+what else the app remembers, and each key in your Keychain. With
+[Tailscale](https://tailscale.com) on both Macs, one you've added is reached when you're on
+another network too: tamale asks the Tailscale here for the machine with that Mac's name and
+remembers its address. A Mac is looked for on this network first, and there when it doesn't
+answer within a second and a half. The tiles are laid out to fit
 the pane, all in sight at once, nine to a page. Under each is its name, a dot for how its
 connection stands, and this Mac's camera and microphone where that Mac can take them: dim
 while nothing there uses them, outlined when an app there does and they aren't going, lit

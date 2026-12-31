@@ -275,6 +275,12 @@ pub fn same_machine(name: &str, key: &str) -> bool {
     !key.is_empty() && plain(name) == key
 }
 
+/// Whether two names are one machine's.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn same_name(one: &str, other: &str) -> bool {
+    same_machine(one, &plain(other))
+}
+
 /// The session that started the one whose `parent` this is, if it's listed and can be
 /// gone to: where a worker's ending leaves whoever was watching it.
 fn starter(parent: &str, rows: &[Listed]) -> Option<Listed> {
