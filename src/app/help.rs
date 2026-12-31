@@ -1,7 +1,7 @@
 use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 
-const COMMANDS: &[(&str, &str)] = &[
+pub(super) const COMMANDS: &[(&str, &str)] = &[
     (
         "/help",
         "Show this help (scroll with ↑/↓, close with Esc or q)",
@@ -157,6 +157,10 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "Move between lines; at the top/bottom, recall earlier prompts",
             ),
             ("Ctrl+J", "Insert newline"),
+            (
+                "Tab, → (after a /)",
+                "Fill in the command shown in grey; ↑/↓ pick another, Enter runs it, Esc hides the list",
+            ),
             ("←/→, Home/End", "Move cursor"),
             ("Ctrl+A / Ctrl+E", "Start / end of line"),
             ("Ctrl+U", "Delete to start of line"),

@@ -5710,3 +5710,81 @@ async fn an_artifact_the_tool_shows_is_kept_as_a_reply_keeps_one() {
     assert_eq!(sent, 1);
     app.on_agent(app.turn, AgentEvent::Done);
 }
+
+#[tokio::test]
+async fn typing_a_command_shows_the_rest_of_it_and_what_matches() {
+    let mut app = goal_app();
+    let typed = |app: &mut App, text: &str| {
+        app.input.clear();
+        app.cursor = 0;
+        for c in text.chars() {
+            app.on_event(Event::Key(KeyEvent::from(KeyCode::Char(c))));
+        }
+    };
+    let press = |app: &mut App, code| app.on_event(Event::Key(KeyEvent::from(code)));
+    let names =
+        |app: &App| -> Vec<String> { app.slash_choices().into_iter().map(|c| c.name).collect() };
+
+    // The rest of the first match in grey, and the others in the list.
+    typed(&mut app, "/mo");
+    assert_eq!(names(&app), ["/model", "/mouse"]);
+    assert_eq!(app.slash_ghost().as_deref(), Some("del <id>"));
+    let drawn = screen(&mut app);
+    assert!(drawn.contains("› /model <id>") && drawn.contains("/mouse [on|off]"));
+    assert!(drawn.contains("Pick a model from a list"));
+
+    // ↓ picks another, and Tab fills it in with room for what it takes.
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.slash_ghost().as_deref(), Some("use [on|off]"));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!((app.input.as_str(), app.cursor), ("/mouse ", 7));
+    assert_eq!(app.slash_ghost().as_deref(), Some("[on|off]"));
+
+    // Then what the command takes.
+    typed(&mut app, "/effort h");
+    assert_eq!(app.slash_ghost().as_deref(), Some("igh"));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.input, "/effort high");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.settings.model.effort, Some(agent::Effort::High));
+
+    // Enter runs the command that's lit; one that needs more waits for it.
+    typed(&mut app, "/hel");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.help_scroll.is_some() && app.input.is_empty());
+    app.help_scroll = None;
+    typed(&mut app, "/rm");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.input, "/rm-dir ");
+    // What's typed after a command goes as it is: a goal isn't taken for `pause`.
+    typed(&mut app, "/goal p");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.goal.as_ref().unwrap().condition, "p");
+    app.task.take().unwrap().abort();
+    app.goal = None;
+
+    // Esc hides it until the next edit, and a recalled command doesn't open it.
+    typed(&mut app, "/mo");
+    press(&mut app, KeyCode::Esc);
+    assert!(names(&app).is_empty() && app.slash_ghost().is_none());
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(names(&app), ["/model"]);
+    typed(&mut app, "");
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::End);
+    assert!(app.input.starts_with('/') && names(&app).is_empty());
+
+    // Not for a path or a verdict that isn't this session's to give, nor mid-word.
+    typed(&mut app, "/tmp/x");
+    assert!(names(&app).is_empty());
+    typed(&mut app, "/go");
+    assert_eq!(names(&app), ["/goal"]);
+    press(&mut app, KeyCode::Left);
+    assert!(names(&app).is_empty());
+
+    // Vim's Insert mode completes with Tab too, rather than indenting.
+    app.vim = Some(vim::Vim::default());
+    typed(&mut app, "/und");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.input, "/undo");
+}

@@ -87,6 +87,9 @@ impl App {
         draw_queued(frame, queued_area, &queued);
         self.draw_input(frame, input_area, rows, cursor);
         self.draw_status(frame, status_area);
+        if self.approval.is_none() && self.question.is_none() {
+            self.draw_slash_menu(frame, input_area);
+        }
         if self.help_scroll.is_some() {
             self.draw_help(frame, chat_area);
         }
@@ -704,7 +707,14 @@ impl App {
         };
         let visible = area.height.saturating_sub(2) as usize;
         let skip = (cursor.0 + 1).saturating_sub(visible);
-        let lines = self.input_lines(rows, skip, accent);
+        let mut lines = self.input_lines(rows, skip, accent);
+        if let (Some(ghost), Some(line)) = (self.slash_ghost(), lines.last_mut()) {
+            let used = (2 + self.input_gutter()) as usize + cursor.1;
+            let room = (area.width as usize).saturating_sub(used);
+            if room > 1 {
+                line.push_span(Span::from(truncate_chars(&ghost, room - 1)).fg(Color::DarkGray));
+            }
+        }
         let border = if self.is_running() || self.tab_focus.is_some() {
             Color::DarkGray
         } else {
@@ -772,6 +782,8 @@ impl App {
             "↑/↓ move · space toggle for tamale · esc close"
         } else if self.help_scroll.is_some() {
             "↑/↓ j/k scroll · pgup/pgdn page · esc close"
+        } else if !self.slash_choices().is_empty() {
+            "tab complete · ↑/↓ choose · enter run · esc close"
         } else if let Some(tab) = self.tab_focus {
             match tab {
                 FooterTab::Backend => "enter choose backend · ←/→ choose · ↑ back",

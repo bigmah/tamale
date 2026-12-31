@@ -1,6 +1,10 @@
 # Keys and commands
 
 - `Enter` send · `Alt/Shift+Enter` or `Ctrl+J` newline
+- Typing `/` lists the commands that match, with the rest of the first one in grey after the
+  cursor. `Tab` (or `→`) fills it in, `↑/↓` pick another, `Enter` runs the one that's lit and
+  `Esc` hides the list. After a command, the list has what it can take (`/effort h` offers
+  `high`); there `Enter` sends what you typed unless you've picked a row
 - `Ctrl+T` makes the prompt box taller (half the screen, growing with what you type) for
   writing longer prompts; `Ctrl+T` again shrinks it back to fit (up to 10 lines)
 - `/prompt [lines|+|-|reset]` sets how tall the prompt box is at least, in lines (it still
@@ -9,7 +13,8 @@
 - `/vim [on|off]` toggles vim-style editing in the prompt (`vim = true` under `[ui]` keeps it
   on). The prompt edits like a small file, with line numbers down the side:
   - **Insert mode** (where it starts): `Enter` starts a new line, indented like the one
-    before; `Tab` indents by four spaces. A one-line `/command` still runs with `Enter`.
+    before; `Tab` indents by four spaces. A one-line `/command` still completes with
+    `Tab` and runs with `Enter`.
   - **Sending**: `Esc` then `Enter` (Normal mode), or `:w`. `Esc` in Normal mode interrupts
     the agent. The next prompt starts in Insert mode.
   - **Normal mode**: `h j k l`, `w b e W B E`, `0 ^ $`, `gg G`, `{ }`, `f t F T ; ,`, `%`;

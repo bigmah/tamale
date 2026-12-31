@@ -24,7 +24,8 @@ impl App {
             Event::Paste(text) => {
                 // Pasting lands in the prompt, so the keyboard goes back there too.
                 self.tab_focus = None;
-                self.on_paste(&text)
+                self.on_paste(&text);
+                self.slash.edited();
             }
             Event::Mouse(mouse) if self.diff_open && !self.waiting_for_user() => {
                 self.on_diff_mouse(mouse)
@@ -260,6 +261,10 @@ impl App {
             return;
         }
 
+        if self.on_slash_key(key) {
+            return;
+        }
+        let before = self.input.clone();
         if let Some(key) = self.on_vim_key(key) {
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -267,6 +272,13 @@ impl App {
             self.on_prompt_key(key, ctrl, alt, shift);
         }
         self.clamp_vim_cursor();
+        if self.input != before {
+            // An earlier prompt that's recalled isn't being typed: ↑/↓ go on through them.
+            match key.code {
+                KeyCode::Up | KeyCode::Down => self.slash.close(),
+                _ => self.slash.edited(),
+            }
+        }
     }
 
     /// The prompt's own keys, when vim mode hasn't used the key.

@@ -25,6 +25,7 @@ mod remote;
 mod rewind;
 mod sessions;
 mod sign_in;
+mod slash;
 #[cfg(test)]
 mod tests;
 mod transcript;
@@ -334,6 +335,8 @@ pub struct App {
     session_writer: Option<session::Writer>,
     input: String,
     cursor: usize,
+    /// What completes the `/command` being typed.
+    slash: slash::SlashMenu,
     /// Vim-style editing of the prompt, while it's on (`/vim`).
     vim: Option<vim::Vim>,
     /// Whether the prompt box is drawn taller (Ctrl+T), for writing longer prompts.
@@ -509,6 +512,7 @@ impl App {
             session_writer: None,
             input: String::new(),
             cursor: 0,
+            slash: slash::SlashMenu::default(),
             vim,
             prompt_expanded: false,
             pastes: Vec::new(),
