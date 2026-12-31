@@ -516,7 +516,9 @@ what else the app remembers, and each key in your Keychain. With
 [Tailscale](https://tailscale.com) on both Macs, one you've added is reached when you're on
 another network too: tamale asks the Tailscale here for the machine with that Mac's name and
 remembers its address. A Mac is looked for on this network first, and there when it doesn't
-answer within a second and a half. The tiles are laid out to fit
+answer within a second and a half. The Mac that's shared may have another VPN up beside
+Tailscale: its picture is sent back the way you reached it, not out by the other one (from
+0.1.46 on that Mac). The tiles are laid out to fit
 the pane, all in sight at once, nine to a page. Under each is its name, a dot for how its
 connection stands, and this Mac's camera and microphone where that Mac can take them: dim
 while nothing there uses them, outlined when an app there does and they aren't going, lit
