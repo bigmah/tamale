@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "tamale"
-version = "0.1.45"
+version = "0.1.46"
 dependencies = [
  "anyhow",
  "axum",
