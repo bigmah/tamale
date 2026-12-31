@@ -429,6 +429,7 @@ impl App {
             if let Some(reason) = &mut approval.reason {
                 reason.push_str(&text.replace('\n', " "));
             }
+        } else if self.on_diff_paste(&text) {
         } else if let Some(picker) = &mut self.picker {
             picker.filter.push_str(&text.replace('\n', " "));
             picker.selected = 0;

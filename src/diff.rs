@@ -1,5 +1,6 @@
 //! Loading and parsing `git diff` output for the `/diff` viewer.
 
+pub mod history;
 #[cfg(test)]
 mod tests;
 
@@ -89,27 +90,44 @@ impl FileDiff {
     }
 }
 
-/// What a diff compares, from the `/diff` arguments.
+/// What a diff compares.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target {
-    /// Arguments passed to `git diff`; empty compares the working tree with `HEAD`.
-    pub args: Vec<String>,
+pub enum Target {
+    /// The working tree with `HEAD`, untracked files included.
+    Worktree,
+    /// What these arguments to `git diff` ask for.
+    Args(Vec<String>),
+    /// One commit with its first parent (or nothing, for a repository's first).
+    Commit(String),
+    /// What `head` has that `base` hasn't, from where the two parted, as a pull request
+    /// between them would show it.
+    Compare { base: String, head: String },
 }
 
 impl Target {
+    /// The target for arguments to `git diff`; none compares the working tree with `HEAD`.
     pub fn parse(args: &str) -> Self {
-        Self {
-            args: args.split_whitespace().map(str::to_string).collect(),
+        let args: Vec<String> = args.split_whitespace().map(str::to_string).collect();
+        if args.is_empty() {
+            Self::Worktree
+        } else {
+            Self::Args(args)
         }
     }
 
     pub fn label(&self) -> String {
-        if self.args.is_empty() {
-            "working tree vs HEAD".into()
-        } else {
-            format!("git diff {}", self.args.join(" "))
+        match self {
+            Self::Worktree => "working tree vs HEAD".into(),
+            Self::Args(args) => format!("git diff {}", args.join(" ")),
+            Self::Commit(rev) => format!("commit {}", short(rev)),
+            Self::Compare { base, head } => format!("{base}...{head}"),
         }
     }
+}
+
+/// A commit's hash as it's shown; a revision that isn't one stays as it was typed.
+pub fn short(rev: &str) -> &str {
+    if history::is_sha(rev) { &rev[..7] } else { rev }
 }
 
 /// git in `dir`. A repository's own config can name programs for git to run, and an unpacked
@@ -255,14 +273,22 @@ fn load_with(dir: &Path, target: &Target, context: &str) -> Result<Vec<FileDiff>
         "--dst-prefix=b/",
         context,
     ];
-    if target.args.is_empty() {
-        args.push(if has_head { "HEAD" } else { EMPTY_TREE });
-    } else {
-        args.extend(target.args.iter().map(String::as_str));
-    }
+    let sides = match target {
+        Target::Worktree => vec![if has_head { "HEAD" } else { EMPTY_TREE }.to_string()],
+        Target::Args(args) => args.clone(),
+        Target::Commit(rev) => {
+            let (parent, commit) = history::commit_sides(root, rev)?;
+            vec![parent.unwrap_or_else(|| EMPTY_TREE.into()), commit]
+        }
+        Target::Compare { base, head } => {
+            let (base, head) = history::compare_sides(root, base, head)?;
+            vec![base, head]
+        }
+    };
+    args.extend(sides.iter().map(String::as_str));
     let mut diff = git_command(root);
     diff.args(filters).args(&args);
-    let worktree = target.args.is_empty();
+    let worktree = *target == Target::Worktree;
     if worktree {
         // A partial clone would fetch a blob it's missing, through whatever its config says.
         // That's fine when someone asks for a diff of history, which is why it's only here.

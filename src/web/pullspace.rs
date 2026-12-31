@@ -49,6 +49,7 @@ const MAX_REPLY_BLOBS: usize = 1024;
 /// The name the working tree's snapshot is filed under in the frame's store.
 const WORKTREE: &str = "worktree";
 
+use crate::diff::history::{self, is_sha};
 use protocol::Entry;
 
 /// git's blob hash of `bytes`.
@@ -59,20 +60,15 @@ pub fn blob_sha(bytes: &[u8]) -> String {
     hasher.digest().to_string()
 }
 
-fn is_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+fn first_root(roots: &[PathBuf]) -> Result<&PathBuf> {
+    roots
+        .first()
+        .context("This session has no working directory.")
 }
 
-/// The repository the first root is in, and its top level.
+/// The top level of the repository the first root is in.
 fn toplevel(roots: &[PathBuf]) -> Result<PathBuf> {
-    let Some(root) = roots.first() else {
-        bail!("This session has no working directory.");
-    };
-    let out = git(root, &["rev-parse", "--show-toplevel"])?;
-    if !out.status.success() {
-        bail!("{} is not inside a git repository", root.display());
-    }
-    Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+    history::toplevel(first_root(roots)?)
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
@@ -267,27 +263,6 @@ pub fn snapshot_of(roots: &[PathBuf], target: &Target) -> Value {
     }
 }
 
-/// The commit `rev` names in the repository at `root`, if it names one. `rev` is whatever
-/// the page sent, so it's given to git as a revision and nothing else, and only what git
-/// made of it (a hash) goes into any other command.
-fn commit_of(root: &Path, rev: &str) -> Result<Option<String>> {
-    if rev.is_empty() || rev.contains(['\0', '\n']) {
-        return Ok(None);
-    }
-    let out = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &format!("{rev}^{{commit}}"),
-        ],
-    )?;
-    let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok((out.status.success() && is_sha(&commit)).then_some(commit))
-}
-
 fn short(sha: &str) -> String {
     sha[..sha.len().min(10)].to_string()
 }
@@ -311,11 +286,8 @@ fn side_of(root: &Path, sha: &str, label: String) -> Result<protocol::Side> {
 }
 
 fn load_commit(root: &Path, rev: &str) -> Result<Value> {
-    let Some(commit) = commit_of(root, rev)? else {
-        bail!("{rev} isn't a commit in this repository");
-    };
-    // A merge is read against the branch it was merged into.
-    let base = match commit_of(root, &format!("{commit}^1"))? {
+    let (parent, commit) = history::commit_sides(root, rev)?;
+    let base = match parent {
         Some(parent) => side_of(root, &parent, short(&parent))?,
         // The repository's first commit: everything in it is new.
         None => protocol::Side {
@@ -333,17 +305,7 @@ fn load_commit(root: &Path, rev: &str) -> Result<Value> {
 }
 
 fn load_compare(root: &Path, base: &str, head: &str) -> Result<Value> {
-    let Some(base_tip) = commit_of(root, base)? else {
-        bail!("{base} isn't a branch or commit in this repository");
-    };
-    let Some(head_tip) = commit_of(root, head)? else {
-        bail!("{head} isn't a branch or commit in this repository");
-    };
-    // Where the two parted, so what `base` has gained since isn't shown as `head` losing it.
-    // Two histories with nothing in common are read tip against tip.
-    let parted = git(root, &["merge-base", &base_tip, &head_tip])?;
-    let parted = String::from_utf8_lossy(&parted.stdout).trim().to_string();
-    let from = if is_sha(&parted) { parted } else { base_tip };
+    let (from, head_tip) = history::compare_sides(root, base, head)?;
     let snapshot = protocol::Snapshot {
         name: repo_name(root),
         base: side_of(root, &from, base.to_string())?,
@@ -354,158 +316,26 @@ fn load_compare(root: &Path, base: &str, head: &str) -> Result<Value> {
 
 /// How many of a branch's commits one `ps_log` reply carries, at most.
 const MAX_LOG: usize = 100;
-/// And how many branches `ps_refs` lists: the ones that moved last.
-const MAX_REFS: usize = 300;
 
 /// The repository's branches, as the `ps_refs` reply: this repository's and those it has
 /// of its remotes, the ones that moved last first; the one checked out (`current`, empty
 /// when none is); and the one to compare with unless told otherwise (`default`): the
 /// remote's own, or `main`, or `master`.
 pub fn refs(roots: &[PathBuf]) -> Value {
-    match load_refs(roots) {
-        Ok(body) => json!({ "t": "ps_refs", "body": body }),
+    match first_root(roots).and_then(|root| history::refs(root)) {
+        Ok(refs) => json!({ "t": "ps_refs", "body": refs }),
         Err(e) => json!({ "t": "ps_refs", "error": format!("{e:#}") }),
     }
-}
-
-fn load_refs(roots: &[PathBuf]) -> Result<Value> {
-    let root = toplevel(roots)?;
-    let out = git(
-        &root,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            &format!("--count={MAX_REFS}"),
-            "--format=%(refname)%00%(objectname)%00%(committerdate:unix)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )?;
-    if !out.status.success() {
-        bail!(
-            "git for-each-ref failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let mut branches = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut fields = line.split('\0');
-        let (Some(name), Some(sha), Some(time)) = (fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        let (name, remote) = match (
-            name.strip_prefix("refs/heads/"),
-            name.strip_prefix("refs/remotes/"),
-        ) {
-            (Some(local), _) => (local, false),
-            // A remote's `HEAD` is a pointer to one of its branches, which is listed itself.
-            (None, Some(remote)) if !remote.ends_with("/HEAD") => (remote, true),
-            _ => continue,
-        };
-        branches.push(json!({
-            "name": name,
-            "sha": sha,
-            "time": time.trim().parse::<u64>().unwrap_or(0),
-            "remote": remote,
-        }));
-    }
-    let current = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    let current = String::from_utf8_lossy(&current.stdout).trim().to_string();
-    let has = |name: &str| branches.iter().any(|branch| branch["name"] == name);
-    // What the remote calls its main branch, where a clone recorded that.
-    let remote_head = git(
-        &root,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-    )?;
-    let remote_head = String::from_utf8_lossy(&remote_head.stdout)
-        .trim()
-        .to_string();
-    let default = [
-        remote_head.strip_prefix("origin/").unwrap_or_default(),
-        "main",
-        "master",
-        remote_head.as_str(),
-        "origin/main",
-        "origin/master",
-    ]
-    .into_iter()
-    .find(|name| !name.is_empty() && has(name))
-    .unwrap_or_default();
-    Ok(json!({ "current": current, "default": default, "branches": branches }))
 }
 
 /// The commits of `rev` (a branch or a commit; `HEAD` when empty), newest first, as the
 /// `ps_log` reply: `limit` of them after the first `skip`, and whether there are more.
 pub fn log(roots: &[PathBuf], rev: &str, skip: usize, limit: usize) -> Value {
-    match load_log(roots, rev, skip, limit) {
-        Ok(body) => json!({ "t": "ps_log", "body": body }),
+    let limit = limit.clamp(1, MAX_LOG);
+    match first_root(roots).and_then(|root| history::log(root, rev, skip, limit)) {
+        Ok(log) => json!({ "t": "ps_log", "body": log }),
         Err(e) => json!({ "t": "ps_log", "error": format!("{e:#}") }),
     }
-}
-
-fn load_log(roots: &[PathBuf], rev: &str, skip: usize, limit: usize) -> Result<Value> {
-    let root = toplevel(roots)?;
-    let rev = match rev.trim() {
-        "" => "HEAD",
-        rev => rev,
-    };
-    let Some(tip) = commit_of(&root, rev)? else {
-        // A repository with nothing committed has no commits to list.
-        if rev == "HEAD" {
-            return Ok(json!({ "commits": [], "more": false }));
-        }
-        bail!("{rev} isn't a branch or commit in this repository");
-    };
-    let limit = limit.clamp(1, MAX_LOG);
-    // One more than asked for, to know whether there are more.
-    let out = git(
-        &root,
-        &[
-            "log",
-            "-z",
-            "--format=%H%x1f%P%x1f%an%x1f%at%x1f%s",
-            &format!("--skip={skip}"),
-            "-n",
-            &(limit + 1).to_string(),
-            &tip,
-        ],
-    )?;
-    if !out.status.success() {
-        bail!(
-            "git log failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let mut commits: Vec<Value> = records(&out.stdout)
-        .filter_map(|record| {
-            let mut fields = record.splitn(5, '\u{1f}');
-            let (sha, parents, author, time, subject) = (
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-            );
-            is_sha(sha).then(|| {
-                json!({
-                    "sha": sha,
-                    "parents": parents.split_whitespace().collect::<Vec<_>>(),
-                    "author": author,
-                    "time": time.parse::<u64>().unwrap_or(0),
-                    "subject": subject,
-                })
-            })
-        })
-        .collect();
-    let more = commits.len() > limit;
-    commits.truncate(limit);
-    Ok(json!({ "commits": commits, "more": more }))
 }
 
 /// The files of commit `rev` in the repository at `root`: the commit, and its tree.

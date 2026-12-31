@@ -342,3 +342,107 @@ fn the_working_tree_diff_never_fetches() {
     let _ = load(&s.repo, &Target::parse(""));
     assert_eq!(s.what_ran(), "");
 }
+
+#[test]
+fn a_commit_and_two_branches_are_compared_from_the_right_place() {
+    let dir = std::env::temp_dir().join(format!("tamale-diff-sides-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str]| {
+        let mut all = vec!["-c", "user.name=t", "-c", "user.email=t@t"];
+        all.extend(args);
+        let out = git(&dir, &all).unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let commit = |file: &str| {
+        std::fs::write(dir.join(file), "text\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", file]);
+    };
+    run(&["init", "-q", "-b", "main"]);
+    commit("first");
+    run(&["checkout", "-qb", "feature"]);
+    commit("second");
+    commit("third");
+    run(&["checkout", "-q", "main"]);
+    commit("later");
+    // Neither includes what isn't committed.
+    std::fs::write(dir.join("untracked"), "text\n").unwrap();
+    let paths = |target: &Target| -> Vec<(String, Status)> {
+        load(&dir, target)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.status))
+            .collect()
+    };
+    let added = |path: &str| (path.to_string(), Status::Added);
+    let of = |rev: &str| Target::Commit(rev.into());
+    let compare = |base: &str, head: &str| Target::Compare {
+        base: base.into(),
+        head: head.into(),
+    };
+
+    assert_eq!(paths(&of("feature")), [added("third")]);
+    assert_eq!(
+        paths(&of("feature~2")),
+        [added("first")],
+        "the first of all"
+    );
+    // What main gained since isn't the feature's doing.
+    assert_eq!(
+        paths(&compare("main", "feature")),
+        [added("second"), added("third")]
+    );
+    assert_eq!(paths(&compare("feature", "main")), [added("later")]);
+    // What's typed is only ever a revision, never an option.
+    assert!(load(&dir, &of("--output=oops")).is_err());
+    assert!(load(&dir, &compare("main", "nowhere")).is_err());
+
+    let refs = history::refs(&dir).unwrap();
+    assert_eq!(refs.compared(), ("main".into(), "feature".into()));
+    run(&["checkout", "-q", "feature"]);
+    let refs = history::refs(&dir).unwrap();
+    assert_eq!(
+        (refs.current.as_str(), refs.default.as_str()),
+        ("feature", "main")
+    );
+    assert_eq!(refs.compared(), ("main".into(), "feature".into()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn listing_commits_runs_nothing_a_repositorys_config_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("tamale-diff-gpg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Signs as gpg would when committing, and leaves a mark when asked to verify.
+    let gpg = dir.join("gpg.sh");
+    let mark = dir.join("ran");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *--verify*) touch '{}';; esac\ncat >/dev/null\n\
+         echo '[GNUPG:] SIG_CREATED ' >&2\n\
+         printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'\n",
+        mark.display()
+    );
+    std::fs::write(&gpg, script).unwrap();
+    std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        let out = git(&dir, args).unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "t"]);
+    run(&["config", "user.email", "t@t"]);
+    run(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    run(&["config", "log.showSignature", "true"]);
+    run(&["commit", "-q", "--allow-empty", "-S", "-m", "signed"]);
+    run(&["log", "-1"]);
+    assert!(mark.exists(), "a plain git log runs it");
+    std::fs::remove_file(&mark).unwrap();
+    let log = history::log(&dir, "", 0, 10).unwrap();
+    assert_eq!(log.commits[0].subject, "signed");
+    assert!(!mark.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

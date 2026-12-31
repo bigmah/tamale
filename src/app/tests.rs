@@ -5788,3 +5788,202 @@ async fn typing_a_command_shows_the_rest_of_it_and_what_matches() {
     press(&mut app, KeyCode::Tab);
     assert_eq!(app.input, "/undo");
 }
+
+/// Runs what the app has asked for in the background until it's all come back.
+async fn settle(app: &mut App, rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) {
+    loop {
+        // What isn't counted as loading (the branches, the footer's count) is quick.
+        let wait = if app.diff_loading() { 10_000 } else { 100 };
+        let wait = std::time::Duration::from_millis(wait);
+        match tokio::time::timeout(wait, rx.recv()).await {
+            Ok(Some(event)) => app.on_app_event(event),
+            _ => return,
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_diff_viewer_picks_commits_and_branches() {
+    let work = std::env::temp_dir().join(format!("tamale-diff-picks-{}", session::new_id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&work)
+            .args(["-c", "user.name=Ann", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let commit = |file: &str, subject: &str| {
+        std::fs::write(work.join(file), "text\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", subject]);
+    };
+    git(&["init", "-q", "-b", "main"]);
+    commit("one.rs", "Start");
+    commit("two.rs", "Second thing");
+    // More than are read at a time.
+    for i in 0..110 {
+        git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            &format!("Filler {i}"),
+        ]);
+    }
+    git(&["checkout", "-qb", "feature"]);
+    commit("feature.rs", "Add the feature");
+    let tip = git(&["rev-parse", "HEAD"]);
+    git(&["checkout", "-q", "main"]);
+    commit("later.rs", "Later on main");
+    std::fs::write(work.join("dirty.rs"), "text\n").unwrap();
+
+    let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
+    let workspace = Workspace {
+        cwd: work.clone(),
+        additional_dirs: Vec::new(),
+    };
+    let (mut app, mut rx) = App::new_with_channel(client, test_settings("test-model"), workspace);
+    let show = |app: &mut App| screen_lines(app, 120, 24).join("\n");
+    app.command("/diff");
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    assert!(
+        text.contains("1 Working tree  2 Commits  3 Branches"),
+        "{text}"
+    );
+    assert!(text.contains("dirty.rs untracked"), "{text}");
+
+    // Commits opens its list, with the newest shown behind it.
+    app.on_event(key(KeyCode::Char('2')));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    println!("{text}");
+    assert!(text.contains("Commits on main"), "{text}");
+    assert!(text.contains("Filler 109"), "{text}");
+    assert!(text.contains("Ann · just now"), "{text}");
+    app.on_event(key(KeyCode::Esc));
+    assert!(app.diff_open, "Esc only shuts the list");
+    let text = show(&mut app);
+    println!("{text}");
+    assert!(text.contains("later.rs added"), "{text}");
+    assert!(!text.contains("dirty.rs"), "{text}");
+
+    // The footer still counts what isn't committed.
+    app.diff_open = false;
+    let footer = show(&mut app);
+    assert!(footer.contains("± Diff 1 +1 −0"), "{footer}");
+    app.diff_open = true;
+
+    // J steps to the commit before; the end of the list reads the ones before those.
+    app.on_event(key(KeyCode::Char('J')));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    assert!(
+        text.contains("Filler 109") && text.contains("No changes"),
+        "{text}"
+    );
+    app.on_event(key(KeyCode::Char('c')));
+    app.on_event(key(KeyCode::End));
+    settle(&mut app, &mut rx).await;
+    type_text(&mut app, "ann second");
+    app.on_event(key(KeyCode::Enter));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    assert!(text.contains("two.rs added"), "{text}");
+    // A quote says which commit it's from.
+    app.on_event(key(KeyCode::Tab));
+    app.on_event(key(KeyCode::Char('v')));
+    app.on_event(key(KeyCode::Char('j')));
+    app.on_event(key(KeyCode::Enter));
+    let sha = git(&["rev-parse", "main~111"]);
+    let from = format!("In `two.rs` (line 1) in commit `{}`:", &sha[..7]);
+    assert!(app.input.starts_with(&from), "{}", app.input);
+    app.input.clear();
+    app.cursor = 0;
+
+    // Another branch's commits.
+    app.show_diff();
+    app.on_event(key(KeyCode::Char('b')));
+    type_text(&mut app, "feat");
+    app.on_event(key(KeyCode::Enter));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    assert!(text.contains("feature.rs added"), "{text}");
+    assert!(
+        text.contains(&format!("{} Add the feature", &tip[..7])),
+        "{text}"
+    );
+
+    let narrow = screen_lines(&mut app, 80, 24).join("\n");
+    assert!(
+        narrow.contains("Add the f") && !narrow.contains("J older"),
+        "{narrow}"
+    );
+
+    // Branches: what the feature has since it parted from main, and the other way round.
+    app.on_event(key(KeyCode::Char('3')));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    println!("{text}");
+    assert!(text.contains("main...feature · 1 file +1 −0"), "{text}");
+    app.on_event(key(KeyCode::Char('s')));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    assert!(text.contains("feature...main · 1 file +1 −0"), "{text}");
+    assert!(text.contains("later.rs added"), "{text}");
+    // Any revision can be typed; one that isn't there says so and leaves the bar to pick again.
+    app.on_event(key(KeyCode::Char('c')));
+    app.on_event(Event::Paste("nowhere".into()));
+    println!("{}", show(&mut app));
+    app.on_event(key(KeyCode::Enter));
+    settle(&mut app, &mut rx).await;
+    let text = show(&mut app);
+    assert!(text.contains("nowhere isn't a branch or commit"), "{text}");
+    assert!(app.diff_open);
+
+    // The mouse presses what the keys do.
+    let click = |app: &mut App, what: &str| {
+        let lines = screen_lines(app, 120, 24);
+        let row = lines.iter().position(|l| l.contains(what)).unwrap();
+        let column = lines[row].split(what).next().unwrap().chars().count();
+        app.on_event(Event::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: column as u16,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        }));
+    };
+    click(&mut app, "nowhere ▾");
+    click(&mut app, "  feature ");
+    settle(&mut app, &mut rx).await;
+    assert!(show(&mut app).contains("feature...feature · 0 files"));
+    click(&mut app, "Working tree");
+    settle(&mut app, &mut rx).await;
+    assert!(show(&mut app).contains("dirty.rs untracked"));
+
+    // The command goes straight there, by a short hash too.
+    app.command(&format!("/diff commit {}", &tip[..8]));
+    settle(&mut app, &mut rx).await;
+    assert!(show(&mut app).contains("feature.rs added"));
+    app.command("/diff branches main feature");
+    settle(&mut app, &mut rx).await;
+    assert!(show(&mut app).contains("main...feature · 1 file"));
+    app.command("/diff --staged");
+    settle(&mut app, &mut rx).await;
+    assert!(show(&mut app).contains("git diff --staged · 0 files"));
+
+    // Arguments git won't take are reported in the chat, and the tab still works.
+    app.command("/diff no-such-ref");
+    settle(&mut app, &mut rx).await;
+    assert!(!app.diff_open);
+    assert!(matches!(app.entries.last(), Some(Entry::Error(e)) if e.contains("no-such-ref")));
+    app.show_diff();
+    settle(&mut app, &mut rx).await;
+    assert!(show(&mut app).contains("dirty.rs untracked"));
+    let _ = std::fs::remove_dir_all(&work);
+}

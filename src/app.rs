@@ -84,6 +84,13 @@ pub enum AppEvent {
     CliUpdated(crate::backend::Kind, Result<(String, String), String>),
     /// A `/diff` load finished (tagged with the viewer's load generation).
     Diff(u64, Result<Vec<crate::diff::FileDiff>, String>),
+    /// The size of the uncommitted changes, while the viewer shows something else (tagged as
+    /// `Diff` is).
+    DiffCounts(u64, diff::Counts),
+    /// The branches the viewer picks from.
+    DiffRefs(Result<crate::diff::history::Refs, String>),
+    /// A branch's commits (tagged with which read of them it was), after the first so many.
+    DiffLog(u64, usize, Result<crate::diff::history::Log, String>),
     /// A session stopped from `/sessions` has gone (its id), or why it hasn't.
     #[cfg(unix)]
     SessionStopped(u32, Result<(), String>),
@@ -979,6 +986,9 @@ impl App {
             AppEvent::LoginRemoved(result) => self.on_login_removed(result),
             AppEvent::CliUpdated(kind, result) => self.on_cli_updated(kind, result),
             AppEvent::Diff(generation, result) => self.on_diff(generation, result),
+            AppEvent::DiffCounts(generation, counts) => self.on_diff_counts(generation, counts),
+            AppEvent::DiffRefs(result) => self.on_diff_refs(result),
+            AppEvent::DiffLog(asked, skip, result) => self.on_diff_log(asked, skip, result),
             AppEvent::SessionSaved(id, result) => self.on_session_saved(&id, result),
             #[cfg(unix)]
             AppEvent::SessionStopped(id, result) => self.on_session_stopped(id, result),

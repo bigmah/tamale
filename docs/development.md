@@ -101,7 +101,8 @@ The app:
   rewind picker
 - `src/app/{backends,dir_browser,goal}.rs` – `/backend` and `/login`, `/add-dir`'s browser, and
   `/goal`
-- `src/app/diff.rs` – the `/diff` viewer: file tree, diff rendering and navigation
+- `src/app/diff.rs` – the `/diff` viewer: file tree, diff rendering and navigation;
+  `src/app/diff/history.rs` is the bar and lists that pick a commit or two branches
 - `src/app/prompts.rs` – prompt history for ↑/↓ recall
 - `src/app/{background,remote}.rs` – `/sessions`: the other sessions on this machine, and
   driving one on another machine
@@ -130,7 +131,8 @@ The agent:
 - `src/tools/ask.rs` – the `ask_user` tool
 - `src/permissions.rs` – permission modes and allow/deny rule matching
 - `src/checkpoint.rs` – file snapshots for `/undo` and `/rewind`
-- `src/diff.rs` – running and parsing `git diff` for the diff viewer
+- `src/diff.rs` – running and parsing `git diff` for the diff viewer; `src/diff/history.rs` lists
+  branches and commits, for it and the web UI's code view
 - `src/worker.rs`, `src/app/worker.rs` – workers: the `worker` tool (a worktree and a
   background session for a spec, waited on), and a worker session's side (its prompt and the
   summary it hands back)

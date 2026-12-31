@@ -77,7 +77,7 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "/diff [args]",
-        "Open the Diff tab (or press → with an empty prompt); args go to git diff, e.g. /diff main",
+        "Open the Diff tab: uncommitted changes, or /diff commits, /diff commit <rev>, /diff branches [base [head]]; other args go to git diff, e.g. /diff main",
     ),
     (
         "/permissions [mode]",
@@ -252,6 +252,10 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             (
                 "Click Sessions",
                 "See and join other sessions, like /sessions",
+            ),
+            (
+                "1 / 2 / 3 (in a diff)",
+                "Compare the working tree, one commit (J/K step to the older and newer one) or two branches; b and c pick which, s swaps the branches",
             ),
             (
                 "v / V (in a diff)",

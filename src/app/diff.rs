@@ -1,4 +1,7 @@
 //! `/diff`: a full-screen viewer of `git diff` with a file tree and the selected file's diff.
+//! What's compared is picked in the bar over them ([`history`]).
+
+mod history;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -12,6 +15,7 @@ use ratatui::widgets::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use self::history::{History, Mode};
 use super::{App, AppEvent, SPINNER, WHEEL_LINES};
 use crate::diff::{self, FileDiff, Kind, Status, Target};
 use crate::session::Entry;
@@ -98,6 +102,11 @@ impl Rendered {
 
 pub(super) struct Viewer {
     target: Target,
+    /// The bar that picks the target.
+    history: History,
+    /// The uncommitted changes' files, added and removed lines, for the footer's tab
+    /// whatever the viewer shows. `None` until they're first read.
+    uncommitted: Option<Counts>,
     /// Increments per load, so only the newest result is applied.
     generation: u64,
     loading: bool,
@@ -132,6 +141,15 @@ pub(super) struct Viewer {
     diff_area: Rect,
 }
 
+/// How many files changed, and the lines added and removed.
+pub(super) type Counts = (usize, usize, usize);
+
+fn counts(files: &[FileDiff]) -> Counts {
+    files.iter().fold((files.len(), 0, 0), |(n, a, r), f| {
+        (n, a + f.added, r + f.removed)
+    })
+}
+
 #[derive(Default)]
 struct Dir {
     dirs: BTreeMap<String, Dir>,
@@ -142,6 +160,8 @@ impl Viewer {
     fn new(target: Target) -> Self {
         Self {
             target,
+            history: History::default(),
+            uncommitted: None,
             generation: 0,
             loading: false,
             files: None,
@@ -164,6 +184,23 @@ impl Viewer {
             tree_area: Rect::default(),
             diff_area: Rect::default(),
         }
+    }
+
+    /// Starts over on `target`, keeping the bar; false if it's what's shown already.
+    fn show(&mut self, target: Target) -> bool {
+        if self.target == target {
+            return false;
+        }
+        let fresh = Self::new(target);
+        let old = std::mem::replace(self, fresh);
+        self.history = old.history;
+        self.uncommitted = old.uncommitted;
+        // A load of the old target may still be on its way.
+        self.generation = old.generation;
+        self.focus = old.focus;
+        self.tree_area = old.tree_area;
+        self.diff_area = old.diff_area;
+        true
     }
 
     fn files(&self) -> &[FileDiff] {
@@ -422,8 +459,14 @@ impl Viewer {
         } else {
             range(&old, "removed line")
         };
+        // The files on disk may not have these lines, so say where they're from.
+        let source = match &self.target {
+            Target::Worktree | Target::Args(_) => String::new(),
+            Target::Commit(rev) => format!(" in commit `{}`", diff::short(rev)),
+            Target::Compare { base, head } => format!(" on `{head}`, compared with `{base}`"),
+        };
         Some(format!(
-            "In `{}` ({range}):\n```diff\n{body}```\n\n",
+            "In `{}` ({range}){source}:\n```diff\n{body}```\n\n",
             file.path
         ))
     }
@@ -776,27 +819,38 @@ fn fit(s: &str, max: usize) -> String {
 impl App {
     /// `/diff [args]`: shows the Diff tab, comparing what `args` asks for.
     pub(super) fn open_diff(&mut self, args: &str) {
-        let target = Target::parse(args);
-        if self.diff.as_ref().is_none_or(|v| v.target != target) {
-            self.diff = Some(Viewer::new(target));
-        }
         self.diff_open = true;
-        self.reload_diff();
+        let viewer = self
+            .diff
+            .get_or_insert_with(|| Viewer::new(Target::Worktree));
+        let words: Vec<&str> = args.split_whitespace().collect();
+        match words[..] {
+            ["commit" | "commits"] => self.diff_mode(Mode::Commits),
+            ["commit" | "commits", rev] => self.diff_commit(rev),
+            ["branches"] => self.diff_mode(Mode::Branches),
+            ["branches", base] => self.diff_compare(base, "HEAD"),
+            ["branches", base, head] => self.diff_compare(base, head),
+            _ => {
+                viewer.history.enter(Mode::Worktree);
+                viewer.show(Target::parse(args));
+                self.reload_diff();
+            }
+        }
     }
 
     /// Switches to the Diff tab, keeping its place from last time.
     pub(super) fn show_diff(&mut self) {
-        if self.diff.is_none() {
-            self.diff = Some(Viewer::new(Target::parse("")));
-        }
+        self.diff
+            .get_or_insert_with(|| Viewer::new(Target::Worktree));
         self.diff_open = true;
         self.reload_diff();
+        self.reload_history();
     }
 
     /// Loads uncommitted changes in the background so the tab bar can show them.
     pub fn preload_diff(&mut self) {
         if self.diff.is_none() {
-            self.diff = Some(Viewer::new(Target::parse("")));
+            self.diff = Some(Viewer::new(Target::Worktree));
             self.reload_diff();
         }
     }
@@ -807,8 +861,22 @@ impl App {
             return;
         };
         viewer.generation += 1;
-        viewer.loading = true;
         let (generation, target) = (viewer.generation, viewer.target.clone());
+        if target != Target::Worktree {
+            let (dir, tx) = (self.workspace.cwd.clone(), self.tx.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Ok(files) = diff::load_counts(&dir, &Target::Worktree) {
+                    let _ = tx.send(AppEvent::DiffCounts(generation, counts(&files)));
+                }
+            });
+        }
+        // A commit named by its hash is the same however often it's read.
+        if matches!(&target, Target::Commit(rev) if diff::history::is_sha(rev))
+            && viewer.files.is_some()
+        {
+            return;
+        }
+        viewer.loading = true;
         let dir = self.workspace.cwd.clone();
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
@@ -818,7 +886,11 @@ impl App {
     }
 
     pub(super) fn diff_loading(&self) -> bool {
-        self.diff_open && self.diff.as_ref().is_some_and(|v| v.loading)
+        self.diff_open
+            && self
+                .diff
+                .as_ref()
+                .is_some_and(|v| v.loading || v.history.loading)
     }
 
     pub(super) fn on_diff(&mut self, generation: u64, result: Result<Vec<FileDiff>, String>) {
@@ -830,14 +902,37 @@ impl App {
         }
         viewer.loading = false;
         match result {
-            Ok(files) => viewer.on_loaded(files),
-            // Nothing to show yet, so report it in the chat instead.
-            Err(error) if viewer.files.is_none() && self.diff_open => {
-                viewer.error = Some(error.clone());
+            Ok(files) => {
+                if viewer.target == Target::Worktree {
+                    viewer.uncommitted = Some(counts(&files));
+                }
+                viewer.on_loaded(files);
+            }
+            // Nothing to show yet, so report it in the chat instead. What the bar picked says
+            // so under the bar, where something else can be picked.
+            Err(error)
+                if viewer.files.is_none()
+                    && self.diff_open
+                    && viewer.history.mode == Mode::Worktree =>
+            {
+                // The tab goes back to what it can show.
+                if viewer.show(Target::Worktree) {
+                    self.reload_diff();
+                } else {
+                    viewer.error = Some(error.clone());
+                }
                 self.diff_open = false;
                 self.entries.push(Entry::Error(format!("Diff: {error}")));
             }
             Err(error) => viewer.error = Some(error),
+        }
+    }
+
+    pub(super) fn on_diff_counts(&mut self, generation: u64, counts: Counts) {
+        if let Some(viewer) = &mut self.diff
+            && generation == viewer.generation
+        {
+            viewer.uncommitted = Some(counts);
         }
     }
 
@@ -858,7 +953,7 @@ impl App {
 
     /// The diff viewer's Chat/Diff tab bar; `None` until there's something to show.
     pub(super) fn tab_spans(&self) -> Option<Vec<Span<'static>>> {
-        self.diff.as_ref()?.files.as_ref()?;
+        self.diff.as_ref()?.uncommitted?;
         Some(vec![
             Span::from(" ← ").fg(Color::DarkGray),
             Span::styled(" Chat ", Style::new().fg(Color::Gray)),
@@ -871,15 +966,12 @@ impl App {
 
     /// What the footer's Diff tab says about the changes; `None` outside a git repository.
     pub(super) fn diff_stats(&self) -> Option<Vec<Span<'static>>> {
-        let files = self.diff.as_ref()?.files.as_ref()?;
-        if files.is_empty() {
+        let (files, added, removed) = self.diff.as_ref()?.uncommitted?;
+        if files == 0 {
             return Some(vec![Span::from("clean ").fg(Color::DarkGray)]);
         }
-        let (added, removed) = files
-            .iter()
-            .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         Some(vec![
-            Span::from(format!("{} ", files.len())).fg(Color::Yellow),
+            Span::from(format!("{files} ")).fg(Color::Yellow),
             Span::from(format!("+{added} ")).fg(Color::Green),
             Span::from(format!("−{removed} ")).fg(Color::Red),
         ])
@@ -889,6 +981,10 @@ impl App {
         let Some(viewer) = &mut self.diff else {
             return;
         };
+        if viewer.history.listing() {
+            self.on_diff_list_key(key, ctrl);
+            return;
+        }
         // Keys act on the laid-out rows, even before the first draw.
         viewer.render();
         let page = viewer.page() as isize;
@@ -923,10 +1019,19 @@ impl App {
                 _ => {}
             }
         }
+        if !ctrl && self.on_diff_bar_key(key.code) {
+            return;
+        }
+        let Some(viewer) = &mut self.diff else {
+            return;
+        };
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.diff_open = false,
             KeyCode::Char('c') if ctrl => self.diff_open = false,
-            KeyCode::Char('r') => self.reload_diff(),
+            KeyCode::Char('r') => {
+                self.reload_diff();
+                self.reload_history();
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 viewer.focus = match viewer.focus {
                     Focus::Files => Focus::Diff,
@@ -998,6 +1103,9 @@ impl App {
     }
 
     pub(super) fn on_diff_mouse(&mut self, mouse: MouseEvent) {
+        if self.on_diff_bar_mouse(mouse) {
+            return;
+        }
         let Some(viewer) = &mut self.diff else {
             return;
         };
@@ -1043,6 +1151,13 @@ impl App {
     }
 
     pub(super) fn draw_diff(&mut self, frame: &mut Frame) {
+        self.draw_diff_panes(frame);
+        if let Some(viewer) = &mut self.diff {
+            viewer.history.draw_list(frame);
+        }
+    }
+
+    fn draw_diff_panes(&mut self, frame: &mut Frame) {
         let spinner = SPINNER[self.tick % SPINNER.len()];
         let tabs = self.tab_spans().unwrap_or_default();
         let Some(viewer) = &mut self.diff else {
@@ -1050,7 +1165,8 @@ impl App {
         };
         let area = frame.area();
         frame.render_widget(Clear, area);
-        let [title_area, body, hint_area] = Layout::vertical([
+        let [title_area, bar_area, body, hint_area] = Layout::vertical([
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(3),
             Constraint::Length(1),
@@ -1058,18 +1174,15 @@ impl App {
         .areas(area);
 
         // Title: what is compared and the totals.
-        let files = viewer.files();
-        let (added, removed) = files
-            .iter()
-            .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        let (files, added, removed) = counts(viewer.files());
         let mut title = tabs;
         title.push(Span::from(format!(" {} ", viewer.target.label())).fg(Color::Gray));
         if viewer.files.is_some() {
             title.extend([
                 Span::from(format!(
                     "· {} file{} ",
-                    files.len(),
-                    if files.len() == 1 { "" } else { "s" }
+                    files,
+                    if files == 1 { "" } else { "s" }
                 ))
                 .fg(Color::DarkGray),
                 Span::from(format!("+{added} ")).fg(Color::Green),
@@ -1083,8 +1196,14 @@ impl App {
             title.push(Span::from(format!("  {error}")).fg(Color::Red));
         }
         frame.render_widget(Line::from(title), title_area);
+        viewer
+            .history
+            .draw_bar(frame, bar_area, body, &viewer.target);
 
         let hint = match viewer.focus {
+            _ if viewer.history.listing() => {
+                " type to filter · ↑/↓ choose · enter show · esc close "
+            }
             _ if viewer.visual.is_some() => {
                 " -- VISUAL LINE --  j/k extend · enter ask the agent · y copy · esc cancel "
             }

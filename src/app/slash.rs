@@ -110,6 +110,11 @@ fn values(name: &str) -> &'static [(&'static str, &'static str)] {
             ("reset", "Back to the default"),
         ],
         "/add-dir" => &[("list", "List what's in scope")],
+        "/diff" => &[
+            ("commits", "One commit at a time, picked from a branch's"),
+            ("branches", "What one branch has that another hasn't"),
+            ("--staged", "Only what's staged"),
+        ],
         "/copy" => &[("all", "The whole conversation")],
         "/backend" => &[
             ("api", "The Anthropic API"),
