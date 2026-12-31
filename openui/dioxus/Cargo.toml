@@ -31,3 +31,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Not stripped, for the reason in the root Cargo.toml.
+[profile.release.build-override]
+strip = "none"

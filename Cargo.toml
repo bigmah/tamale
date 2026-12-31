@@ -68,6 +68,12 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Build scripts and proc macros aren't stripped: with MACOSX_DEPLOYMENT_TARGET=14.0 (which
+# web/macos/package.sh sets), Rust before 1.99 strips a proc macro into a library that macOS
+# won't load ("mis-aligned LINKEDIT string pool"), and later builds reuse it.
+[profile.release.build-override]
+strip = "none"
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

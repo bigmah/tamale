@@ -89,6 +89,10 @@ remotemac = { git = "https://github.com/bigmah/remote_mac", rev = "71756c8baf9e3
 # `--release` is the desktop app's: built for speed. The page is built for size, which
 # tamale's build.rs asks for when it builds this crate for the browser.
 
+# Not stripped, for the reason in the root Cargo.toml.
+[profile.release.build-override]
+strip = "none"
+
 [profile.wasm-dev]
 inherits = "dev"
 opt-level = 1
