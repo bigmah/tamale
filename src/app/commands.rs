@@ -641,7 +641,13 @@ impl App {
                     .entries
                     .push(Entry::Error("Usage: /browser [on|off]".into())),
             },
-            "/artifacts" => self.list_artifacts(),
+            "/artifacts" => match cmd.split_whitespace().nth(1) {
+                None => self.open_artifact(),
+                Some("files") => self.list_artifacts(),
+                Some(_) => self
+                    .entries
+                    .push(Entry::Error("Usage: /artifacts [files]".into())),
+            },
             "/web" => match cmd.split_whitespace().nth(1) {
                 None | Some("on" | "lan") => self.open_web(),
                 Some("local") => self.web_request = Some(WebRequest::Open { lan: false }),

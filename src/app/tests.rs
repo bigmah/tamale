@@ -2318,7 +2318,7 @@ async fn messages_left_in_the_queue_are_sent_when_the_turn_ends() {
 }
 
 /// An app on a test backend for `/goal` tests, with helpers for what its turns do.
-fn goal_app() -> App {
+pub(super) fn goal_app() -> App {
     let client = Backend::Api(anthropic::Client::new("test-key").unwrap());
     let (app, _rx) = App::new_with_channel(
         client,
@@ -3465,6 +3465,31 @@ async fn sessions_tab_lists_both_kinds_and_drives_a_remote_one() {
     assert!(
         shown.contains("kenobi") && !shown.contains("general"),
         "{shown}"
+    );
+
+    // Its artifacts open here, and what they send goes to it.
+    app.on_app_event(AppEvent::Remote(
+        generation,
+        entries(
+            1,
+            vec![Entry::Assistant(
+                "kenobi\n\n```openui\nroot = Button(\"High ground\", \"jump\")\n```".into(),
+            )],
+        ),
+    ));
+    type_text(&mut app, "/artifacts");
+    app.on_event(key(KeyCode::Enter));
+    let shown = screen(&mut app);
+    assert!(
+        shown.contains("[ High ground ]") && !shown.contains("kenobi"),
+        "{shown}"
+    );
+    app.on_event(key(KeyCode::Tab));
+    app.on_event(key(KeyCode::Enter));
+    assert!(!app.artifact_open(), "sent, and back to the chat");
+    assert!(
+        app.entries.iter().all(|e| !matches!(e, Entry::User(_))),
+        "it isn't this session's to answer"
     );
 
     // Sent text leaves the prompt; approvals show and take the keyboard.
@@ -5689,7 +5714,7 @@ async fn an_artifact_the_tool_shows_is_kept_as_a_reply_keeps_one() {
     );
     assert_eq!(texts(&app), ["Here it comes.", block.as_str()]);
 
-    // The terminal names it on one line, as it does a reply's.
+    // The terminal draws it, as it does a reply's.
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let screen: String = terminal
@@ -5699,7 +5724,7 @@ async fn an_artifact_the_tool_shows_is_kept_as_a_reply_keeps_one() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(screen.contains("Artifact · Sync flow"), "{screen}");
+    assert!(screen.contains("╭─ How sync works ─"), "{screen}");
     // And a page is sent it as an artifact to draw.
     let view = app.web_view();
     let sent = view

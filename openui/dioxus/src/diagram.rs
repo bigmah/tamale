@@ -5,8 +5,9 @@
 use dioxus::prelude::*;
 use openui::Node;
 use openui::graph::{self, Slot};
+use openui::parts;
 
-use super::{nodes, rich};
+use super::rich;
 
 /// How tall a box is and how far apart rows are, in px: fixed, so arrows can be drawn
 /// between boxes without measuring them.
@@ -20,61 +21,16 @@ const HEAD: f64 = 5.0;
 /// drawn over one that points down between the same boxes.
 const ASIDE: f64 = 3.0;
 
-struct BoxInfo {
-    id: String,
-    label: String,
-    detail: Option<String>,
-    tone: String,
-}
-
-/// The index of the box an edge names: by its id, or else by its label; a name no box has
-/// gets a box of its own, since an arrow to nothing helps no one.
-fn find(boxes: &mut Vec<BoxInfo>, name: &str) -> usize {
-    let name = name.trim();
-    let same = |a: &str| a.eq_ignore_ascii_case(name);
-    if let Some(i) = boxes.iter().position(|b| b.id == name) {
-        return i;
-    }
-    if let Some(i) = boxes.iter().position(|b| same(&b.id) || same(&b.label)) {
-        return i;
-    }
-    boxes.push(BoxInfo {
-        id: name.to_string(),
-        label: name.to_string(),
-        detail: None,
-        tone: "neutral".into(),
-    });
-    boxes.len() - 1
-}
-
 #[component]
 pub(crate) fn Diagram(node: Node) -> Element {
     let mut picked = use_signal(|| None::<usize>);
-    let mut boxes: Vec<BoxInfo> = nodes(node.arg("nodes"), "DiagramNode")
-        .iter()
-        .map(|b| BoxInfo {
-            id: b.str("id"),
-            label: b.opt("label").unwrap_or_else(|| b.str("id")),
-            detail: b.opt("detail"),
-            tone: b.opt("tone").unwrap_or_else(|| "neutral".into()),
-        })
-        .collect();
-    // (from, to, its words, dashed)
-    let arrows: Vec<(usize, usize, Option<String>, bool)> = nodes(node.arg("edges"), "DiagramEdge")
-        .iter()
-        .filter(|e| !e.str("from").trim().is_empty() && !e.str("to").trim().is_empty())
-        .map(|e| {
-            let from = find(&mut boxes, &e.str("from"));
-            let to = find(&mut boxes, &e.str("to"));
-            (from, to, e.opt("label"), e.str("style") == "dashed")
-        })
-        .collect();
+    let (boxes, arrows) = parts::diagram(&node);
     if boxes.is_empty() {
         return rsx! {};
     }
-    let pairs: Vec<(usize, usize)> = arrows.iter().map(|a| (a.0, a.1)).collect();
+    let pairs: Vec<(usize, usize)> = arrows.iter().map(|a| (a.from, a.to)).collect();
     let layout = graph::layout(boxes.len(), &pairs);
-    let gap = if arrows.iter().any(|a| a.2.is_some()) {
+    let gap = if arrows.iter().any(|a| a.label.is_some()) {
         GAP_WITH_LABELS
     } else {
         GAP
@@ -144,12 +100,12 @@ pub(crate) fn Diagram(node: Node) -> Element {
                 (pts[0], pts[1])
             };
             let label = arrows[r.edge]
-                .2
+                .label
                 .clone()
                 .map(|text| ((a.0 + b.0) / 2.0, (a.2 + b.1) / 2.0, text));
             Drawn {
                 path,
-                dashed: arrows[r.edge].3,
+                dashed: arrows[r.edge].dashed,
                 head,
                 label,
             }
@@ -205,39 +161,9 @@ pub(crate) fn Diagram(node: Node) -> Element {
     }
 }
 
-/// The index of the actor a message names; one that isn't listed joins the others.
-fn actor(actors: &mut Vec<String>, name: &str) -> usize {
-    let name = name.trim();
-    match actors.iter().position(|a| a.eq_ignore_ascii_case(name)) {
-        Some(i) => i,
-        None => {
-            actors.push(name.to_string());
-            actors.len() - 1
-        }
-    }
-}
-
 #[component]
 pub(crate) fn Sequence(node: Node) -> Element {
-    let mut actors: Vec<String> = node
-        .arg("actors")
-        .items()
-        .iter()
-        .map(|a| a.text().trim().to_string())
-        .filter(|a| !a.is_empty())
-        .collect();
-    // (from, to, the message)
-    let messages: Vec<(usize, usize, Node)> = nodes(node.arg("messages"), "Message")
-        .into_iter()
-        .map(|m| {
-            let from = actor(&mut actors, &m.str("from"));
-            let to = match m.opt("to") {
-                Some(to) => actor(&mut actors, &to),
-                None => from,
-            };
-            (from, to, m)
-        })
-        .collect();
+    let (actors, messages) = parts::sequence(&node);
     if actors.is_empty() {
         return rsx! {};
     }

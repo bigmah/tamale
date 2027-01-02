@@ -40,6 +40,7 @@
 - `Esc` interrupt the agent; queued messages that weren't delivered return to the input box
 - `Shift+Tab` cycle the permission mode (see [Permissions](permissions.md))
 - `Ctrl+G` open the effort picker, as `/effort` does
+- `Ctrl+Y` open the newest artifact, as `/artifacts` does
 - `PgUp/PgDn`, `Shift+↑/↓`, mouse wheel scroll (a scrollbar and "↓ N more lines" badge show while scrolled up)
 - Mouse wheel scrolling is **on by default**, alongside copy/paste. Hold your
   terminal's mouse override modifier while dragging to select text (usually Shift;
@@ -126,6 +127,8 @@
 - `/resume [n|id]` continues a saved session (see [Sessions](sessions.md#sessions))
 - `/undo` and `/rewind` restore files and rewind the conversation (see [Checkpoints](sessions.md#checkpoints-and-undo))
 - `/diff [args]` opens the diff viewer (see [Diff viewer](diff-viewer.md))
+- `/artifacts` opens the conversation's artifacts (see
+  [below](#artifacts-in-the-terminal)); `/artifacts files` lists the ones saved from `/web`
 - `/browser [off]` serves tamale to a browser tab (see [Browser](web.md#browser))
 - `/web [off]` opens a chat-first web UI with pullspace for the code (see [Web UI](web.md#web-ui)).
   In the page, `/voice` talks to the session through Gemini, `/video [what]` has tamale
@@ -140,3 +143,28 @@
 Direct clipboard commands use `pbcopy`/`pbpaste` on macOS, PowerShell on Windows,
 or `wl-copy`/`wl-paste`, `xclip`, or `xsel` on Linux (install one of those on Linux).
 Your terminal's native copy/paste shortcuts also work without these utilities, including over SSH.
+
+## Artifacts in the terminal
+
+An [artifact](web.md#artifacts) is drawn in the chat where the reply has it, as it opens:
+cards, tables, code, diffs, charts, diagrams and the rest in styled text, as it streams in.
+Replies to what you type in the terminal are still ordinary ones; ask for an artifact to get
+one.
+
+What needs using works in the viewer, a screen of its own. `Ctrl+Y` or `/artifacts` opens it
+on the newest artifact, and `[` and `]` go to the others:
+
+- `↑/↓` (`j/k`), `PgUp/PgDn`, `Space`, `Ctrl+U/D`, `g/G` and the wheel scroll
+- `Tab` and `Shift+Tab` go from control to control and `Enter` uses one, as a click does. `←/→`
+  change a tab, a choice, a slider or a walkthrough's step, and go along a chart to read its
+  values
+- `Enter` on a field starts typing in it, and what the artifact shows follows. `Enter` again is
+  done, and sends an answer or a question in a lesson; `Ctrl+J` is a new line
+- A button that sends the agent a message sends it and goes back to the chat. In a lesson you
+  stay, and the feedback arrives under the part it's about. A button can't run a `/command`
+- `y` copies the artifact's text, and `Esc` or `q` goes back to the chat. What you set, opened
+  and wrote is kept for when you come back
+
+A picture or a recording is named rather than shown: `Enter` on it opens it in the system's
+viewer. The viewer works the same while you [drive a session on another
+machine](remote-access.md), except that files are on that machine.

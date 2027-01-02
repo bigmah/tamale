@@ -16,6 +16,18 @@ impl App {
     pub fn on_event(&mut self, event: Event) {
         #[cfg(unix)]
         if self.remote_view.is_some() {
+            // What the other session asks comes before an artifact of its.
+            if self.artifact_open() && !self.remote_asks() {
+                match event {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => {
+                        self.on_artifact_key(key)
+                    }
+                    Event::Paste(text) => self.on_paste(&text),
+                    Event::Mouse(mouse) => self.on_artifact_mouse(mouse),
+                    _ => {}
+                }
+                return;
+            }
             self.on_remote_input(event);
             return;
         }
@@ -26,6 +38,9 @@ impl App {
                 self.tab_focus = None;
                 self.on_paste(&text);
                 self.slash.edited();
+            }
+            Event::Mouse(mouse) if self.artifact_open() && !self.waiting_for_user() => {
+                self.on_artifact_mouse(mouse)
             }
             Event::Mouse(mouse) if self.diff_open && !self.waiting_for_user() => {
                 self.on_diff_mouse(mouse)
@@ -163,6 +178,11 @@ impl App {
             return;
         }
 
+        if self.artifact_open() {
+            self.on_artifact_key(key);
+            return;
+        }
+
         if self.diff_open {
             self.on_diff_key(key, ctrl);
             return;
@@ -258,6 +278,11 @@ impl App {
         // The effort picker, without typing its command: in either of vim's modes too.
         if ctrl && key.code == KeyCode::Char('g') {
             self.open_effort_picker();
+            return;
+        }
+        // The artifact viewer, as /artifacts opens it.
+        if ctrl && key.code == KeyCode::Char('y') {
+            self.open_artifact();
             return;
         }
 
@@ -429,7 +454,7 @@ impl App {
             if let Some(reason) = &mut approval.reason {
                 reason.push_str(&text.replace('\n', " "));
             }
-        } else if self.on_diff_paste(&text) {
+        } else if self.on_artifact_paste(&text) || self.on_diff_paste(&text) {
         } else if let Some(picker) = &mut self.picker {
             picker.filter.push_str(&text.replace('\n', " "));
             picker.selected = 0;

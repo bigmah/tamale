@@ -290,6 +290,9 @@ have it next time."
         if text == "/add-dir" {
             // The browser is a terminal popup that a page can't see.
             self.show_scope();
+        } else if text == "/artifacts" {
+            // So is the viewer.
+            self.list_artifacts();
         } else if let (Some("/remote"), arg, None) = (words.next(), words.next(), words.next())
             && arg.is_none_or(|arg| arg == "on" || arg.starts_with("thk_"))
         {
@@ -310,6 +313,8 @@ have it next time."
         let text = text.trim().to_string();
         if text == "/add-dir" {
             self.show_scope();
+        } else if text == "/artifacts" {
+            self.list_artifacts();
         } else if self.question.is_some() && !text.is_empty() && !text.starts_with('/') {
             self.answer_questions_with(text);
         } else if !text.is_empty() {

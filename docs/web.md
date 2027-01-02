@@ -170,8 +170,8 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
 
   The bar above it can **revise** it (puts `Revise the "<title>" artifact: ` in the
   prompt; the model answers with the whole updated document), download its document,
-  expand it (`Esc` closes) or open it in a new tab. Back in the terminal, each artifact is
-  collapsed to one line with its title. The sparkle button beside Send asks for one in a
+  expand it (`Esc` closes) or open it in a new tab. Back in the terminal, each artifact
+  is [drawn there too](commands.md#artifacts-in-the-terminal). The sparkle button beside Send asks for one in a
   tap ("Can you generate an artifact for this?"), as in the iOS app; it hides while you
   type. Where a session's instructions don't carry the artifact guide (its last prompt came
   from a terminal), asking for one gets one through the [`artifact` tool](tools.md), which
@@ -195,8 +195,8 @@ back to the terminal, and `Ctrl+C` quits. Any number of tabs can be open.
   `↑`/`↓`; `Enter` opens it in a tab; drag the line between the two to resize the list)
   to see it on the right, where it can be shown in
   the chat, revised, downloaded or opened in a tab. Revising one from an earlier session
-  points the model at its saved file. In the terminal, `/artifacts` lists this session's
-  files.
+  points the model at its saved file. In the terminal, `/artifacts` opens the
+  conversation's own, and `/artifacts files` lists this session's files.
 - **Model picker.** `/model` in the page (or the model in the top bar) lists the models
   the session's backend offers, the same list as the terminal's picker (a provider's
   `/models` endpoint, so all of OpenRouter's for OpenRouter), with the one in use ticked.

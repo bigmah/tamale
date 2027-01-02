@@ -9,7 +9,8 @@
 //! What's here: tokens ([`lex`]), statements and expressions ([`parse`]), evaluation against
 //! the `$state` ([`eval`]), the component library, and what the renderer lays out with: text
 //! ([`text`]), the colours of code ([`code`]), where a diagram's boxes go ([`graph`]) and what
-//! GitHub makes of a pull request's text ([`pr`]).
+//! GitHub makes of a pull request's text ([`pr`]); and how controls, forms and diagrams are
+//! read ([`parts`]), for every renderer alike.
 //! Tool calls (`Query`, `Mutation`, `@Run`) aren't supported: an artifact embeds its data.
 
 pub mod code;
@@ -19,6 +20,7 @@ pub mod lesson;
 pub mod lex;
 pub mod library;
 pub mod parse;
+pub mod parts;
 pub mod pr;
 pub mod text;
 

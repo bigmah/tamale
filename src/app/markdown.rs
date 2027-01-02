@@ -22,9 +22,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::syntax;
 
 const ACCENT: Color = Color::Cyan;
-const FRAME: Style = Style::new().fg(Color::DarkGray);
-const INLINE_CODE: Style = Style::new().fg(Color::LightYellow);
-const PLAIN_CODE: Style = Style::new().fg(Color::LightYellow);
+pub(super) const FRAME: Style = Style::new().fg(Color::DarkGray);
+pub(super) const INLINE_CODE: Style = Style::new().fg(Color::LightYellow);
+const PLAIN_CODE: Style = INLINE_CODE;
 
 /// Where rendering can resume once more text is appended: the start of the last
 /// top-level block, the only one that later text can still change.
@@ -101,7 +101,8 @@ enum Container {
 struct Code {
     lang: String,
     text: String,
-    /// An HTML artifact for the web UI, shown collapsed to one line here.
+    /// An artifact, drawn as one (see `artifact`), or a line with its name until there's
+    /// something of it to draw.
     artifact: bool,
 }
 
@@ -487,6 +488,12 @@ impl Renderer<'_, '_> {
 
     fn code_block(&mut self, code: &Code) {
         if code.artifact {
+            if let Some(rows) = super::artifact::inline(&code.text, self.avail()) {
+                for row in rows {
+                    self.emit(row);
+                }
+                return;
+            }
             let title = crate::web::artifact_title(&code.text);
             let lines = code.text.lines().count();
             let mut spans = vec![
@@ -501,10 +508,7 @@ impl Renderer<'_, '_> {
                 ));
             }
             spans.push(Span::styled(
-                format!(
-                    " · {lines} line{} · /web to view",
-                    if lines == 1 { "" } else { "s" }
-                ),
+                format!(" · {lines} line{}", if lines == 1 { "" } else { "s" }),
                 FRAME,
             ));
             for row in wrap(&spans, self.avail().max(1)) {
@@ -619,12 +623,12 @@ impl Renderer<'_, '_> {
     }
 }
 
-fn spans_width(spans: &[Span<'_>]) -> usize {
+pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.width()).sum()
 }
 
 /// Append `text` to `row`, extending the last span when the style matches.
-fn push_text(row: &mut Vec<Span<'static>>, text: &str, style: Style) {
+pub(super) fn push_text(row: &mut Vec<Span<'static>>, text: &str, style: Style) {
     match row.last_mut() {
         Some(last) if last.style == style => last.content.to_mut().push_str(text),
         _ => row.push(Span::styled(text.to_string(), style)),
@@ -638,7 +642,7 @@ struct Word {
 }
 
 /// Greedy word wrap across styled spans, splitting words longer than `width`.
-fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
+pub(super) fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
     let mut words: Vec<Word> = Vec::new();
     for span in spans {
         for g in span.content.graphemes(true) {
@@ -697,7 +701,7 @@ fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
 }
 
 /// Split a row into chunks of at most `width` columns, keeping spaces.
-fn wrap_hard(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
+pub(super) fn wrap_hard(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut used = 0;
@@ -809,7 +813,7 @@ thread_local! {
 }
 
 /// Style code by language, one row of spans per line.
-fn highlight(lang: &str, code: &str) -> Vec<Vec<Span<'static>>> {
+pub(super) fn highlight(lang: &str, code: &str) -> Vec<Vec<Span<'static>>> {
     let Some(syntax) = syntax::for_language(lang) else {
         let code = code.strip_suffix('\n').unwrap_or(code);
         return code
@@ -862,6 +866,18 @@ fn highlight(lang: &str, code: &str) -> Vec<Vec<Span<'static>>> {
         }
         rows
     })
+}
+
+/// One line of code on its own, as a diff's is, whose neighbours may be missing. It isn't
+/// kept, so that a long diff doesn't push out the blocks that are.
+pub(super) fn highlight_alone(lang: &str, line: &str) -> Vec<Span<'static>> {
+    let Some(syntax) = syntax::for_language(lang) else {
+        return vec![Span::styled(line.to_string(), PLAIN_CODE)];
+    };
+    let highlighter = Highlighter::new(theme());
+    let mut parse = ParseState::new(syntax);
+    let mut state = HighlightState::new(&highlighter, ScopeStack::new());
+    highlight_line(&mut parse, &mut state, &highlighter, line)
 }
 
 fn highlight_line(
@@ -953,24 +969,26 @@ mod tests {
     }
 
     #[test]
-    fn artifacts_collapse_to_one_line() {
+    fn artifacts_are_drawn_in_place() {
         assert_eq!(
             text(
-                "Here.\n\n```openui\ntitle = \"Sync flow\"\nroot = Card([])\n```\n\nDone.",
-                80
+                "Here.\n\n```openui\ntitle = \"Sync flow\"\nroot = Card([CardHeader(\"Sync flow\"), \"It syncs.\"])\n```\n\nDone.",
+                30
             ),
             [
                 "Here.",
                 "",
-                "▸ Artifact · Sync flow · 2 lines · /web to view",
+                "╭─ Sync flow ────────────────╮",
+                "│ It syncs.                  │",
+                "╰────────────────────────────╯",
                 "",
                 "Done.",
             ]
         );
-        // Still streaming in: collapsed as well.
+        // Nothing of it to draw yet: a line with its name.
         assert_eq!(
             text("```openui\nroot = Card([", 80),
-            ["▸ Artifact · 1 line · /web to view"]
+            ["▸ Artifact · 1 line"]
         );
     }
 

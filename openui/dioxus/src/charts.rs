@@ -3,10 +3,11 @@
 //! each bar, beside each row), and any mark can be tapped for its exact figure.
 
 use dioxus::prelude::*;
+use openui::parts::{nodes, number};
 use openui::text as t;
 use openui::{Node, Value};
 
-use super::{nodes, rich};
+use super::rich;
 
 /// One series: its name, its values (a missing one is a gap) and the class its colour
 /// comes from.
@@ -33,14 +34,6 @@ fn color(tone: &str, index: usize) -> String {
         "violet" => "ct-violet".into(),
         "neutral" => "ct-neutral".into(),
         _ => format!("c{}", index % 8),
-    }
-}
-
-fn number(v: &Value) -> Option<f64> {
-    match v {
-        Value::Null => None,
-        Value::Str(s) if s.trim().is_empty() => None,
-        v => Some(v.num()).filter(|n| n.is_finite()),
     }
 }
 

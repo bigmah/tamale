@@ -50,7 +50,7 @@ pub use artifacts::{
     tool_call as artifact_call, tool_definition as artifact_tool,
 };
 pub use gemini::child_env as gemini_env;
-pub use render::{artifact_marker, artifact_title, is_artifact};
+pub use render::{artifact_marker, artifact_title, is_artifact, split_artifacts};
 pub use wire::{Approval, Kitchen, KitchenSession, Questions, Status};
 
 /// A change the code view reads in place of the workspace's own: what the branch checked

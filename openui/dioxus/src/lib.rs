@@ -7,6 +7,7 @@
 
 use dioxus::prelude::*;
 use openui::code;
+use openui::parts::{self, FormInfo, actions, figure, hunk_label, nodes, validate, var_of};
 use openui::text::{self as t, DiffKind, Span};
 use openui::{Act, Eval, Node, State, Value};
 
@@ -93,14 +94,6 @@ pub type MediaLoad = Callback<String, MediaLoading>;
 /// A file on its way (see [`MediaLoad`]).
 pub type MediaLoading =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(String, String), String>>>>;
-
-/// The form a part is in, for the buttons that send its values.
-#[derive(Clone, PartialEq, Debug, Default)]
-struct FormInfo {
-    name: String,
-    /// Each field's variable, label and rules.
-    fields: Vec<(String, String, Value)>,
-}
 
 /// Whether the reader tried to send the form, so its fields show what's wrong.
 #[derive(Clone, Copy)]
@@ -604,17 +597,6 @@ fn view_node(n: &Node, cx: &Cx) -> Element {
     }
 }
 
-/// The nodes of `list` that are `name`s.
-fn nodes(list: &Value, name: &str) -> Vec<Node> {
-    list.items()
-        .into_iter()
-        .filter_map(|v| match v {
-            Value::Node(n) if n.name == name => Some(n),
-            _ => None,
-        })
-        .collect()
-}
-
 /// Content that may be text, a component or several.
 fn content(v: &Value, cx: &Cx) -> Element {
     match v {
@@ -803,37 +785,6 @@ fn code_runs(mut runs: Vec<code::Run>) -> Element {
         for (kind, text) in runs {
             if kind == code::Kind::Plain { "{text}" } else { span { class: "t-{kind.class()}", "{text}" } }
         }
-    }
-}
-
-/// A hunk's header as a reader wants it: where it is, without the counts.
-/// `@@ -40,7 +40,9 @@ impl Link {` reads `impl Link {`, or `Line 40` when it names nothing.
-fn hunk_label(header: &str) -> String {
-    let rest = header.trim_start_matches('@').trim();
-    let (range, context) = match rest.split_once("@@") {
-        Some((range, context)) => (range.trim(), context.trim()),
-        None => ("", rest),
-    };
-    if !context.is_empty() {
-        return context.to_string();
-    }
-    let line = range
-        .split_whitespace()
-        .find_map(|p| p.strip_prefix('+'))
-        .and_then(|p| p.split(',').next())
-        .filter(|l| l.parse::<u32>().is_ok());
-    match line {
-        Some(l) => format!("Line {l}"),
-        // A header that names its place in words: `@@ fn read @@`.
-        None => range.to_string(),
-    }
-}
-
-/// A figure as a metric or a table shows it: a number's digits grouped from 10,000 up.
-fn figure(v: &Value) -> String {
-    match v {
-        Value::Num(n) => t::grouped(*n),
-        other => other.text(),
     }
 }
 
@@ -1092,28 +1043,13 @@ fn CopyButton(text: String) -> Element {
 
 // ---------------------------------------------------------------- actions
 
-/// The steps of an action argument. A string is a message to the agent.
-fn actions(v: &Value) -> Vec<Act> {
-    match v {
-        Value::Action(steps) => steps.clone(),
-        Value::Str(s) if !s.trim().is_empty() => vec![Act::ToAssistant {
-            message: s.clone(),
-            context: Value::Null,
-        }],
-        _ => Vec::new(),
-    }
-}
-
 /// Does what an action says. A message to the agent from a form's button carries the
 /// form's values, and isn't sent while a field is wrong.
 fn run(mut ctx: Ctx, acts: &[Act], form: Option<&FormInfo>, tried: Option<Tried>) {
     let sends = acts.iter().any(|a| matches!(a, Act::ToAssistant { .. }));
     let state = ctx.state.peek().clone();
     if sends && let Some(form) = form {
-        let wrong = form.fields.iter().any(|(key, _, rules)| {
-            t_validate(&state.get(key).cloned().unwrap_or_default(), rules).is_some()
-        });
-        if wrong {
+        if !form.valid(&state) {
             if let Some(Tried(mut tried)) = tried {
                 tried.set(true);
             }
@@ -1137,78 +1073,13 @@ fn run(mut ctx: Ctx, acts: &[Act], form: Option<&FormInfo>, tried: Option<Tried>
                 }
             }
             Act::ToAssistant { message, context } => {
-                let mut text = message.clone();
-                let mut extra: Vec<(String, Value)> = Vec::new();
-                if let Some(form) = form {
-                    let values = form
-                        .fields
-                        .iter()
-                        .map(|(key, _, _)| {
-                            (key.clone(), state.get(key).cloned().unwrap_or_default())
-                        })
-                        .collect();
-                    extra.push(("form".into(), Value::Str(form.name.clone())));
-                    extra.push(("values".into(), Value::Object(values)));
-                }
-                if !context.is_null() {
-                    extra.push(("context".into(), context.clone()));
-                }
-                if !extra.is_empty() {
-                    text.push_str("\n\n");
-                    text.push_str(&Value::Object(extra).json());
-                }
+                let text = parts::message(message, context, form, &state);
                 if let Some(send) = ctx.send {
                     send.call(text);
                 }
             }
         }
     }
-}
-
-fn t_validate(v: &Value, rules: &Value) -> Option<String> {
-    let text = v.text();
-    let rule = |name: &str| rules.field(name);
-    if rule("required").truthy() && (text.trim().is_empty() || matches!(v, Value::Bool(false))) {
-        return Some("Required".into());
-    }
-    if text.is_empty() {
-        return None;
-    }
-    if rule("email").truthy() {
-        let ok = text.split_once('@').is_some_and(|(a, b)| {
-            !a.is_empty()
-                && !a.contains(char::is_whitespace)
-                && b.contains('.')
-                && !b.starts_with('.')
-                && !b.ends_with('.')
-        });
-        if !ok {
-            return Some("Enter an email address".into());
-        }
-    }
-    if rule("url").truthy() && !t::safe_url(&text) {
-        return Some("Enter a link".into());
-    }
-    let numeric = rule("numeric").truthy() || !rule("min").is_null() || !rule("max").is_null();
-    if numeric {
-        let Ok(n) = text.trim().parse::<f64>() else {
-            return Some("Enter a number".into());
-        };
-        if !rule("min").is_null() && n < rule("min").num() {
-            return Some(format!("At least {}", rule("min").text()));
-        }
-        if !rule("max").is_null() && n > rule("max").num() {
-            return Some(format!("At most {}", rule("max").text()));
-        }
-    }
-    let len = text.chars().count() as f64;
-    if !rule("minLength").is_null() && len < rule("minLength").num() {
-        return Some(format!("At least {} characters", rule("minLength").text()));
-    }
-    if !rule("maxLength").is_null() && len > rule("maxLength").num() {
-        return Some(format!("At most {} characters", rule("maxLength").text()));
-    }
-    None
 }
 
 #[component]
@@ -1247,17 +1118,8 @@ fn FollowUp(text: String) -> Element {
 #[component]
 fn Form(node: Node) -> Element {
     use_context_provider(|| Tried(Signal::new(false)));
-    let mut fields = Vec::new();
-    for control in nodes(node.arg("fields"), "FormControl") {
-        if let Value::Node(c) = control.arg("control") {
-            fields.push((var_of(c), control.str("label"), c.arg("rules").clone()));
-        }
-    }
     let cx = Cx {
-        form: Some(FormInfo {
-            name: node.str("name"),
-            fields,
-        }),
+        form: Some(FormInfo::read(&node)),
     };
     rsx! {
         form { class: "oui-form", onsubmit: move |e| e.prevent_default(),
@@ -1265,13 +1127,6 @@ fn Form(node: Node) -> Element {
             {view(node.arg("buttons"), &cx)}
         }
     }
-}
-
-/// The variable a control reads and writes: its bound `$variable`, else its name.
-fn var_of(n: &Node) -> String {
-    n.bind("value")
-        .map(str::to_string)
-        .unwrap_or_else(|| n.str("name"))
 }
 
 #[component]
@@ -1287,7 +1142,7 @@ fn FieldError(node: Node) -> Element {
                 .get(&var_of(&node))
                 .cloned()
                 .unwrap_or_default();
-            t_validate(&v, node.arg("rules"))
+            validate(&v, node.arg("rules"))
         })
         .flatten();
     rsx! { if let Some(w) = wrong { span { class: "oui-field-error", "{w}" } } }

@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
 use openui::lesson::{self, says};
+use openui::parts::{nodes, right_options};
 use openui::{Node, Value};
 
-use super::{Ctx, Cx, nodes, rich, view};
+use super::{Ctx, Cx, rich, view};
 
 /// One message the reader sent from a lesson and the agent's reply to it, as the page
 /// found them in the conversation.
@@ -276,31 +277,7 @@ fn QuickCheck(node: Node) -> Element {
         .iter()
         .map(Value::text)
         .collect();
-    // The right options, by index: as numbers, or as they're sometimes given instead, by
-    // letter ("B") or by the option's own words.
-    let right: Vec<usize> = node
-        .arg("answer")
-        .items()
-        .iter()
-        .filter_map(|v| match v {
-            Value::Num(n) if *n >= 0.0 => Some(*n as usize),
-            Value::Str(s) => {
-                let s = s.trim();
-                let letter = match s.as_bytes() {
-                    [c] if c.is_ascii_alphabetic() => {
-                        Some((c.to_ascii_uppercase() - b'A') as usize)
-                    }
-                    _ => None,
-                };
-                s.parse::<usize>()
-                    .ok()
-                    .or_else(|| options.iter().position(|o| o.trim() == s))
-                    .or(letter)
-            }
-            _ => None,
-        })
-        .filter(|i| *i < options.len())
-        .collect();
+    let right = right_options(node.arg("answer"), &options);
     let several = right.len() > 1;
     let why = node.opt("why");
     let answered = checked();

@@ -115,6 +115,7 @@ impl App {
                     content.truncate(n);
                 }
                 self.entries.truncate(first.entries_len);
+                self.forget_artifacts(first.entries_len);
                 self.transcript.invalidate_from(0);
                 format!("Rewound to before “{prompt}”")
             }

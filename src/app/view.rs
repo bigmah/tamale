@@ -27,6 +27,9 @@ impl App {
         #[cfg(unix)]
         if self.remote_view.is_some() {
             self.draw_remote_view(frame);
+            if self.artifact_open() && !self.remote_asks() {
+                self.draw_artifact(frame);
+            }
             return;
         }
         let area = frame.area();
@@ -120,6 +123,9 @@ impl App {
         }
         if self.diff_open {
             self.draw_diff(frame);
+        }
+        if self.artifact_open() {
+            self.draw_artifact(frame);
         }
         if self.approval.is_some() {
             self.draw_approval(frame, chat_area);

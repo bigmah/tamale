@@ -103,6 +103,10 @@ The app:
   `/goal`
 - `src/app/diff.rs` – the `/diff` viewer: file tree, diff rendering and navigation;
   `src/app/diff/history.rs` is the bar and lists that pick a commit or two branches
+- `src/app/artifact.rs` – artifacts in the terminal: the viewer, its keys and what its controls
+  do; `src/app/artifact/` draws them (`render.rs` the components, `charts.rs`, `diagram.rs`,
+  `block.rs` how they're laid out). To look at real ones, `TAMALE_ARTIFACTS=<dir>
+  TAMALE_SHOW=<name> cargo test real_artifacts -- --ignored --nocapture`
 - `src/app/prompts.rs` – prompt history for ↑/↓ recall
 - `src/app/{background,remote}.rs` – `/sessions`: the other sessions on this machine, and
   driving one on another machine
@@ -186,7 +190,8 @@ In a browser:
 - `src/web/{mirror,render,artifacts}.rs` – what each tab was last sent, markdown and code as
   HTML, and the artifacts a reply ends in
 - `openui/` – OpenUI Lang, the language artifacts are written in: its parser, evaluator and
-  tamale's component library (the renderer, shared by the web UI and the artifact viewer, is `openui/dioxus`)
+  tamale's component library (the renderer, shared by the web UI and the artifact viewer, is `openui/dioxus`; the
+  terminal's is `src/app/artifact`)
 - `src/web/{pullspace,diff}.rs` – reads of the workspace's files, for the code view, and of its
   changes
 - `src/web/wire.rs` – the `/web` messages tamale reads as well as writes (status, approval,

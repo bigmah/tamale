@@ -108,8 +108,8 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
         "Make the session reachable anywhere through tamale-hub.com (set TAMALE_HUB_KEY to a key made on the site, or give it as /remote thk_… to use it for this run; encrypted so the hub can't read it); esc on its screen goes back to the TUI and stays connected, /remote shows the screen again, /remote off or x there disconnects (the Remote tab shows on/off and does the same as /remote)",
     ),
     (
-        "/artifacts",
-        "List this session's saved artifacts (in /web: browse every session's)",
+        "/artifacts [files]",
+        "Open the conversation's artifacts on a screen of their own, where their tabs, forms, buttons and lessons work (Ctrl+Y does too); /artifacts files lists the saved ones (in /web: browse every session's)",
     ),
     ("/clear", "Clear the conversation and start fresh"),
     (
@@ -270,6 +270,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "Cycle permission mode: ask → accept-edits → auto → read-only",
             ),
             ("Ctrl+G", "Open the effort picker (as /effort does)"),
+            ("Ctrl+Y", "Open the newest artifact (as /artifacts does)"),
             (
                 "Ctrl+C",
                 "Detach, leaving the agent running / clear input / quit",
@@ -280,6 +281,27 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "Hold Shift/Option while dragging to select, then copy normally",
             ),
             ("Ctrl+Shift+C", "Copy the latest assistant reply"),
+        ],
+    ),
+    (
+        "Artifact (/artifacts)",
+        &[
+            (
+                "↑/↓ or j/k, PgUp/PgDn",
+                "Scroll (g/G for the top and bottom)",
+            ),
+            (
+                "Tab / Shift+Tab",
+                "Go to the next or previous control; Enter uses it, or starts typing in a field",
+            ),
+            (
+                "←/→",
+                "Change a tab, a choice, a slider or a step, or read a chart's values",
+            ),
+            ("Click", "Use a control"),
+            ("[ / ]", "Go to the artifact before or after"),
+            ("y", "Copy its text"),
+            ("Esc / q", "Back to the chat; it keeps its place"),
         ],
     ),
     (

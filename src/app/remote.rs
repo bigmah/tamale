@@ -180,6 +180,10 @@ impl App {
             self.close_remote_view();
             return;
         }
+        if ctrl && key.code == KeyCode::Char('y') && !self.remote_asks() {
+            self.open_artifact();
+            return;
+        }
         let Some(view) = &mut self.remote_view else {
             return;
         };
@@ -216,6 +220,13 @@ impl App {
         self.clamp_vim_cursor();
     }
 
+    /// Whether the session being driven waits for an answer to a tool call.
+    pub(super) fn remote_asks(&self) -> bool {
+        self.remote_view
+            .as_ref()
+            .is_some_and(|v| v.prompt.is_some())
+    }
+
     fn send_to_remote(&mut self) {
         let text = self.expand_pastes(self.input.trim());
         if text.is_empty() {
@@ -227,6 +238,12 @@ impl App {
             self.input.clear();
             self.cursor = 0;
             self.open_sessions_picker();
+            return;
+        }
+        if text == "/artifacts" {
+            self.input.clear();
+            self.cursor = 0;
+            self.open_artifact();
             return;
         }
         let Some(view) = &mut self.remote_view else {
@@ -354,6 +371,21 @@ pub(super) fn session_name(session: &HubSession) -> String {
 }
 
 impl RemoteView {
+    /// What's been said there, whether its agent is at work, and which session it is.
+    pub(super) fn conversation(&self) -> (&[Entry], bool, &str) {
+        (&self.entries, self.status.running, &self.session.sid)
+    }
+
+    /// Sends the session a message; `false` when it can't be reached.
+    pub(super) fn send(&mut self, message: serde_json::Value) -> bool {
+        if !matches!(self.link, Link::Live) {
+            return false;
+        }
+        self.connection.send(message);
+        self.scroll_back = 0;
+        true
+    }
+
     fn draw_chat(&mut self, frame: &mut Frame, area: Rect, verbose: bool) {
         if area.is_empty() {
             return;

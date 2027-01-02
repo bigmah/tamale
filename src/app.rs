@@ -3,6 +3,7 @@
 
 mod activity;
 mod approval;
+mod artifact;
 mod backends;
 #[cfg(unix)]
 mod background;
@@ -318,6 +319,8 @@ pub struct App {
     diff: Option<diff::Viewer>,
     /// Whether the Diff tab is showing instead of the chat.
     diff_open: bool,
+    /// The artifact viewer, which keeps its place while it's closed.
+    artifact: artifact::Viewer,
     /// The tool call waiting for the user's approval.
     approval: Option<approval::Prompt>,
     /// The model's `ask_user` questions, waiting for answers.
@@ -501,6 +504,7 @@ impl App {
             dir_browser: None,
             diff: None,
             diff_open: false,
+            artifact: artifact::Viewer::default(),
             approval: None,
             question: None,
             permissions,
